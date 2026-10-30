@@ -1,0 +1,4 @@
+[target.armv7-unknown-linux-musleabihf]
+# i.MX6 SoloLite: Cortex-A9 with VFPv3-D32 and NEON. The stock target only
+# assumes VFPv3-D16, so this enables NEON and tunes scheduling for the A9.
+rustflags = ["-C", "target-cpu=cortex-a9"]

@@ -1,0 +1,15 @@
+[package]
+name = "dwindle"
+version = "0.1.0"
+edition = "2024"
+description = "PID 1 for the Kindle Paperwhite 3"
+
+[dependencies]
+libc = "0.2"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

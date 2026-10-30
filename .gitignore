@@ -1,0 +1,6 @@
+/target
+.DS_Store
+# Panel waveforms are proprietary; they stay on the device.
+*.wrf
+*.wrf.gz
+*.wbf
