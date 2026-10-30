@@ -4,6 +4,7 @@
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::log;
@@ -15,10 +16,16 @@ pub enum Mode {
     Hosted,
 }
 
+const DMESG_LOG: &str = "/var/local/dwindle/dmesg.log";
+
 pub fn bail(mode: Mode, why: &str) -> ! {
     match mode {
         Mode::Pid1 => {
             log!("rebooting: {why}");
+            // The kernel log is gone after the reboot; keep it for the post-mortem.
+            if let Ok(text) = crate::sys::kernel_log() {
+                let _ = std::fs::write(DMESG_LOG, text);
+            }
             crate::sys::reboot()
         }
         Mode::Hosted => {
@@ -28,13 +35,41 @@ pub fn bail(mode: Mode, why: &str) -> ! {
     }
 }
 
-pub fn spawn_deadman(mode: Mode, after: Duration) {
-    log!("dead-man timer: {}s", after.as_secs());
+/// Dead-man deadline in milliseconds since boot; 0 means disarmed.
+static DEADLINE_MS: AtomicU64 = AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    (crate::log::uptime() * 1000.0) as u64
+}
+
+/// Reboots `after` from now, or never with `None`.
+pub fn set_deadman(after: Option<Duration>) {
+    let deadline = after.map_or(0, |d| now_ms() + d.as_millis() as u64);
+    DEADLINE_MS.store(deadline, Ordering::SeqCst);
+    match after {
+        Some(d) => log!("dead-man timer: {}s", d.as_secs()),
+        None => log!("dead-man timer: off"),
+    }
+}
+
+pub fn deadman_remaining() -> Option<Duration> {
+    match DEADLINE_MS.load(Ordering::SeqCst) {
+        0 => None,
+        deadline => Some(Duration::from_millis(deadline.saturating_sub(now_ms()))),
+    }
+}
+
+/// Starts the timer thread; with `None` it stays disarmed until `set_deadman`.
+pub fn spawn_deadman(mode: Mode, after: Option<Duration>) {
+    set_deadman(after);
     std::thread::Builder::new()
         .name("deadman".into())
-        .spawn(move || {
-            std::thread::sleep(after);
-            bail(mode, "dead-man timer expired");
+        .spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let deadline = DEADLINE_MS.load(Ordering::SeqCst);
+            if deadline != 0 && now_ms() >= deadline {
+                bail(mode, "dead-man timer expired");
+            }
         })
         .expect("spawn deadman");
 }

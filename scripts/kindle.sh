@@ -54,6 +54,9 @@ case "$cmd" in
             cp /var/local/eink/waveforms/*.wrf.gz /lib/firmware/dwindle/epdc.wrf.gz
             cp /tmp/init.dwindle /sbin/init.new && chmod 755 /sbin/init.new && mv /sbin/init.new /sbin/init
             ls -la /sbin/init /sbin/init.orig /sbin/dwindle /lib/firmware/dwindle'
+        # SSH access and an initial RNG seed live on /var/local.
+        k 'mkdir -p /var/local/dwindle && cat > /var/local/dwindle/authorized_keys' < "${DWINDLE_PUBKEY:-$HOME/.ssh/id_ed25519.pub}"
+        head -c 512 /dev/urandom | k 'cat > /var/local/dwindle/random-seed'
         ;;
     arm) k 'mount -o rw,remount / && touch /etc/dwindle.arm && sync; mount -o ro,remount /; ls -la /etc/dwindle.arm' ;;
     uninstall)

@@ -47,6 +47,43 @@ pub fn load_module(path: &Path, params: &str) -> io::Result<()> {
     }
 }
 
+pub fn remount_root(writable: bool) -> io::Result<()> {
+    let mut flags = libc::MS_REMOUNT | libc::MS_NOATIME;
+    if !writable {
+        flags |= libc::MS_RDONLY;
+    }
+    mount("/dev/root", "/", "ext3", flags, None)
+}
+
+/// Runs `f` with the root filesystem writable, then syncs and makes it
+/// read-only again whatever `f` returned.
+pub fn with_writable_root<T>(f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    remount_root(true)?;
+    let result = f();
+    unsafe { libc::sync() };
+    let ro = remount_root(false);
+    let value = result?;
+    ro.map_err(|e| io::Error::other(format!("done, but / stays writable until reboot: {e}")))?;
+    Ok(value)
+}
+
+/// The kernel ring buffer, as `dmesg` prints it.
+pub fn kernel_log() -> io::Result<String> {
+    let size = unsafe { libc::klogctl(10, std::ptr::null_mut(), 0) }; // SYSLOG_ACTION_SIZE_BUFFER
+    if size < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut buf = vec![0u8; size as usize];
+    let n = unsafe { libc::klogctl(3, buf.as_mut_ptr().cast(), size) }; // SYSLOG_ACTION_READ_ALL
+    if n < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    buf.truncate(n as usize);
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
 pub fn uname_release() -> String {
     let mut uts: libc::utsname = unsafe { std::mem::zeroed() };
     unsafe { libc::uname(&mut uts) };

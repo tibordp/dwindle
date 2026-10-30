@@ -1,13 +1,19 @@
 //! dwindle: a single-process userland for the Kindle Paperwhite 3.
 //!
-//! As PID 1 it brings the system up far enough to draw on the panel, then
-//! idles. Run as `dwindle --hosted` under the stock system it skips the boot
-//! work and only exercises the display and the power button.
+//! As PID 1 it brings the system up (device nodes, persistent log, USB
+//! networking, display), then serves SSH over USB. Run as `dwindle --hosted`
+//! under the stock system it skips the boot work and only runs the display,
+//! the power button and the network services.
 
+mod console;
 mod control;
 mod devices;
+mod dhcp;
 mod display;
 mod log;
+mod net;
+mod rng;
+mod ssh;
 mod sys;
 mod uevent;
 
@@ -16,34 +22,36 @@ use std::time::Duration;
 
 use control::Mode;
 
-const DEADMAN: Duration = Duration::from_secs(180);
 const POWER_BUTTON: &str = "/dev/input/event0";
 const POWER_HOLD: Duration = Duration::from_secs(3);
 const LOG_DIR: &str = "/var/local/dwindle";
+const SSH_PORT: u16 = 22;
+const HOSTED_SSH_PORT: u16 = 2022;
 
-/// Modules in load order; `required` failures abort the boot.
-const MODULES: &[(&str, bool)] = &[
-    ("extra/mxc_epdc_eink.ko", true),
-    ("kernel/drivers/video/mxc/mxc_epdc_fb.ko", true),
-    ("kernel/drivers/input/touchscreen/cyttsp4_i2c.ko", false),
-    ("kernel/drivers/input/touchscreen/cyttsp4_core.ko", false),
-    ("kernel/drivers/input/touchscreen/cyttsp4_mt_b.ko", false),
+/// Display and touch modules, in load order.
+const MODULES: &[&str] = &[
+    "extra/mxc_epdc_eink.ko",
+    "kernel/drivers/video/mxc/mxc_epdc_fb.ko",
+    "kernel/drivers/input/touchscreen/cyttsp4_i2c.ko",
+    "kernel/drivers/input/touchscreen/cyttsp4_core.ko",
+    "kernel/drivers/input/touchscreen/cyttsp4_mt_b.ko",
 ];
 
 struct Args {
     hosted: bool,
-    deadman: Duration,
+    /// Off unless asked for: a hung boot is recovered with the power button.
+    deadman: Option<Duration>,
     dump: Option<String>,
 }
 
 fn parse_args() -> Args {
-    let mut args = Args { hosted: false, deadman: DEADMAN, dump: None };
+    let mut args = Args { hosted: false, deadman: None, dump: None };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--hosted" => args.hosted = true,
             "--deadman" => {
-                args.deadman = Duration::from_secs(it.next().and_then(|s| s.parse().ok()).unwrap_or(60))
+                args.deadman = Some(Duration::from_secs(it.next().and_then(|s| s.parse().ok()).unwrap_or(180)))
             }
             "--dump" => args.dump = it.next(),
             _ => log!("ignoring argument {arg:?}"),
@@ -71,13 +79,50 @@ fn main() {
 
     if pid1 {
         boot();
+    } else if Path::new(&format!("/sys/class/net/{}", net::USB_IF)).exists() {
+        net::configure_usb();
     }
 
     control::spawn_power_button(mode, POWER_BUTTON, POWER_HOLD);
 
+    // The display is not needed to get a shell, so it runs on its own thread
+    // and a failure there only gets logged.
+    let dump = args.dump.clone();
+    std::thread::Builder::new()
+        .name("display".into())
+        .spawn(move || show(dump.as_deref()))
+        .expect("spawn display");
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap_or_else(|e| control::bail(mode, &format!("tokio runtime: {e}")));
+    runtime.block_on(async {
+        tokio::spawn(async {
+            if let Err(e) = dhcp::serve(net::USB_IF).await {
+                log!("dhcp: {e}");
+            }
+        });
+        let port = if pid1 { SSH_PORT } else { HOSTED_SSH_PORT };
+        if let Err(e) = ssh::serve(mode, port).await {
+            log!("ssh: {e}");
+        }
+    });
+
+    log!("network services stopped; idle");
+    loop {
+        std::thread::park();
+    }
+}
+
+fn show(dump: Option<&str>) {
     let mut fb = match display::Framebuffer::open("/dev/fb0") {
         Ok(fb) => fb,
-        Err(e) => control::bail(mode, &format!("cannot open framebuffer: {e}")),
+        Err(e) => {
+            log!("fb: cannot open: {e}");
+            return;
+        }
     };
     log!(
         "fb: {}x{} virtual {}x{} offset {},{} {} bpp, stride {}, rotate {}",
@@ -92,7 +137,7 @@ fn main() {
         fb.var.rotate
     );
     display::draw_ring(&mut fb);
-    if let Some(path) = &args.dump {
+    if let Some(path) = dump {
         match display::dump_pgm(&mut fb, path) {
             Ok(()) => log!("fb: dumped to {path}"),
             Err(e) => log!("fb: dump failed: {e}"),
@@ -105,11 +150,6 @@ fn main() {
             Err(e) => log!("fb: update {marker} sent, wait failed: {e}"),
         },
         Err(e) => log!("fb: update failed: {e}"),
-    }
-
-    log!("idle");
-    loop {
-        std::thread::park();
     }
 }
 
@@ -144,6 +184,7 @@ fn boot() {
             if let Err(e) = log::attach_file(Path::new(&current)) {
                 log!("log file: {e}");
             }
+            rng::seed();
         }
         Err(e) => log!("mount /var/local: {e}"),
     }
@@ -153,11 +194,13 @@ fn boot() {
         log!("uevent listener: {e}");
     }
 
+    // USB first: it is the way back in if anything after it fails.
     let modules = Path::new("/lib/modules").join(sys::uname_release());
-    for &(name, required) in MODULES {
+    net::bring_up(&modules);
+
+    for name in MODULES {
         match sys::load_module(&modules.join(name), "") {
             Ok(()) => log!("module {name}: loaded"),
-            Err(e) if required => log!("module {name}: {e} (required)"),
             Err(e) => log!("module {name}: {e}"),
         }
     }

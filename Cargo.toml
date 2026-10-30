@@ -6,6 +6,10 @@ description = "PID 1 for the Kindle Paperwhite 3"
 
 [dependencies]
 libc = "0.2"
+russh = { version = "0.65", default-features = false, features = ["ring"] }
+sha2 = "0.11"
+socket2 = { version = "0.6", features = ["all"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros", "fs"] }
 
 [profile.release]
 panic = "abort"
