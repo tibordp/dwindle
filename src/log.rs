@@ -1,23 +1,34 @@
 //! Logging to stderr, the kernel ring buffer and (once /var/local is mounted)
 //! a file that is fsynced after every line, so it survives a hard reset.
+//! The most recent lines are also kept in memory, and every line is
+//! broadcast to followers (`log -f`).
 
+use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, LazyLock, Mutex};
+
+use tokio::sync::broadcast;
+
+const RECENT: usize = 200;
 
 struct Sinks {
     file: Option<File>,
     kmsg: Option<File>,
     /// Lines logged before the file sink was attached.
     backlog: Vec<String>,
+    recent: VecDeque<String>,
 }
 
 static SINKS: Mutex<Sinks> = Mutex::new(Sinks {
     file: None,
     kmsg: None,
     backlog: Vec::new(),
+    recent: VecDeque::new(),
 });
+
+static FOLLOW: LazyLock<broadcast::Sender<Arc<str>>> = LazyLock::new(|| broadcast::channel(256).0);
 
 /// Seconds since boot.
 pub fn uptime() -> f64 {
@@ -38,8 +49,25 @@ pub fn write(msg: &str) {
             let _ = file.write_all(line.as_bytes());
             let _ = file.sync_data();
         }
-        None => sinks.backlog.push(line),
+        None => sinks.backlog.push(line.clone()),
     }
+    if sinks.recent.len() == RECENT {
+        sinks.recent.pop_front();
+    }
+    sinks.recent.push_back(line.trim_end().to_owned());
+    // Fails only when nobody is following.
+    let _ = FOLLOW.send(line.into());
+}
+
+/// The last `n` lines logged in this run (at most 200), oldest first.
+pub fn recent(n: usize) -> Vec<String> {
+    let sinks = SINKS.lock().unwrap_or_else(|e| e.into_inner());
+    sinks.recent.iter().skip(sinks.recent.len().saturating_sub(n)).cloned().collect()
+}
+
+/// Every line logged from now on, newline included.
+pub fn subscribe() -> broadcast::Receiver<Arc<str>> {
+    FOLLOW.subscribe()
 }
 
 pub fn attach_kmsg() {

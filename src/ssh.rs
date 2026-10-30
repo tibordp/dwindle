@@ -1,5 +1,6 @@
 //! SSH server. Public-key auth against /var/local/dwindle/authorized_keys
-//! (re-read on every attempt); sessions talk to the built-in console.
+//! (re-read on every attempt); sessions talk to the built-in console, and
+//! the `sftp` subsystem serves the filesystem.
 
 use std::collections::HashMap;
 use std::io;
@@ -17,7 +18,7 @@ use tokio::net::TcpListener;
 
 use crate::console::{self, After};
 use crate::control::{self, Mode};
-use crate::{log, rng};
+use crate::{log, rng, sftp};
 
 const HOST_KEY: &str = "/var/local/dwindle/ssh_host_ed25519_key";
 const AUTHORIZED_KEYS: &str = "/var/local/dwindle/authorized_keys";
@@ -76,7 +77,7 @@ impl russh::server::Server for Server {
 
     fn new_client(&mut self, peer: Option<SocketAddr>) -> Client {
         log!("ssh: connection from {}", peer.map_or("?".into(), |p| p.to_string()));
-        Client { mode: self.mode, channels: HashMap::new() }
+        Client { mode: self.mode, channels: HashMap::new(), unclaimed: HashMap::new() }
     }
 
     fn handle_session_error(&mut self, error: russh::Error) {
@@ -93,6 +94,10 @@ enum Chan {
 struct Client {
     mode: Mode,
     channels: HashMap<ChannelId, Chan>,
+    /// Channels whose request has not arrived yet. SFTP and `log -f` take
+    /// theirs over; everything else drops it, since russh queues every
+    /// packet for a live `Channel` and an unread one stalls the session.
+    unclaimed: HashMap<ChannelId, Channel<Msg>>,
 }
 
 fn crlf(text: &str) -> Vec<u8> {
@@ -100,12 +105,55 @@ fn crlf(text: &str) -> Vec<u8> {
 }
 
 fn after(mode: Mode, what: After) {
-    if let After::Reboot = what {
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            control::bail(mode, "reboot requested over ssh");
-        });
+    match what {
+        After::Nothing => {}
+        After::Reboot => {
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                control::bail(mode, "reboot requested over ssh");
+            });
+        }
+        After::Suspend(wake) => {
+            tokio::spawn(async move {
+                // Let the reply reach the client before the link goes down.
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let _ = tokio::task::spawn_blocking(move || console::sleep(wake)).await;
+            });
+        }
     }
+}
+
+/// `log -f`: the recent log, then every new line until the client hangs up.
+async fn follow(mut channel: Channel<Msg>) {
+    let mut lines = log::subscribe();
+    let mut backlog = log::recent(20).join("\n");
+    backlog.push('\n');
+    if channel.data_bytes(backlog.into_bytes()).await.is_err() {
+        return;
+    }
+    loop {
+        tokio::select! {
+            line = lines.recv() => match line {
+                Ok(line) => {
+                    if channel.data_bytes(line.as_bytes().to_vec()).await.is_err() {
+                        return;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                    let _ = channel.data_bytes(format!("[{n} lines dropped]\n").into_bytes()).await;
+                }
+                Err(_) => return,
+            },
+            // EOF only means the client has no stdin to send (ssh -n, or
+            // stdin from /dev/null); keep going until the channel closes.
+            msg = channel.wait() => match msg {
+                Some(russh::ChannelMsg::Close) | None => break,
+                _ => {}
+            },
+        }
+    }
+    let _ = channel.exit_status(0).await;
+    let _ = channel.close().await;
 }
 
 impl Client {
@@ -218,6 +266,7 @@ impl russh::server::Handler for Client {
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
         self.channels.insert(channel.id(), Chan::Idle);
+        self.unclaimed.insert(channel.id(), channel);
         reply.accept().await;
         Ok(())
     }
@@ -238,6 +287,7 @@ impl russh::server::Handler for Client {
     }
 
     async fn shell_request(&mut self, channel: ChannelId, session: &mut Session) -> Result<(), Self::Error> {
+        self.unclaimed.remove(&channel);
         session.channel_success(channel)?;
         self.channels.insert(channel, Chan::Shell { line: Vec::new(), escape: 0 });
         let deadman = match control::deadman_remaining() {
@@ -254,8 +304,15 @@ impl russh::server::Handler for Client {
 
     async fn exec_request(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
         let command = String::from_utf8_lossy(data).into_owned();
+        let handle = self.unclaimed.remove(&channel);
         session.channel_success(channel)?;
-        if console::wants_stdin(&command) {
+        if console::wants_follow(&command) {
+            self.channels.remove(&channel);
+            if let Some(handle) = handle {
+                tokio::spawn(follow(handle));
+            }
+            Ok(())
+        } else if console::wants_stdin(&command) {
             self.channels.insert(channel, Chan::Exec { command, stdin: Vec::new() });
             Ok(())
         } else {
@@ -285,6 +342,23 @@ impl russh::server::Handler for Client {
                 }
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    async fn subsystem_request(&mut self, channel: ChannelId, name: &str, session: &mut Session) -> Result<(), Self::Error> {
+        let handle = self.unclaimed.remove(&channel);
+        match (name, handle) {
+            ("sftp", Some(handle)) => {
+                self.channels.remove(&channel);
+                session.channel_success(channel)?;
+                log!("ssh: sftp session");
+                russh_sftp::server::run(handle.into_stream(), sftp::Session::default()).await;
+            }
+            _ => {
+                log!("ssh: unknown subsystem {name:?}");
+                session.channel_failure(channel)?;
+            }
         }
         Ok(())
     }

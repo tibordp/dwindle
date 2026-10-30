@@ -15,7 +15,18 @@ const FB_BLANK_UNBLANK: libc::c_ulong = 0;
 const MXCFB_SEND_UPDATE: libc::c_ulong = 0x4048_462E;
 const MXCFB_WAIT_FOR_UPDATE_COMPLETE: libc::c_ulong = 0xC008_462F;
 
+// Waveform modes, from Lab126's mxcfb.h for this generation.
+/// Fast, black and white only; for typing and highlights.
+pub const WAVEFORM_MODE_DU: u32 = 1;
+/// 16 grey levels, the high-quality mode.
 pub const WAVEFORM_MODE_GC16: u32 = 2;
+/// Fastest, black and white only, ghosts heavily.
+pub const WAVEFORM_MODE_A2: u32 = 4;
+/// 16 grey levels with less flashing, for content on a white background.
+pub const WAVEFORM_MODE_GL16: u32 = 5;
+/// Only pixels that change are driven.
+pub const UPDATE_MODE_PARTIAL: u32 = 0;
+/// Every pixel in the region is driven, which flashes but clears ghosting.
 pub const UPDATE_MODE_FULL: u32 = 1;
 const TEMP_USE_AMBIENT: i32 = 0x1000;
 
@@ -209,6 +220,42 @@ impl Framebuffer {
 
     pub fn full_rect(&self) -> Rect {
         Rect { top: 0, left: 0, width: self.width(), height: self.height() }
+    }
+
+    /// The visible page as something to draw on.
+    pub fn canvas(&mut self) -> Canvas<'_> {
+        let (width, height, stride) = (self.width(), self.height(), self.stride());
+        Canvas { pixels: self.visible(), width, height, stride }
+    }
+}
+
+/// An 8-bit greyscale surface: 0 is black, 255 is white.
+pub struct Canvas<'a> {
+    pub pixels: &'a mut [u8],
+    pub width: u32,
+    pub height: u32,
+    pub stride: usize,
+}
+
+impl Canvas<'_> {
+    pub fn fill(&mut self, rect: Rect, grey: u8) {
+        let right = (rect.left + rect.width).min(self.width) as usize;
+        let bottom = (rect.top + rect.height).min(self.height);
+        for y in rect.top..bottom {
+            let row = y as usize * self.stride;
+            self.pixels[row + rect.left as usize..row + right].fill(grey);
+        }
+    }
+
+    /// Blends `grey` over the pixel at (`x`, `y`) with `coverage` (0..=255);
+    /// out-of-bounds pixels are ignored.
+    pub fn blend(&mut self, x: i32, y: i32, grey: u8, coverage: u8) {
+        if x < 0 || y < 0 || x as u32 >= self.width || y as u32 >= self.height || coverage == 0 {
+            return;
+        }
+        let p = &mut self.pixels[y as usize * self.stride + x as usize];
+        let (dst, src, a) = (*p as u32, grey as u32, coverage as u32);
+        *p = ((src * a + dst * (255 - a) + 127) / 255) as u8;
     }
 }
 

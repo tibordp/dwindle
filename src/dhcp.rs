@@ -9,7 +9,7 @@ use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
 
 use crate::log;
-use crate::net::{HOST_IP, KINDLE_IP, NETMASK};
+use crate::net::{self, HOST_IP, KINDLE_IP, NETMASK};
 
 const MAGIC: [u8; 4] = [99, 130, 83, 99];
 const LEASE_SECS: u32 = 24 * 3600;
@@ -20,16 +20,40 @@ const REQUEST: u8 = 3;
 const ACK: u8 = 5;
 const NAK: u8 = 6;
 
-pub async fn serve(ifname: &str) -> io::Result<()> {
+/// Serves DHCP on `ifname` forever, binding again whenever the USB stack
+/// is reloaded (the socket is tied to the interface that existed when it
+/// was bound).
+pub async fn serve(ifname: &str) {
+    loop {
+        let reloaded = net::USB_RELOADED.notified();
+        let result = match open(ifname) {
+            Ok(socket) => {
+                log!("dhcp: serving {HOST_IP} on {ifname}");
+                tokio::select! {
+                    result = answer(&socket) => result,
+                    () = reloaded => continue,
+                }
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(e) = result {
+            log!("dhcp: {e}; waiting for {ifname} to be reloaded");
+            net::USB_RELOADED.notified().await;
+        }
+    }
+}
+
+fn open(ifname: &str) -> io::Result<UdpSocket> {
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     socket.set_reuse_address(true)?;
     socket.set_broadcast(true)?;
     socket.bind_device(Some(ifname.as_bytes()))?;
     socket.set_nonblocking(true)?;
     socket.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, 67)).into())?;
-    let socket = UdpSocket::from_std(socket.into())?;
-    log!("dhcp: serving {HOST_IP} on {ifname}");
+    UdpSocket::from_std(socket.into())
+}
 
+async fn answer(socket: &UdpSocket) -> io::Result<()> {
     let mut buf = [0u8; 1500];
     loop {
         let (n, _) = socket.recv_from(&mut buf).await?;

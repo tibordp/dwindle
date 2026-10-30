@@ -47,6 +47,19 @@ pub fn load_module(path: &Path, params: &str) -> io::Result<()> {
     }
 }
 
+/// Unloads a module by name; not being loaded counts as success.
+pub fn unload_module(name: &str) -> io::Result<()> {
+    let name = cstr(name);
+    let ret = unsafe { libc::syscall(libc::SYS_delete_module, name.as_ptr(), libc::O_NONBLOCK) };
+    if ret == 0 {
+        return Ok(());
+    }
+    match io::Error::last_os_error() {
+        e if e.raw_os_error() == Some(libc::ENOENT) => Ok(()),
+        e => Err(e),
+    }
+}
+
 pub fn remount_root(writable: bool) -> io::Result<()> {
     let mut flags = libc::MS_REMOUNT | libc::MS_NOATIME;
     if !writable {

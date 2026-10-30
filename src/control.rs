@@ -77,8 +77,9 @@ pub fn spawn_deadman(mode: Mode, after: Option<Duration>) {
 const EV_KEY: u16 = 1;
 const INPUT_EVENT_SIZE: usize = 16; // struct timeval (2 x 32 bit) + u16 + u16 + i32
 
-/// Watches the power button; holding it for `hold` triggers a reboot.
-pub fn spawn_power_button(mode: Mode, path: &'static str, hold: Duration) {
+/// Watches the power button: holding it for `hold` reboots, and a shorter
+/// press runs `on_press` (if given) on the watcher thread.
+pub fn spawn_power_button(mode: Mode, path: &'static str, hold: Duration, on_press: Option<fn()>) {
     std::thread::Builder::new()
         .name("powerbutton".into())
         .spawn(move || {
@@ -97,15 +98,20 @@ pub fn spawn_power_button(mode: Mode, path: &'static str, hold: Duration) {
                 return;
             };
             log!("power button: watching {path}, hold {}s to reboot", hold.as_secs());
-            if let Err(e) = watch(&mut file, mode, hold) {
+            if let Err(e) = watch(&mut file, mode, hold, on_press) {
                 log!("power button: {e}");
             }
         })
         .expect("spawn powerbutton");
 }
 
-fn watch(file: &mut File, mode: Mode, hold: Duration) -> io::Result<()> {
+/// After `on_press` returns, presses are ignored this long: when it
+/// suspended, the press that woke us up is still arriving.
+const PRESS_COOLDOWN: Duration = Duration::from_millis(1500);
+
+fn watch(file: &mut File, mode: Mode, hold: Duration, on_press: Option<fn()>) -> io::Result<()> {
     let mut pressed_at: Option<Instant> = None;
+    let mut ignore_until = Instant::now();
     let mut buf = [0u8; INPUT_EVENT_SIZE * 16];
     loop {
         let mut pfd = libc::pollfd { fd: file.as_raw_fd(), events: libc::POLLIN, revents: 0 };
@@ -125,8 +131,15 @@ fn watch(file: &mut File, mode: Mode, hold: Duration) -> io::Result<()> {
                 if kind == EV_KEY {
                     log!("power button: key {code} value {value}");
                     match value {
-                        1 => pressed_at = Some(Instant::now()),
-                        0 => pressed_at = None,
+                        1 if Instant::now() >= ignore_until => pressed_at = Some(Instant::now()),
+                        0 => {
+                            if let (Some(t), Some(on_press)) = (pressed_at.take(), on_press) {
+                                if t.elapsed() < hold {
+                                    on_press();
+                                    ignore_until = Instant::now() + PRESS_COOLDOWN;
+                                }
+                            }
+                        }
                         _ => {}
                     }
                 }

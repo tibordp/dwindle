@@ -5,22 +5,11 @@
 //! under the stock system it skips the boot work and only runs the display,
 //! the power button and the network services.
 
-mod console;
-mod control;
-mod devices;
-mod dhcp;
-mod display;
-mod log;
-mod net;
-mod rng;
-mod ssh;
-mod sys;
-mod uevent;
-
 use std::path::Path;
 use std::time::Duration;
 
-use control::Mode;
+use dwindle::control::{self, Mode};
+use dwindle::{backlight, clock, console, devices, dhcp, log, net, power, rng, screen, ssh, sys, uevent};
 
 const POWER_BUTTON: &str = "/dev/input/event0";
 const POWER_HOLD: Duration = Duration::from_secs(3);
@@ -83,15 +72,18 @@ fn main() {
         net::configure_usb();
     }
 
-    control::spawn_power_button(mode, POWER_BUTTON, POWER_HOLD);
+    // A short press suspends (and the next one wakes); under stock, stock
+    // owns the button.
+    let on_press: Option<fn()> = if pid1 { Some(|| console::sleep(None)) } else { None };
+    control::spawn_power_button(mode, POWER_BUTTON, POWER_HOLD, on_press);
 
     // The display is not needed to get a shell, so it runs on its own thread
     // and a failure there only gets logged.
     let dump = args.dump.clone();
     std::thread::Builder::new()
-        .name("display".into())
-        .spawn(move || show(dump.as_deref()))
-        .expect("spawn display");
+        .name("screen".into())
+        .spawn(move || screen::run("/dev/fb0", dump.as_deref()))
+        .expect("spawn screen");
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -99,11 +91,7 @@ fn main() {
         .build()
         .unwrap_or_else(|e| control::bail(mode, &format!("tokio runtime: {e}")));
     runtime.block_on(async {
-        tokio::spawn(async {
-            if let Err(e) = dhcp::serve(net::USB_IF).await {
-                log!("dhcp: {e}");
-            }
-        });
+        tokio::spawn(dhcp::serve(net::USB_IF));
         let port = if pid1 { SSH_PORT } else { HOSTED_SSH_PORT };
         if let Err(e) = ssh::serve(mode, port).await {
             log!("ssh: {e}");
@@ -113,43 +101,6 @@ fn main() {
     log!("network services stopped; idle");
     loop {
         std::thread::park();
-    }
-}
-
-fn show(dump: Option<&str>) {
-    let mut fb = match display::Framebuffer::open("/dev/fb0") {
-        Ok(fb) => fb,
-        Err(e) => {
-            log!("fb: cannot open: {e}");
-            return;
-        }
-    };
-    log!(
-        "fb: {}x{} virtual {}x{} offset {},{} {} bpp, stride {}, rotate {}",
-        fb.var.xres,
-        fb.var.yres,
-        fb.var.xres_virtual,
-        fb.var.yres_virtual,
-        fb.var.xoffset,
-        fb.var.yoffset,
-        fb.var.bits_per_pixel,
-        fb.fix.line_length,
-        fb.var.rotate
-    );
-    display::draw_ring(&mut fb);
-    if let Some(path) = dump {
-        match display::dump_pgm(&mut fb, path) {
-            Ok(()) => log!("fb: dumped to {path}"),
-            Err(e) => log!("fb: dump failed: {e}"),
-        }
-    }
-    let full = fb.full_rect();
-    match fb.update(full, display::WAVEFORM_MODE_GC16, display::UPDATE_MODE_FULL) {
-        Ok(marker) => match fb.wait(marker) {
-            Ok(()) => log!("fb: update {marker} complete"),
-            Err(e) => log!("fb: update {marker} sent, wait failed: {e}"),
-        },
-        Err(e) => log!("fb: update failed: {e}"),
     }
 }
 
@@ -188,7 +139,7 @@ fn boot() {
         }
         Err(e) => log!("mount /var/local: {e}"),
     }
-    log!("kernel {}", sys::uname_release());
+    log!("kernel {}, clock {}", sys::uname_release(), clock::format(clock::now()));
 
     if let Err(e) = uevent::spawn() {
         log!("uevent listener: {e}");
@@ -203,6 +154,17 @@ fn boot() {
             Ok(()) => log!("module {name}: loaded"),
             Err(e) => log!("module {name}: {e}"),
         }
+    }
+
+    // Let the CPU drop to 396 MHz when idle; the kernel boots at 996.
+    match power::set_governor("ondemand") {
+        Ok(()) => log!("cpu: ondemand"),
+        Err(e) => log!("cpu: {e}"),
+    }
+    match backlight::restore() {
+        Ok(Some(level)) => log!("light: restored {level}"),
+        Ok(None) => {}
+        Err(e) => log!("light: {e}"),
     }
 
     for _ in 0..300 {

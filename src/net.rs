@@ -7,6 +7,8 @@ use std::net::Ipv4Addr;
 use std::path::Path;
 use std::time::Duration;
 
+use tokio::sync::Notify;
+
 use crate::{log, sys};
 
 pub const USB_IF: &str = "usb0";
@@ -18,15 +20,19 @@ pub const NETMASK: Ipv4Addr = Ipv4Addr::new(255, 255, 255, 0);
 const DEV_MAC: &str = "02:64:77:6e:00:01";
 const HOST_MAC: &str = "02:64:77:6e:00:02";
 
-/// Gadget modules in load order, as stock loads them. `fsl_otg_arc` handles
-/// cable detection; without `ehci_hcd` registered first the UDC binds but
-/// never connects to the bus.
-const GADGET_MODULES: &[&str] = &[
-    "kernel/drivers/usb/otg/fsl_otg_arc.ko",
-    "kernel/drivers/usb/host/ehci-hcd.ko",
-    "kernel/drivers/usb/gadget/arcotg_udc.ko",
-    "kernel/drivers/usb/gadget/g_ether.ko",
+/// Gadget modules (file, name) in load order, as stock loads them.
+/// `fsl_otg_arc` handles cable detection; without `ehci_hcd` registered
+/// first the UDC binds but never connects to the bus.
+const GADGET_MODULES: &[(&str, &str)] = &[
+    ("kernel/drivers/usb/otg/fsl_otg_arc.ko", "fsl_otg_arc"),
+    ("kernel/drivers/usb/host/ehci-hcd.ko", "ehci_hcd"),
+    ("kernel/drivers/usb/gadget/arcotg_udc.ko", "arcotg_udc"),
+    ("kernel/drivers/usb/gadget/g_ether.ko", "g_ether"),
 ];
+
+/// Signalled after [`usb_up`] recreates `usb0`, so sockets bound to the
+/// old interface can rebind.
+pub static USB_RELOADED: Notify = Notify::const_new();
 
 const SIOCGIFFLAGS: libc::c_ulong = 0x8913;
 const SIOCSIFFLAGS: libc::c_ulong = 0x8914;
@@ -81,23 +87,51 @@ pub fn configure(name: &str, addr: Ipv4Addr, mask: Ipv4Addr) -> io::Result<()> {
     result
 }
 
-/// Loads the gadget modules and configures `usb0` and `lo`.
-pub fn bring_up(modules: &Path) {
-    for name in GADGET_MODULES {
-        let params = if name.ends_with("g_ether.ko") {
+fn load_gadget(modules: &Path) {
+    for (file, name) in GADGET_MODULES {
+        let params = if *name == "g_ether" {
             format!("dev_addr={DEV_MAC} host_addr={HOST_MAC} iProduct=dwindle")
         } else {
             String::new()
         };
-        match sys::load_module(&modules.join(name), &params) {
-            Ok(()) => log!("module {name}: loaded"),
-            Err(e) => log!("module {name}: {e}"),
+        match sys::load_module(&modules.join(file), &params) {
+            Ok(()) => log!("module {file}: loaded"),
+            Err(e) => log!("module {file}: {e}"),
         }
     }
+}
+
+/// Loads the gadget modules and configures `usb0` and `lo`.
+pub fn bring_up(modules: &Path) {
+    load_gadget(modules);
     if let Err(e) = configure("lo", Ipv4Addr::LOCALHOST, Ipv4Addr::new(255, 0, 0, 0)) {
         log!("net: lo: {e}");
     }
     configure_usb();
+}
+
+/// Unloads the USB stack, host side included. The kernel refuses to
+/// suspend while it is attached to a USB host; to the host this looks like
+/// the cable being pulled. `fsl_otg_arc` stays: the PMIC's cable detection
+/// holds it, and suspend works without unloading it.
+pub fn usb_down() {
+    for (_, name) in GADGET_MODULES[1..].iter().rev() {
+        if let Err(e) = sys::unload_module(name) {
+            log!("module {name}: unload: {e}");
+        }
+    }
+}
+
+/// Reloads what [`usb_down`] unloaded and configures the new `usb0`.
+pub fn usb_up() {
+    load_gadget(&Path::new("/lib/modules").join(sys::uname_release()));
+    configure_usb();
+    USB_RELOADED.notify_waiters();
+}
+
+/// Whether a USB host has the gadget configured (the link is up).
+pub fn usb_connected() -> bool {
+    std::fs::read_to_string(format!("/sys/class/net/{USB_IF}/carrier")).is_ok_and(|s| s.trim() == "1")
 }
 
 /// Configures `usb0` once it exists.

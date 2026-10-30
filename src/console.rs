@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use crate::{control, log, sys};
+use crate::{backlight, clock, control, log, net, power, screen, sys};
 
 const BINARY: &str = "/sbin/dwindle";
 const ARM_FILE: &str = "/etc/dwindle.arm";
@@ -20,6 +20,8 @@ const MAX_INSTALL: usize = 32 << 20;
 pub enum After {
     Nothing,
     Reboot,
+    /// Suspend, waking after the given time or on the power button.
+    Suspend(Option<Duration>),
 }
 
 pub struct Output {
@@ -40,10 +42,20 @@ impl Output {
 
 const HELP: &str = "\
 commands:
-  status              uptime, dead-man timer, memory, entropy
+  status              uptime, battery, clock, dead-man timer, memory
+  battery             battery and charger
+  date [UNIX]         show the clock, or set it and the RTC
+                      (ssh kindle date $(date +%s))
+  light [N|N%|off]    frontlight level, 0-4095 or a percentage
+  cpu [GOVERNOR]      CPU frequency and governor (ondemand, powersave, ...)
+  suspend [SECS]      sleep until the power button, or SECS seconds
+                      (USB goes down while asleep; this session ends)
+  screen [dump PATH]  redraw the status screen, or save it as a PGM
   stay [SECS]         disarm the dead-man timer, or arm it to reboot in SECS
   log [N]             last N lines of this boot's log (default 40)
+  log -f              follow the log (ssh kindle log -f)
   dmesg               kernel log
+  write PATH VALUE    write VALUE to a file, as `echo -n VALUE > PATH`
   ls [PATH]           list a directory
   cat PATH            print a file
   ps                  processes
@@ -59,6 +71,44 @@ pub fn wants_stdin(line: &str) -> bool {
     line.split_whitespace().next() == Some("install")
 }
 
+/// Whether a command streams the log instead of producing one output.
+pub fn wants_follow(line: &str) -> bool {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    words == ["log", "-f"]
+}
+
+/// Shows that the device is asleep, suspends, and redraws on waking.
+///
+/// The kernel refuses to suspend while the USB stack is attached to a host,
+/// so with USB power present the stack is unloaded for the duration: the
+/// host sees the Kindle unplugged until it wakes.
+pub fn sleep(wake: Option<Duration>) {
+    let since = clock::Civil::from_unix(clock::now());
+    let note = format!("asleep since {:02}:{:02} UTC; press power to wake", since.hour, since.minute);
+    if let Err(e) = screen::refresh(Some(&note)) {
+        log!("suspend: screen: {e}");
+    }
+    log!("suspend: going to sleep{}", wake.map_or(String::new(), |d| format!(" for {}s", d.as_secs())));
+    let usb = power::usb_power().unwrap_or(true);
+    if usb {
+        net::usb_down();
+    }
+    match power::suspend(wake) {
+        Ok(slept) => log!(
+            "suspend: woke after {:.1}s ({})",
+            slept.duration.as_secs_f32(),
+            if slept.by_alarm { "alarm" } else { "not the alarm" }
+        ),
+        Err(e) => log!("suspend: {e}"),
+    }
+    if usb {
+        net::usb_up();
+    }
+    if let Err(e) = screen::refresh(None) {
+        log!("suspend: screen: {e}");
+    }
+}
+
 pub fn run(line: &str, stdin: &[u8]) -> Output {
     let mut words = line.split_whitespace();
     let Some(cmd) = words.next() else { return Output::ok(String::new()) };
@@ -67,6 +117,24 @@ pub fn run(line: &str, stdin: &[u8]) -> Output {
     let result = match cmd {
         "help" | "?" => Ok(Output::ok(HELP.to_owned())),
         "status" => Ok(Output::ok(status())),
+        "battery" => battery().map(Output::ok),
+        "date" => date(args.first().copied()),
+        "light" => light(args.first().copied()),
+        "cpu" => cpu(args.first().copied()),
+        "suspend" => match args.first().map(|s| s.parse::<u64>()) {
+            None => Ok(Output { text: "suspending; press power to wake\n".into(), status: 0, after: After::Suspend(None) }),
+            Some(Ok(secs)) => Ok(Output {
+                text: format!("suspending for {secs}s\n"),
+                status: 0,
+                after: After::Suspend(Some(Duration::from_secs(secs))),
+            }),
+            Some(Err(_)) => Ok(Output::err("usage: suspend [SECS]\n".into())),
+        },
+        "screen" => match args.as_slice() {
+            [] => screen::refresh(None).map(|()| Output::ok("redrawn\n".into())),
+            ["dump", path] => screen::dump(path).map(|()| Output::ok(format!("saved {path}\n"))),
+            _ => Ok(Output::err("usage: screen [dump PATH]\n".into())),
+        },
         "stay" => Ok(stay(args.first().copied())),
         "log" => tail(BOOT_LOG, args.first().and_then(|n| n.parse().ok()).unwrap_or(40)),
         "dmesg" => sys::kernel_log().map(Output::ok),
@@ -76,6 +144,10 @@ pub fn run(line: &str, stdin: &[u8]) -> Output {
             None => Ok(Output::err("usage: cat PATH\n".into())),
         },
         "ps" => Ok(Output::ok(ps())),
+        "write" => match args.as_slice() {
+            [path, value @ ..] if !value.is_empty() => fs::write(path, value.join(" ")).map(|()| Output::ok(String::new())),
+            _ => Ok(Output::err("usage: write PATH VALUE\n".into())),
+        },
         "install" => Ok(install(stdin)),
         "arm" => sys::with_writable_root(|| fs::write(ARM_FILE, "")).map(|()| {
             Output::ok(format!("armed: next boot runs {BINARY}\n"))
@@ -90,7 +162,12 @@ fn status() -> String {
     let read = |p: &str| fs::read_to_string(p).unwrap_or_default();
     let mut out = String::new();
     let _ = writeln!(out, "dwindle {} (pid {})", env!("CARGO_PKG_VERSION"), std::process::id());
-    let _ = writeln!(out, "uptime {:.1}s", log::uptime());
+    let _ = writeln!(out, "clock {}", clock::format(clock::now()));
+    let up = clock::since_boot().as_secs_f64();
+    let _ = writeln!(out, "uptime {up:.1}s ({:.1}s asleep)", (up - log::uptime()).max(0.0));
+    if let Ok(b) = power::battery() {
+        let _ = writeln!(out, "battery {}% {}", b.capacity, b.status.to_lowercase());
+    }
     let _ = match control::deadman_remaining() {
         Some(d) => writeln!(out, "dead-man timer: reboot in {}s (stay to disarm)", d.as_secs()),
         None => writeln!(out, "dead-man timer: off"),
@@ -100,6 +177,65 @@ fn status() -> String {
     }
     let _ = writeln!(out, "entropy {}", read("/proc/sys/kernel/random/entropy_avail").trim());
     out
+}
+
+fn battery() -> std::io::Result<String> {
+    let b = power::battery()?;
+    let c = power::charger()?;
+    let mut out = String::new();
+    let _ = writeln!(out, "battery {}% {}", b.capacity, b.status.to_lowercase());
+    let _ = writeln!(out, "voltage {} mV, current {} mA", b.voltage_mv, b.current_ma);
+    let _ = writeln!(out, "temperature {} (driver units, likely F)", b.temperature);
+    let _ = writeln!(out, "cycles {}", b.cycle_count);
+    let _ = writeln!(out, "charger {}", if c.online { c.kind.as_str() } else { "none" });
+    Ok(out)
+}
+
+fn date(arg: Option<&str>) -> std::io::Result<Output> {
+    match arg.map(str::parse::<i64>) {
+        None => Ok(Output::ok(format!("{}\n", clock::format(clock::now())))),
+        Some(Ok(t)) => {
+            let before = clock::now();
+            clock::set(t)?;
+            log!("clock: set to {} (was {:+}s off)", clock::format(t), before - t);
+            Ok(Output::ok(format!("{}\n", clock::format(t))))
+        }
+        Some(Err(_)) => Ok(Output::err("usage: date [UNIX_SECONDS]\n".into())),
+    }
+}
+
+fn light(arg: Option<&str>) -> std::io::Result<Output> {
+    let max = backlight::max()?;
+    let level = match arg {
+        None => backlight::get()?,
+        Some("off") => backlight::set(0)?,
+        Some(a) => {
+            let level = match a.strip_suffix('%') {
+                Some(pct) => pct.parse::<u32>().ok().map(|p| (p.min(100) * max + 50) / 100),
+                None => a.parse().ok(),
+            };
+            match level {
+                Some(level) => backlight::set(level)?,
+                None => return Ok(Output::err("usage: light [0-4095|N%|off]\n".into())),
+            }
+        }
+    };
+    Ok(Output::ok(format!("light {level} / {max} ({}%)\n", (level * 100 + max / 2) / max)))
+}
+
+fn cpu(arg: Option<&str>) -> std::io::Result<Output> {
+    if let Some(governor) = arg {
+        power::set_governor(governor)?;
+    }
+    let f = power::cpufreq()?;
+    let freqs: Vec<String> = f.frequencies_khz.iter().map(|k| format!("{}", k / 1000)).collect();
+    Ok(Output::ok(format!(
+        "governor {} ({})\n{} MHz now, available {} MHz\n",
+        f.governor,
+        f.governors.join(" "),
+        f.current_khz / 1000,
+        freqs.join("/")
+    )))
 }
 
 fn stay(arg: Option<&str>) -> Output {
