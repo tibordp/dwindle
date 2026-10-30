@@ -247,6 +247,33 @@ impl Canvas<'_> {
         }
     }
 
+    /// Sets one pixel; out-of-bounds pixels are ignored.
+    pub fn set(&mut self, x: i32, y: i32, grey: u8) {
+        if x >= 0 && y >= 0 && (x as u32) < self.width && (y as u32) < self.height {
+            self.pixels[y as usize * self.stride + x as usize] = grey;
+        }
+    }
+
+    /// A filled circle of radius `r` around (`cx`, `cy`).
+    pub fn disc(&mut self, cx: i32, cy: i32, r: i32, grey: u8) {
+        for dy in -r..=r {
+            for dx in -r..=r {
+                if dx * dx + dy * dy <= r * r {
+                    self.set(cx + dx, cy + dy, grey);
+                }
+            }
+        }
+    }
+
+    /// A line `2r + 1` pixels wide with round ends.
+    pub fn line(&mut self, from: (i32, i32), to: (i32, i32), r: i32, grey: u8) {
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let steps = dx.abs().max(dy.abs()).max(1);
+        for i in 0..=steps {
+            self.disc(from.0 + dx * i / steps, from.1 + dy * i / steps, r, grey);
+        }
+    }
+
     /// Blends `grey` over the pixel at (`x`, `y`) with `coverage` (0..=255);
     /// out-of-bounds pixels are ignored.
     pub fn blend(&mut self, x: i32, y: i32, grey: u8, coverage: u8) {

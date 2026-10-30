@@ -1,5 +1,7 @@
 //! The status screen: time, battery, USB, frontlight and CPU, then the tail
 //! of the log. It redraws every minute, and whenever [`refresh`] is called.
+//! [`sketch`] swaps it for a blank page that fingers draw on, until the
+//! next [`refresh`].
 
 use std::io;
 use std::sync::Mutex;
@@ -7,6 +9,7 @@ use std::time::Duration;
 
 use crate::display::{self, Canvas, Framebuffer, Rect};
 use crate::text::Font;
+use crate::touch::{Phase, Touch};
 use crate::{backlight, clock, log, net, power};
 
 const MARGIN: i32 = 64;
@@ -15,11 +18,22 @@ const BODY_PX: u32 = 40;
 const LOG_PX: u32 = 26;
 /// Partial updates leave ghosts behind; every this many, flash the panel.
 const FULL_EVERY: u32 = 20;
+/// Half the width of a sketched line.
+const PEN: i32 = 4;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Status,
+    Sketch,
+}
 
 struct Screen {
     fb: Framebuffer,
     font: Font,
     updates: u32,
+    mode: Mode,
+    /// Where each finger was at its last report, while it is down.
+    pens: [Option<(i32, i32)>; 10],
 }
 
 static SCREEN: Mutex<Option<Screen>> = Mutex::new(None);
@@ -39,7 +53,7 @@ pub fn run(fb_path: &str, dump: Option<&str>) {
                 fb.fix.line_length,
                 fb.var.rotate
             );
-            *lock() = Some(Screen { fb, font: Font::mono(), updates: 0 });
+            *lock() = Some(Screen { fb, font: Font::mono(), updates: 0, mode: Mode::Status, pens: [None; 10] });
         }
         Err(e) => {
             log!("fb: cannot open {fb_path}: {e}");
@@ -59,7 +73,8 @@ pub fn run(fb_path: &str, dump: Option<&str>) {
         // Wake at the top of the next minute, so the clock is right.
         let into_minute = clock::now().rem_euclid(60) as u64;
         std::thread::sleep(Duration::from_secs(60 - into_minute));
-        if let Err(e) = refresh(None) {
+        let sketching = lock().as_ref().is_some_and(|s| s.mode == Mode::Sketch);
+        if !sketching && let Err(e) = refresh(None) {
             log!("screen: {e}");
         }
     }
@@ -76,6 +91,7 @@ pub fn refresh(note: Option<&str>) -> io::Result<()> {
     let Some(screen) = guard.as_mut() else {
         return Err(io::Error::other("no display"));
     };
+    screen.mode = Mode::Status;
     let lines = status_lines();
     {
         let Screen { fb, font, .. } = screen;
@@ -87,6 +103,68 @@ pub fn refresh(note: Option<&str>) -> io::Result<()> {
     let full = screen.fb.full_rect();
     let marker = screen.fb.update(full, display::WAVEFORM_MODE_GC16, mode)?;
     screen.fb.wait(marker)
+}
+
+/// The panel's size in pixels, once the framebuffer is open.
+pub fn size() -> Option<(u32, u32)> {
+    lock().as_ref().map(|s| (s.fb.width(), s.fb.height()))
+}
+
+/// Clears the panel for drawing with fingers.
+pub fn sketch() -> io::Result<()> {
+    let mut guard = lock();
+    let screen = guard.as_mut().ok_or_else(|| io::Error::other("no display"))?;
+    screen.mode = Mode::Sketch;
+    screen.pens = [None; 10];
+    {
+        let Screen { fb, font, .. } = screen;
+        let mut canvas = fb.canvas();
+        canvas.fill(Rect { top: 0, left: 0, width: canvas.width, height: canvas.height }, 0xFF);
+        let y = MARGIN + font.ascent(BODY_PX);
+        font.draw(&mut canvas, MARGIN, y, "draw with your fingers", BODY_PX, 0x00);
+        font.draw(&mut canvas, MARGIN, y + font.line_height(BODY_PX), "`screen` to go back", BODY_PX, 0x80);
+    }
+    let full = screen.fb.full_rect();
+    let marker = screen.fb.update(full, display::WAVEFORM_MODE_GC16, display::UPDATE_MODE_FULL)?;
+    screen.fb.wait(marker)
+}
+
+/// Draws `touches` while sketching; otherwise ignores them.
+pub fn touches(touches: &[Touch]) -> io::Result<()> {
+    let mut guard = lock();
+    let Some(screen) = guard.as_mut().filter(|s| s.mode == Mode::Sketch) else {
+        return Ok(());
+    };
+    let (mut left, mut top, mut right, mut bottom) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    {
+        let mut canvas = screen.fb.canvas();
+        for t in touches {
+            let to = (t.x, t.y);
+            let from = screen.pens[t.finger].unwrap_or(to);
+            canvas.line(from, to, PEN, 0x00);
+            screen.pens[t.finger] = (t.phase != Phase::Up).then_some(to);
+            left = left.min(from.0.min(to.0) - PEN);
+            top = top.min(from.1.min(to.1) - PEN);
+            right = right.max(from.0.max(to.0) + PEN + 1);
+            bottom = bottom.max(from.1.max(to.1) + PEN + 1);
+        }
+    }
+    if left >= right {
+        return Ok(());
+    }
+    let (w, h) = (screen.fb.width() as i32, screen.fb.height() as i32);
+    let (left, top) = (left.clamp(0, w), top.clamp(0, h));
+    let region = Rect {
+        top: top as u32,
+        left: left as u32,
+        width: (right.clamp(0, w) - left) as u32,
+        height: (bottom.clamp(0, h) - top) as u32,
+    };
+    if region.width == 0 || region.height == 0 {
+        return Ok(());
+    }
+    // DU is the fast black-and-white waveform; queue it and move on.
+    screen.fb.update(region, display::WAVEFORM_MODE_DU, display::UPDATE_MODE_PARTIAL).map(|_| ())
 }
 
 /// Saves what is on the panel as a PGM image.

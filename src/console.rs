@@ -51,6 +51,7 @@ commands:
   suspend [SECS]      sleep until the power button, or SECS seconds
                       (USB goes down while asleep; this session ends)
   screen [dump PATH]  redraw the status screen, or save it as a PGM
+  sketch              blank the screen and draw on it with your fingers
   stay [SECS]         disarm the dead-man timer, or arm it to reboot in SECS
   log [N]             last N lines of this boot's log (default 40)
   log -f              follow the log (ssh kindle log -f)
@@ -130,6 +131,7 @@ pub fn run(line: &str, stdin: &[u8]) -> Output {
             }),
             Some(Err(_)) => Ok(Output::err("usage: suspend [SECS]\n".into())),
         },
+        "sketch" => screen::sketch().map(|()| Output::ok("sketching; `screen` to go back\n".into())),
         "screen" => match args.as_slice() {
             [] => screen::refresh(None).map(|()| Output::ok("redrawn\n".into())),
             ["dump", path] => screen::dump(path).map(|()| Output::ok(format!("saved {path}\n"))),

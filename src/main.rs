@@ -9,9 +9,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use dwindle::control::{self, Mode};
-use dwindle::{backlight, clock, console, devices, dhcp, log, net, power, rng, screen, ssh, sys, uevent};
+use dwindle::touch::{Phase, Touchscreen};
+use dwindle::{backlight, clock, console, devices, dhcp, input, log, net, power, rng, screen, ssh, sys, uevent};
 
 const POWER_BUTTON: &str = "/dev/input/event0";
+const TOUCHSCREEN: &str = "/dev/input/event1";
 const POWER_HOLD: Duration = Duration::from_secs(3);
 const LOG_DIR: &str = "/var/local/dwindle";
 const SSH_PORT: u16 = 22;
@@ -84,6 +86,10 @@ fn main() {
         .name("screen".into())
         .spawn(move || screen::run("/dev/fb0", dump.as_deref()))
         .expect("spawn screen");
+    std::thread::Builder::new()
+        .name("touch".into())
+        .spawn(run_touch)
+        .expect("spawn touch");
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -101,6 +107,62 @@ fn main() {
     log!("network services stopped; idle");
     loop {
         std::thread::park();
+    }
+}
+
+/// Feeds the touchscreen to the screen. Returns if there is no touchscreen
+/// or no display to map it to.
+fn run_touch() {
+    let device = match input::Device::open_waiting(TOUCHSCREEN, Duration::from_secs(30)) {
+        Ok(device) => device,
+        Err(e) => {
+            log!("touch: {TOUCHSCREEN}: {e}");
+            return;
+        }
+    };
+    let mut size = None;
+    for _ in 0..300 {
+        size = screen::size();
+        if size.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let Some((width, height)) = size else {
+        log!("touch: no display to map to");
+        return;
+    };
+    let mut touchscreen = match Touchscreen::open(device, width, height) {
+        Ok(t) => t,
+        Err(e) => {
+            log!("touch: {e}");
+            return;
+        }
+    };
+    let m = touchscreen.mapping;
+    log!(
+        "touch: x {}..{} y {}..{} onto {width}x{height}{}",
+        m.x.minimum,
+        m.x.maximum,
+        m.y.minimum,
+        m.y.maximum,
+        if m.swap { ", axes swapped" } else { "" }
+    );
+    loop {
+        match touchscreen.read() {
+            Ok(touches) => {
+                for t in touches.iter().filter(|t| t.phase != Phase::Move) {
+                    log!("touch: finger {} {:?} at {},{}", t.finger, t.phase, t.x, t.y);
+                }
+                if let Err(e) = screen::touches(&touches) {
+                    log!("touch: draw: {e}");
+                }
+            }
+            Err(e) => {
+                log!("touch: {e}");
+                return;
+            }
+        }
     }
 }
 
