@@ -159,11 +159,12 @@ fn tell(app: usize, event: Event) {
     }
 }
 
-fn names() -> Vec<&'static str> {
+/// The apps' names, in the order they registered.
+pub fn names() -> Vec<&'static str> {
     APPS.lock().unwrap().iter().map(|(n, _)| *n).collect()
 }
 
-type Reply<T> = Sender<io::Result<T>>;
+type Reply<T> = oneshot::Sender<io::Result<T>>;
 
 enum Msg {
     Touch(Vec<Touch>),
@@ -342,37 +343,45 @@ fn send(msg: Msg) -> io::Result<()> {
     tx.send(msg).map_err(|_| io::Error::other("ui stopped"))
 }
 
-fn request<T>(msg: impl FnOnce(Reply<T>) -> Msg) -> io::Result<T> {
-    let (reply, result) = mpsc::channel();
+async fn request<T>(msg: impl FnOnce(Reply<T>) -> Msg) -> io::Result<T> {
+    let (reply, result) = oneshot::channel();
     send(msg(reply))?;
-    result.recv().map_err(|_| io::Error::other("ui stopped"))?
+    result.await.map_err(|_| io::Error::other("ui stopped"))?
+}
+
+/// [`request`], for threads outside the runtime.
+fn request_blocking<T>(msg: impl FnOnce(Reply<T>) -> Msg) -> io::Result<T> {
+    let (reply, result) = oneshot::channel();
+    send(msg(reply))?;
+    result.blocking_recv().map_err(|_| io::Error::other("ui stopped"))?
 }
 
 /// Brings the app called `name` to the foreground.
-pub fn switch(name: &str) -> io::Result<()> {
-    request(|r| Msg::Switch(name.to_owned(), r))
+pub async fn switch(name: &str) -> io::Result<()> {
+    request(|r| Msg::Switch(name.to_owned(), r)).await
 }
 
 /// Has the foreground app paint the whole screen again.
-pub fn redraw() -> io::Result<()> {
-    request(Msg::Redraw)
+pub async fn redraw() -> io::Result<()> {
+    request(Msg::Redraw).await
 }
 
 /// Shows `text` along the bottom of the screen, over the foreground app,
 /// and waits until it is on the panel; `None` removes it. While it is up,
-/// apps can't draw and touches are dropped.
+/// apps can't draw and touches are dropped. For threads outside the
+/// runtime (sleep steps).
 pub fn banner(text: Option<&str>) -> io::Result<()> {
-    request(|r| Msg::Banner(text.map(str::to_owned), r))
+    request_blocking(|r| Msg::Banner(text.map(str::to_owned), r))
 }
 
 /// The apps' names, and which one is in the foreground.
-pub fn apps() -> io::Result<(Vec<&'static str>, &'static str)> {
-    request(Msg::Apps)
+pub async fn apps() -> io::Result<(Vec<&'static str>, &'static str)> {
+    request(Msg::Apps).await
 }
 
 /// Saves what is on the panel as a PGM image.
-pub fn dump(path: &str) -> io::Result<()> {
-    request(|r| Msg::Dump(path.to_owned(), r))
+pub async fn dump(path: &str) -> io::Result<()> {
+    request(|r| Msg::Dump(path.to_owned(), r)).await
 }
 
 /// The screen's side of sleeping: a banner saying so, which stays through

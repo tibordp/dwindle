@@ -339,12 +339,12 @@ impl Session {
         crlf(&format!("dwindle {}: no shell here, type `help`\n{deadman}{PROMPT}", env!("CARGO_PKG_VERSION")))
     }
 
-    pub fn feed(&mut self, data: &[u8]) -> Reply {
+    pub async fn feed(&mut self, data: &[u8]) -> Reply {
         let mut reply = Reply::default();
         if self.pty {
-            self.feed_terminal(data, &mut reply);
+            self.feed_terminal(data, &mut reply).await;
         } else {
-            self.feed_pipe(data, &mut reply);
+            self.feed_pipe(data, &mut reply).await;
         }
         reply.status = self.status;
         reply
@@ -352,18 +352,18 @@ impl Session {
 
     /// The input ended: from a pipe, the last line runs even without a
     /// newline.
-    pub fn eof(&mut self) -> Reply {
+    pub async fn eof(&mut self) -> Reply {
         let mut reply = Reply::default();
         if !self.pty && !self.pending.is_empty() {
             let line = String::from_utf8_lossy(&std::mem::take(&mut self.pending)).into_owned();
-            self.execute(&line, &mut reply);
+            self.execute(&line, &mut reply).await;
         }
         reply.done = true;
         reply.status = self.status;
         reply
     }
 
-    fn execute(&mut self, line: &str, reply: &mut Reply) {
+    async fn execute(&mut self, line: &str, reply: &mut Reply) {
         let line = line.trim();
         if line == "exit" || line == "logout" {
             reply.done = true;
@@ -375,28 +375,28 @@ impl Session {
         let out = if shell::wants_stdin(line) || shell::wants_follow(line) {
             Output { text: format!("run this one as `ssh kindle {line}`\n"), status: 1, after: After::Nothing }
         } else {
-            shell::run(line, &[])
+            shell::run(line, &[]).await
         };
         self.status = out.status;
         reply.output.extend(if self.pty { crlf(&out.text) } else { out.text.into_bytes() });
         reply.after.push(out.after);
     }
 
-    fn feed_pipe(&mut self, data: &[u8], reply: &mut Reply) {
+    async fn feed_pipe(&mut self, data: &[u8], reply: &mut Reply) {
         for &b in data {
             if b != b'\n' {
                 self.pending.push(b);
                 continue;
             }
             let line = String::from_utf8_lossy(&std::mem::take(&mut self.pending)).into_owned();
-            self.execute(line.trim_end_matches('\r'), reply);
+            self.execute(line.trim_end_matches('\r'), reply).await;
             if reply.done {
                 return;
             }
         }
     }
 
-    fn feed_terminal(&mut self, data: &[u8], reply: &mut Reply) {
+    async fn feed_terminal(&mut self, data: &[u8], reply: &mut Reply) {
         for &b in data {
             let Some(key) = self.editor.decode(b) else { continue };
             match key {
@@ -405,7 +405,7 @@ impl Session {
                     self.editor.clear();
                     reply.output.extend_from_slice(b"\r\n");
                     remember(&line);
-                    self.execute(&line, reply);
+                    self.execute(&line, reply).await;
                     if reply.done {
                         return;
                     }
@@ -511,14 +511,14 @@ mod tests {
         assert_eq!((e.text(), e.cursor), ("power dim".into(), 5));
     }
 
-    #[test]
-    fn a_pipe_runs_lines_without_echo() {
+    #[tokio::test]
+    async fn a_pipe_runs_lines_without_echo() {
         let mut s = Session::new(false);
         assert!(s.greeting().is_empty());
-        let reply = s.feed(b"help\nnosuch");
+        let reply = s.feed(b"help\nnosuch").await;
         assert!(String::from_utf8_lossy(&reply.output).starts_with("commands:\n"));
         assert!(!reply.done);
-        let reply = s.eof();
+        let reply = s.eof().await;
         assert!(reply.done && reply.status == 127, "{}", String::from_utf8_lossy(&reply.output));
     }
 }

@@ -183,10 +183,8 @@ impl Client {
         Ok(())
     }
 
-    fn finish_exec(&self, channel: ChannelId, command: &str, stdin: &[u8], session: &mut Session) -> Result<(), russh::Error> {
-        // Commands block (a Wi-Fi scan takes seconds); let the runtime
-        // move other tasks off this worker meanwhile.
-        let out = tokio::task::block_in_place(|| shell::run(command, stdin));
+    async fn finish_exec(&self, channel: ChannelId, command: &str, stdin: &[u8], session: &mut Session) -> Result<(), russh::Error> {
+        let out = shell::run(command, stdin).await;
         session.data(channel, out.text.into_bytes())?;
         session.exit_status_request(channel, out.status)?;
         session.eof(channel)?;
@@ -268,7 +266,7 @@ impl russh::server::Handler for Client {
             self.channels.insert(channel, Chan::Exec { command, stdin: Vec::new() });
             Ok(())
         } else {
-            self.finish_exec(channel, &command, &[], session)
+            self.finish_exec(channel, &command, &[], session).await
         }
     }
 
@@ -285,7 +283,7 @@ impl russh::server::Handler for Client {
                 }
             }
             Some(Chan::Shell(term)) => {
-                let reply = term.feed(data);
+                let reply = term.feed(data).await;
                 self.answer(channel, reply, session)?;
             }
             _ => {}
@@ -313,12 +311,12 @@ impl russh::server::Handler for Client {
     async fn channel_eof(&mut self, channel: ChannelId, session: &mut Session) -> Result<(), Self::Error> {
         match self.channels.get_mut(&channel) {
             Some(Chan::Shell(term)) => {
-                let reply = term.eof();
+                let reply = term.eof().await;
                 self.answer(channel, reply, session)?;
             }
             Some(Chan::Exec { .. }) => {
                 if let Some(Chan::Exec { command, stdin }) = self.channels.remove(&channel) {
-                    self.finish_exec(channel, &command, &stdin, session)?;
+                    self.finish_exec(channel, &command, &stdin, session).await?;
                 }
             }
             _ => {

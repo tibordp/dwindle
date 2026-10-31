@@ -144,7 +144,7 @@ pub(super) fn complete(words: &[String], partial: &str) -> Vec<String> {
     let words = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let options = match w.as_slice() {
         [] => words(COMMANDS),
-        ["app"] => ui::apps().map(|(names, _)| names.iter().map(|n| n.to_string()).collect()).unwrap_or_default(),
+        ["app"] => ui::names().iter().map(|n| n.to_string()).collect(),
         ["cat" | "ls" | "write"] | ["screen", "dump"] => return files(partial, Path::new("/")),
         ["cpu"] => power::cpufreq().map(|f| f.governors).unwrap_or_default(),
         ["insmod"] => return files(partial, &Path::new("/lib/modules").join(sys::uname_release())),
@@ -262,7 +262,13 @@ pub fn wants_follow(line: &str) -> bool {
     words(line).is_ok_and(|w| w == ["log", "-f"])
 }
 
-pub fn run(line: &str, stdin: &[u8]) -> Output {
+/// Runs `f` on the runtime's blocking threads: for commands that touch
+/// files, devices or the kernel, which can take a while or never return.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> std::io::Result<T> + Send + 'static) -> std::io::Result<T> {
+    tokio::task::spawn_blocking(f).await.unwrap_or_else(|e| Err(std::io::Error::other(e)))
+}
+
+pub async fn run(line: &str, stdin: &[u8]) -> Output {
     let words = match words(line) {
         Ok(words) => words,
         Err(e) => return Output::err(format!("{e}\n")),
@@ -289,47 +295,59 @@ pub fn run(line: &str, stdin: &[u8]) -> Output {
             Some(Err(_)) => Ok(Output::err("usage: suspend [SECS]\n".into())),
         },
         "app" => match args.as_slice() {
-            [] => ui::apps().map(|(names, front)| {
+            [] => ui::apps().await.map(|(names, front)| {
                 let list: Vec<String> =
                     names.iter().map(|n| if *n == front { format!("{n} (front)") } else { n.to_string() }).collect();
                 Output::ok(format!("{}\n", list.join("\n")))
             }),
-            [name] => ui::switch(name).map(|()| Output::ok(String::new())),
+            [name] => ui::switch(name).await.map(|()| Output::ok(String::new())),
             _ => Ok(Output::err("usage: app [NAME]\n".into())),
         },
         "screen" => match args.as_slice() {
-            [] => ui::redraw().map(|()| Output::ok(String::new())),
-            ["dump", path] => ui::dump(path).map(|()| Output::ok(format!("saved {path}\n"))),
+            [] => ui::redraw().await.map(|()| Output::ok(String::new())),
+            ["dump", path] => ui::dump(path).await.map(|()| Output::ok(format!("saved {path}\n"))),
             _ => Ok(Output::err("usage: screen [dump PATH]\n".into())),
         },
         "stay" => Ok(stay(args.first().copied())),
         "log" => tail(BOOT_LOG, args.first().and_then(|n| n.parse().ok()).unwrap_or(40)),
         "dmesg" => sys::kernel_log().map(Output::ok),
-        "udc" => Ok(Output::ok(udc::dump())),
-        "ls" => ls(args.first().copied().unwrap_or("/")),
+        "udc" => blocking(|| Ok(udc::dump())).await.map(Output::ok),
+        "ls" => {
+            let path = args.first().copied().unwrap_or("/").to_owned();
+            blocking(move || ls(&path)).await
+        }
         "cat" => match args.first() {
-            Some(path) => fs::read(path).map(|b| Output::ok(String::from_utf8_lossy(&b).into_owned())),
+            Some(path) => tokio::fs::read(path).await.map(|b| Output::ok(String::from_utf8_lossy(&b).into_owned())),
             None => Ok(Output::err("usage: cat PATH\n".into())),
         },
         "ps" => Ok(Output::ok(ps())),
         "write" => match args.as_slice() {
-            [path, value @ ..] if !value.is_empty() => fs::write(path, value.join(" ")).map(|()| Output::ok(String::new())),
+            [path, value @ ..] if !value.is_empty() => {
+                tokio::fs::write(path, value.join(" ")).await.map(|()| Output::ok(String::new()))
+            }
             _ => Ok(Output::err("usage: write PATH VALUE\n".into())),
         },
-        "wifi" => Ok(wifi_command(&args, stdin)),
+        "wifi" => Ok(wifi_command(&args, stdin).await),
         "insmod" => match args.split_first() {
             Some((path, params)) => {
                 let path = Path::new("/lib/modules").join(sys::uname_release()).join(path);
-                sys::load_module(&path, &params.join(" ")).map(|()| Output::ok(format!("loaded {}\n", path.display())))
+                let params = params.join(" ");
+                blocking(move || sys::load_module(&path, &params).map(|()| Output::ok(format!("loaded {}\n", path.display())))).await
             }
             None => Ok(Output::err("usage: insmod PATH [ARG...]\n".into())),
         },
         "rmmod" => match args.first() {
-            Some(name) => sys::unload_module(name).map(|()| Output::ok(String::new())),
+            Some(name) => {
+                let name = name.to_string();
+                blocking(move || sys::unload_module(&name)).await.map(|()| Output::ok(String::new()))
+            }
             None => Ok(Output::err("usage: rmmod NAME\n".into())),
         },
-        "install" => Ok(install(stdin)),
-        "arm" => sys::with_writable_root(|| fs::write(ARM_FILE, "")).map(|()| {
+        "install" => {
+            let image = stdin.to_vec();
+            blocking(move || Ok(install(&image))).await
+        }
+        "arm" => blocking(|| sys::with_writable_root(|| fs::write(ARM_FILE, ""))).await.map(|()| {
             Output::ok(format!("armed: next boot runs {BINARY}\n"))
         }),
         "reboot" => Ok(Output { text: "rebooting\n".into(), status: 0, after: After::Reboot }),
@@ -548,10 +566,10 @@ fn is_running(path: &str) -> bool {
     }
 }
 
-fn wifi_command(args: &[&str], stdin: &[u8]) -> Output {
+async fn wifi_command(args: &[&str], stdin: &[u8]) -> Output {
     let result = match args {
-        [] => Ok(wifi::info()),
-        ["scan"] => wifi::scan().map(|found| {
+        [] => Ok(wifi::info().await),
+        ["scan"] => wifi::scan().await.map(|found| {
             let mut found = found;
             found.sort_by_key(|b| -b.signal_dbm);
             let mut out = String::new();

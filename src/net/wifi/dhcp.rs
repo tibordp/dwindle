@@ -2,10 +2,11 @@
 //! and renew by requesting the same address again.
 
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
-use std::time::{Duration, Instant};
+use std::net::{Ipv4Addr, SocketAddr};
+use std::time::Duration;
 
 use socket2::{Domain, Protocol, Socket, Type};
+use tokio::net::UdpSocket;
 
 use crate::sys::rng;
 
@@ -51,7 +52,8 @@ fn open(ifname: &str) -> io::Result<UdpSocket> {
     socket.set_broadcast(true)?;
     socket.bind_device(Some(ifname.as_bytes()))?;
     socket.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, 68)).into())?;
-    Ok(socket.into())
+    socket.set_nonblocking(true)?;
+    UdpSocket::from_std(socket.into())
 }
 
 fn packet(kind: u8, xid: u32, mac: &[u8; 6], requested: Option<Ipv4Addr>, server: Option<Ipv4Addr>) -> Vec<u8> {
@@ -117,21 +119,21 @@ fn parse(p: &[u8], xid: u32, mac: &[u8; 6]) -> Option<Reply> {
 
 /// Sends `out` and waits for a reply of one of `kinds`, resending a few
 /// times.
-fn exchange(socket: &UdpSocket, out: &[u8], xid: u32, mac: &[u8; 6], kinds: &[u8]) -> io::Result<Reply> {
+async fn exchange(socket: &UdpSocket, out: &[u8], xid: u32, mac: &[u8; 6], kinds: &[u8]) -> io::Result<Reply> {
     let mut buf = [0u8; 1500];
     for attempt in 0..4 {
-        socket.send_to(out, (Ipv4Addr::BROADCAST, 67))?;
-        let deadline = Instant::now() + Duration::from_secs(2 << attempt.min(2));
-        while let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) {
-            socket.set_read_timeout(Some(left))?;
-            let n = match socket.recv(&mut buf) {
-                Ok(n) => n,
-                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => break,
-                Err(e) => return Err(e),
-            };
-            if let Some(reply) = parse(&buf[..n], xid, mac).filter(|r| kinds.contains(&r.kind)) {
-                return Ok(reply);
+        socket.send_to(out, (Ipv4Addr::BROADCAST, 67)).await?;
+        let wait = Duration::from_secs(2 << attempt.min(2));
+        let reply = tokio::time::timeout(wait, async {
+            loop {
+                let n = socket.recv(&mut buf).await?;
+                if let Some(reply) = parse(&buf[..n], xid, mac).filter(|r| kinds.contains(&r.kind)) {
+                    return Ok::<_, io::Error>(reply);
+                }
             }
+        });
+        if let Ok(reply) = reply.await {
+            return reply;
         }
     }
     Err(io::Error::new(io::ErrorKind::TimedOut, "no DHCP reply"))
@@ -155,12 +157,12 @@ fn lease(reply: Reply, server: Ipv4Addr) -> Lease {
 }
 
 /// Gets a lease on `ifname`, asking for `previous` first if there was one.
-pub fn acquire(ifname: &str, mac: &[u8; 6], previous: Option<Ipv4Addr>) -> io::Result<Lease> {
+pub async fn acquire(ifname: &str, mac: &[u8; 6], previous: Option<Ipv4Addr>) -> io::Result<Lease> {
     let socket = open(ifname)?;
     if let Some(ip) = previous {
         // INIT-REBOOT: ask straight for the old address.
         let xid = xid();
-        if let Ok(reply) = exchange(&socket, &packet(REQUEST, xid, mac, Some(ip), None), xid, mac, &[ACK, NAK]) {
+        if let Ok(reply) = exchange(&socket, &packet(REQUEST, xid, mac, Some(ip), None), xid, mac, &[ACK, NAK]).await {
             if reply.kind == ACK {
                 let server = reply.server.unwrap_or(Ipv4Addr::UNSPECIFIED);
                 return Ok(lease(reply, server));
@@ -168,9 +170,9 @@ pub fn acquire(ifname: &str, mac: &[u8; 6], previous: Option<Ipv4Addr>) -> io::R
         }
     }
     let xid = xid();
-    let offer = exchange(&socket, &packet(DISCOVER, xid, mac, None, None), xid, mac, &[OFFER])?;
+    let offer = exchange(&socket, &packet(DISCOVER, xid, mac, None, None), xid, mac, &[OFFER]).await?;
     let server = offer.server.ok_or_else(|| io::Error::other("offer without a server id"))?;
-    let reply = exchange(&socket, &packet(REQUEST, xid, mac, Some(offer.yiaddr), Some(server)), xid, mac, &[ACK, NAK])?;
+    let reply = exchange(&socket, &packet(REQUEST, xid, mac, Some(offer.yiaddr), Some(server)), xid, mac, &[ACK, NAK]).await?;
     if reply.kind == NAK {
         return Err(io::Error::other(format!("{server} refused {}", offer.yiaddr)));
     }

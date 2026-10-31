@@ -104,6 +104,7 @@ fn main() {
 
     runtime.block_on(async {
         tokio::spawn(dhcpd::serve(net::USB_IF));
+        tokio::spawn(wifi::keep_leases());
         let port = if pid1 { SSH_PORT } else { HOSTED_SSH_PORT };
         if let Err(e) = ssh::serve(mode, port).await {
             log!("ssh: {e}");

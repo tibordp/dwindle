@@ -4,6 +4,10 @@
 //! drops. The networks are settings, `/wifi/networks/<ssid>/pmk`: the key
 //! derived from the passphrase, which itself is not kept. The shell talks
 //! to it through [`scan`], [`join`], [`forget`] and [`info`].
+//!
+//! Addresses come from [`keep_leases`], a task on the runtime: once the
+//! radio has secured a link it gets a lease, and renews it on a power
+//! timer, so time asleep counts towards the lease too.
 
 pub mod dhcp;
 pub mod nl80211;
@@ -15,8 +19,10 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+use tokio::sync::{oneshot, watch};
 
 use self::dhcp::Lease;
 use self::nl80211::{Bss, CIPHER_CCMP, Event, Events, Nl80211, mac};
@@ -111,13 +117,27 @@ fn names(networks: &[Network]) -> String {
     networks.iter().map(Network::name).collect::<Vec<_>>().join(", ")
 }
 
+/// A secured link, waiting for or holding a lease. Each is a new one, so
+/// a lease for an old one is told apart.
+#[derive(Clone, PartialEq)]
+struct Link {
+    id: u64,
+    mac: [u8; 6],
+    previous: Option<Ipv4Addr>,
+}
+
+/// The link [`keep_leases`] keeps a lease on, if any.
+static LINK: LazyLock<watch::Sender<Option<Link>>> = LazyLock::new(|| watch::channel(None).0);
+
 enum Request {
-    Scan(Sender<io::Result<Vec<Bss>>>),
+    Scan(oneshot::Sender<io::Result<Vec<Bss>>>),
     /// Join this one now, rather than whichever is strongest.
     Join(Vec<u8>),
     /// The networks changed.
     Reload,
-    Info(Sender<String>),
+    Info(oneshot::Sender<String>),
+    /// A lease for the link `id`, or why there isn't one.
+    Lease(u64, io::Result<Lease>),
 }
 
 fn send(r: Request) -> io::Result<()> {
@@ -125,10 +145,14 @@ fn send(r: Request) -> io::Result<()> {
 }
 
 /// Scans and returns every network in range.
-pub fn scan() -> io::Result<Vec<Bss>> {
-    let (tx, rx) = mpsc::channel();
+pub async fn scan() -> io::Result<Vec<Bss>> {
+    let (tx, rx) = oneshot::channel();
     send(Request::Scan(tx))?;
-    rx.recv_timeout(Duration::from_secs(15)).map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "scan timed out"))?
+    match tokio::time::timeout(Duration::from_secs(15), rx).await {
+        Ok(Ok(found)) => found,
+        Ok(Err(_)) => Err(io::Error::other("wifi thread is gone")),
+        Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, "scan timed out")),
+    }
 }
 
 /// Remembers a network (or its new passphrase) and joins it.
@@ -156,11 +180,67 @@ pub fn forget(ssid: Option<&[u8]>) -> io::Result<Vec<String>> {
 }
 
 /// The radio's capabilities and the link, as text.
-pub fn info() -> String {
-    let (tx, rx) = mpsc::channel();
-    match send(Request::Info(tx)) {
-        Ok(()) => rx.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|_| "wifi thread busy\n".into()),
-        Err(e) => format!("wifi: {e}; {}\n", status()),
+pub async fn info() -> String {
+    let (tx, rx) = oneshot::channel();
+    if let Err(e) = send(Request::Info(tx)) {
+        return format!("wifi: {e}; {}\n", status());
+    }
+    match tokio::time::timeout(Duration::from_secs(5), rx).await {
+        Ok(Ok(text)) => text,
+        _ => "wifi thread busy\n".into(),
+    }
+}
+
+/// Keeps a lease on each link the radio secures, for as long as it is up:
+/// gets one, then renews it halfway through. Runs on the runtime for as
+/// long as dwindle does.
+pub async fn keep_leases() {
+    let mut links = LINK.subscribe();
+    loop {
+        let link = links.borrow_and_update().clone();
+        if let Some(link) = link {
+            tokio::select! {
+                () = keep_lease(link) => {}
+                changed = links.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+            }
+        }
+        if links.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Returns only if no lease came, once that is reported.
+async fn keep_lease(link: Link) {
+    let report = |lease| {
+        let _ = send(Request::Lease(link.id, lease));
+    };
+    let mut lease = match dhcp::acquire(IFNAME, &link.mac, link.previous).await {
+        Ok(lease) => lease,
+        Err(e) => return report(Err(e)),
+    };
+    report(Ok(lease.clone()));
+    let mut wait = lease.renew_after();
+    loop {
+        // Lazy: renewing is no reason to wake up, but the first thing to
+        // do after a wake that went past it.
+        let _ = power::Timer::new("wifi lease").after(wait).await;
+        match dhcp::acquire(IFNAME, &link.mac, Some(lease.ip)).await {
+            Ok(new) => {
+                lease = new;
+                wait = lease.renew_after();
+                report(Ok(lease.clone()));
+            }
+            Err(e) => {
+                log!("wifi: renewing: {e}; trying again in a minute");
+                wait = Duration::from_secs(60);
+            }
+        }
     }
 }
 
@@ -256,7 +336,8 @@ enum Phase {
     /// A scan for the network is running.
     Searching,
     Associating { bss: Bss, hs: Handshake, since: Instant },
-    Up { bss: Bss, hs: Handshake, lease: Lease, renew: Instant },
+    /// Secured; the lease comes from [`keep_leases`].
+    Up { bss: Bss, hs: Handshake, lease: Option<Lease> },
 }
 
 struct Radio {
@@ -273,7 +354,9 @@ struct Radio {
     prefer: Option<Vec<u8>>,
     phase: Phase,
     scanning: bool,
-    scan_waiters: Vec<Sender<io::Result<Vec<Bss>>>>,
+    scan_waiters: Vec<oneshot::Sender<io::Result<Vec<Bss>>>>,
+    /// The last [`Link`] handed to [`keep_leases`].
+    link: u64,
     backoff: Duration,
     last_ip: Option<Ipv4Addr>,
     /// Power saving as last set on this link; `None` for the driver's
@@ -342,6 +425,7 @@ impl Radio {
             phase: Phase::Idle,
             scanning: false,
             scan_waiters: Vec::new(),
+            link: 0,
             backoff: MIN_BACKOFF,
             last_ip: None,
             power_save: None,
@@ -406,13 +490,15 @@ impl Radio {
                 self.search();
             }
             Request::Reload => self.reload(),
+            Request::Lease(id, lease) if id == self.link => self.leased(lease),
+            Request::Lease(..) => {}
             Request::Info(tx) => {
                 let caps = self.nl.wiphy().map(|w| w.wpa3()).unwrap_or_else(|e| format!("wiphy: {e}"));
                 let mut text = format!("{IFNAME} {}: {}\n{caps}\n", mac(&self.mac), status());
                 if !self.networks.is_empty() {
                     text += &format!("remembered: {}\n", names(&self.networks));
                 }
-                if let Phase::Up { bss, lease, .. } = &self.phase {
+                if let Phase::Up { bss, lease: Some(lease), .. } = &self.phase {
                     text += &format!(
                         "bssid {} on {} MHz, router {}, dns {}, lease {}s\n",
                         mac(&bss.bssid),
@@ -486,9 +572,15 @@ impl Radio {
     fn drop_link(&mut self) {
         if matches!(self.phase, Phase::Associating { .. } | Phase::Up { .. }) {
             let _ = self.nl.disconnect(self.ifindex, 3); // deauth: leaving
-            if let Err(e) = net::clear_address(IFNAME) {
-                log!("wifi: clearing address: {e}");
-            }
+            self.link_down();
+        }
+    }
+
+    /// No more lease for the link, and no address on it.
+    fn link_down(&mut self) {
+        LINK.send_replace(None);
+        if let Err(e) = net::clear_address(IFNAME) {
+            log!("wifi: clearing address: {e}");
         }
     }
 
@@ -501,7 +593,6 @@ impl Radio {
                 self.drop_link();
                 self.retry_later();
             }
-            Phase::Up { renew, .. } if now >= *renew => self.renew(),
             _ => {}
         }
         // Power saving holds frames for the AP's beacons, adding up to a
@@ -551,7 +642,7 @@ impl Radio {
             Event::Disconnect { reason, by_ap } => {
                 if matches!(self.phase, Phase::Associating { .. } | Phase::Up { .. }) {
                     log!("wifi: disconnected (reason {reason}{})", if by_ap { ", by the AP" } else { "" });
-                    let _ = net::clear_address(IFNAME);
+                    self.link_down();
                     self.backoff = MIN_BACKOFF;
                     self.retry_later();
                 }
@@ -631,8 +722,13 @@ impl Radio {
                     self.retry_later();
                     return;
                 }
-                log!("wifi: handshake done, keys installed");
-                self.address(bss);
+                log!("wifi: handshake done, keys installed; asking for an address");
+                if let Phase::Associating { hs, .. } = std::mem::replace(&mut self.phase, Phase::Idle) {
+                    self.phase = Phase::Up { bss, hs, lease: None };
+                    self.power_save = None;
+                    self.link += 1;
+                    LINK.send_replace(Some(Link { id: self.link, mac: self.mac, previous: self.last_ip }));
+                }
             }
             Step::Rekey { reply, gtk } => {
                 if let Err(e) = self.eapol.send(&src, &reply) {
@@ -647,37 +743,46 @@ impl Radio {
         }
     }
 
-    /// Gets an address once the link is secured.
-    fn address(&mut self, bss: Bss) {
-        let Phase::Associating { hs, .. } = std::mem::replace(&mut self.phase, Phase::Idle) else { return };
-        match dhcp::acquire(IFNAME, &self.mac, self.last_ip) {
-            Ok(lease) => {
-                if let Err(e) = self.apply(&lease) {
-                    log!("wifi: configuring {}: {e}", lease.ip);
-                }
-                log!(
-                    "wifi: up at {}/{} via {} for {}s",
-                    lease.ip,
-                    lease.mask,
-                    lease.router.map(|r| r.to_string()).unwrap_or("nothing".into()),
-                    lease.duration.as_secs()
-                );
-                set_status(Status::Connected { ssid: self.ssid(), ip: lease.ip, signal_dbm: bss.signal_dbm });
-                self.backoff = MIN_BACKOFF;
-                self.last_ip = Some(lease.ip);
-                if self.prefer.as_ref() == self.current.as_ref().map(|n| &n.ssid) {
-                    self.prefer = None;
-                }
-                let renew = Instant::now() + lease.renew_after();
-                self.phase = Phase::Up { bss, hs, lease, renew };
-                self.power_save = None;
-            }
+    /// Takes in a lease from [`keep_leases`]: the first for the link puts
+    /// it up, later ones may move its address.
+    fn leased(&mut self, result: io::Result<Lease>) {
+        let Phase::Up { bss, lease: held, .. } = &self.phase else { return };
+        let signal_dbm = bss.signal_dbm;
+        let before = held.as_ref().map(|l| l.ip);
+        let lease = match result {
+            Ok(lease) => lease,
             Err(e) => {
                 log!("wifi: dhcp: {e}");
-                self.phase = Phase::Associating { bss, hs, since: Instant::now() };
                 self.drop_link();
-                self.retry_later();
+                return self.retry_later();
             }
+        };
+        if before.is_some_and(|ip| ip != lease.ip) {
+            log!("wifi: address changed from {} to {}", before.unwrap(), lease.ip);
+            let _ = net::clear_address(IFNAME);
+        }
+        if before != Some(lease.ip) {
+            if let Err(e) = self.apply(&lease) {
+                log!("wifi: configuring {}: {e}", lease.ip);
+            }
+            log!(
+                "wifi: up at {}/{} via {} for {}s",
+                lease.ip,
+                lease.mask,
+                lease.router.map(|r| r.to_string()).unwrap_or("nothing".into()),
+                lease.duration.as_secs()
+            );
+            set_status(Status::Connected { ssid: self.ssid(), ip: lease.ip, signal_dbm });
+        }
+        if before.is_none() {
+            self.backoff = MIN_BACKOFF;
+            if self.prefer.as_ref() == self.current.as_ref().map(|n| &n.ssid) {
+                self.prefer = None;
+            }
+        }
+        self.last_ip = Some(lease.ip);
+        if let Phase::Up { lease: held, .. } = &mut self.phase {
+            *held = Some(lease);
         }
     }
 
@@ -687,28 +792,5 @@ impl Radio {
             net::add_default_route(IFNAME, router)?;
         }
         Ok(())
-    }
-
-    fn renew(&mut self) {
-        let Phase::Up { lease, renew, .. } = &mut self.phase else { return };
-        match dhcp::acquire(IFNAME, &self.mac, Some(lease.ip)) {
-            Ok(new) if new.ip == lease.ip => {
-                *renew = Instant::now() + new.renew_after();
-                *lease = new;
-            }
-            Ok(new) => {
-                log!("wifi: address changed from {} to {}", lease.ip, new.ip);
-                *renew = Instant::now() + new.renew_after();
-                *lease = new.clone();
-                let _ = net::clear_address(IFNAME);
-                if let Err(e) = self.apply(&new) {
-                    log!("wifi: configuring {}: {e}", new.ip);
-                }
-            }
-            Err(e) => {
-                log!("wifi: renewing: {e}; trying again in a minute");
-                *renew = Instant::now() + Duration::from_secs(60);
-            }
-        }
     }
 }
