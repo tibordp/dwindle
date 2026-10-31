@@ -6,7 +6,7 @@
 //! - Services: the E Ink panel (`display`, `text`), input (`input`,
 //!   `touch`), `power`, `backlight`, `clock`, USB networking (`net`,
 //!   `dhcp`), `log`, and the boot plumbing (`sys`, `devices`, `uevent`,
-//!   `rng`, `control`).
+//!   `rng`, `control`); `udc` looks inside the USB controller.
 //! - `ui`: the framework screen apps run in; `apps`: the apps.
 //! - `shell`: the command interpreter, carried by `ssh` (with `sftp`).
 //! - `system`: sequences spanning several services, such as sleep.
@@ -30,5 +30,6 @@ pub mod sys;
 pub mod system;
 pub mod text;
 pub mod touch;
+pub mod udc;
 pub mod ui;
 pub mod uevent;

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use crate::{backlight, clock, control, log, power, sys, ui};
+use crate::{backlight, clock, control, log, power, sys, udc, ui};
 
 const BINARY: &str = "/sbin/dwindle";
 const ARM_FILE: &str = "/etc/dwindle.arm";
@@ -59,6 +59,7 @@ commands:
   log [N]             last N lines of this boot's log (default 40)
   log -f              follow the log (ssh kindle log -f)
   dmesg               kernel log
+  udc                 USB controller registers and queues
   write PATH VALUE    write VALUE to a file, as `echo -n VALUE > PATH`
   ls [PATH]           list a directory
   cat PATH            print a file
@@ -213,6 +214,7 @@ pub fn run(line: &str, stdin: &[u8]) -> Output {
         "stay" => Ok(stay(args.first().copied())),
         "log" => tail(BOOT_LOG, args.first().and_then(|n| n.parse().ok()).unwrap_or(40)),
         "dmesg" => sys::kernel_log().map(Output::ok),
+        "udc" => Ok(Output::ok(udc::dump())),
         "ls" => ls(args.first().copied().unwrap_or("/")),
         "cat" => match args.first() {
             Some(path) => fs::read(path).map(|b| Output::ok(String::from_utf8_lossy(&b).into_owned())),
