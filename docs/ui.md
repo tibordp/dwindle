@@ -1,0 +1,444 @@
+# The UI: compositor and toolkit
+
+A living design document. It describes what we're building and why; it
+changes as decisions are made. Items marked **(open)** aren't decided yet.
+
+## Goals
+
+- **Built for e-ink from the start.** Every redraw costs latency, flashing,
+  ghosting and power, so refresh is part of the design, not an
+  implementation detail.
+- **Full-screen apps.** No tiling and no overlapping windows; overlays for
+  system UI only.
+- **Standard widgets** (button, checkbox, text field, list) with focus and
+  event routing, and key presses as a first-class concept, whatever
+  produces them: the on-screen keyboard now, a USB keyboard or VNC later.
+- **Layout** built on rows, columns, grids and scroll containers.
+- **A flat, simple, consistent look.**
+- **Self-contained components**: React's encapsulation of state and
+  behaviour, in a form that suits Rust.
+
+Not goals: CJK text (for now), images (after the MVP), dark mode, a
+system-wide landscape mode, autocorrect or suggestions.
+
+## Architecture
+
+```
+ compositor (the UI thread)
+   layers, damage, refresh scheduling, input routing, focus owner
+    ├─ app layer: exactly one visible, full screen
+    └─ system overlays: keyboard, system sheet, zzz
+ toolkit (inside each app's task)
+   component tree, layout, painting into the layer, event routing
+```
+
+- **The compositor deals in layers, never widgets.** A layer is an opaque
+  buffer, a rectangle on screen and a z-order. Content that isn't drawn
+  with the toolkit (a canvas, a VNC client) fits without special cases.
+- **Apps render in their own tokio task** into their own buffer and present
+  damage. A slow app can't hold up the keyboard.
+- **The system UI is built with the toolkit too**: the sheet, the keyboard
+  and the zzz are tasks with layers like any app, and only their z-order
+  and the routing rules are special. That makes them the toolkit's first
+  stress test.
+
+### Crates
+
+| Crate | Contents | Runs on |
+|---|---|---|
+| `dwindle-ui` | drawing, text, layout, widgets, the component runtime, and the compositor's core (layers, damage, refresh policy, ghosting, input routing) behind a `Panel` trait | Mac and Kindle |
+| `dwindle-apps` | the system UI and the apps, reaching device services only through a narrow `Services` trait (Wi-Fi, power, light, settings) | Mac and Kindle |
+| `dwindle` | PID 1 and the Linux services; implements `Panel` for the EPDC and touchscreen, and `Services` for real | Kindle |
+| `dwindle-sim` | a Mac window; implements `Panel` and a fake `Services` | Mac |
+
+The compositor core and its `Panel` backend are split the way the power
+controller's `Core` and `Backend` are: the decisions are pure and testable,
+the hardware is behind a trait.
+
+## Compositor
+
+### Layers and presenting
+
+- One app layer is visible at a time, at the bottom. System overlays sit
+  above it. All layers are **opaque**; translucency on e-ink is just grey
+  mud and complicates damage.
+- An app paints into its buffer, then **presents a list of damaged
+  rectangles with an update kind**. The compositor copies what's visible of
+  them to the framebuffer and starts the panel updates. The EPDC snapshots
+  the framebuffer at the start of each update, so painting can go on while
+  the panel works.
+- **Apps in the background keep their tasks and buffers.** Switching to one
+  shows its retained buffer at once with one full refresh, without asking
+  it to paint.
+- **Landscape is per app**, opted into by the app (for signage and the
+  like). Its buffer is 1448×1072; the compositor rotates damaged rectangles
+  as it copies them, and rotates touches back. The shell and every system
+  overlay are portrait only.
+
+### Update kinds
+
+Apps say what kind of change an update is; the compositor picks the
+waveform.
+
+| Kind | For | Waveform | Cleaned up later |
+|---|---|---|---|
+| Content (default) | text and UI changing | GL16: greys, no flash on white | no |
+| Feedback | presses, toggles, keystrokes | DU: fast, black and white | yes |
+| Motion | dragging, smooth scrolling | A2: fastest, black and white | yes |
+| Full | page turns, clearing ghosting | GC16: flashes | no |
+
+- **Fast now, clean later.** Rectangles updated with Feedback or Motion are
+  remembered as rough. Once nothing has touched them for a few hundred
+  milliseconds, the compositor redraws them at quality as one update.
+  Typing, scrolling and pressing all rely on this one mechanism.
+- **Ghosting is counted per tile** (about 64 px square). When a tile has had
+  too many partial updates, the next update covering it is promoted to a
+  flash for that area. Switching apps and opening the sheet flash the whole
+  screen anyway.
+- **Nothing redraws by itself.** No blinking cursors, spinners or
+  animations: each costs a refresh and power. Progress is shown in
+  discrete steps.
+
+### The system sheet
+
+Apps get the entire screen; there is no always-visible bar. A clock on
+e-ink would be wrong most of the time you looked at it, and many apps want
+what they painted to stay up, through suspend too.
+
+- The sheet (app list, light, Wi-Fi, settings) opens with **a swipe down
+  that starts in the top ~30 px** and travels a good distance (about
+  150 px). It's the only gesture the compositor reserves; taps there, and
+  every gesture that starts elsewhere, go to the app.
+- The sheet is drawn once, when the finger lifts.
+- **A kiosk app can claim the top edge too.** The way out is then SSH,
+  which fits the shell being the admin interface.
+- The power button always suspends immediately, whatever is on screen;
+  holding it for 3 s reboots.
+
+### Suspend
+
+By default, an app's last picture simply stays up. The compositor runs the
+suspend sequence as a sleep step:
+
+1. Apps that asked for it get a `Suspending` event and a short deadline
+   (about 500 ms) to paint something of their own. One that misses it is
+   skipped.
+2. Rough regions are cleaned up, so nothing stays jagged for the hours the
+   screen may sit asleep.
+3. If the app opted in (a flag set in advance, not a round trip at suspend
+   time), a small **zzz** is drawn in a corner.
+4. The compositor waits for the panel to go idle, then the system suspends.
+
+Quiet wakes for timers touch nothing. A full wake restores the corner under
+the zzz from the app's retained buffer, then apps get `Resumed`.
+
+### The keyboard and the app underneath
+
+When the on-screen keyboard appears, the app isn't resized; it's told which
+part of the screen is covered (its **insets**).
+
+1. If the focused widget (for a multi-line field, the line with the cursor)
+   is covered, the nearest scroll container scrolls it into view, and the
+   next one out if needed.
+2. If nothing can scroll it, the toolkit **shifts the whole app up** just
+   enough. Every app's root can be shifted, whether or not it asked for
+   scrolling. It's a translation, not a relayout.
+3. When the keyboard goes, the app shifts back.
+
+The shift and the keyboard's appearance go out as one refresh. A field that
+isn't covered costs nothing beyond drawing the keyboard. Resizing would
+relayout and repaint every app every time, even when nothing was covered.
+
+## Input
+
+### Touch and gestures
+
+- The compositor delivers **raw touches per finger** (down, move, up, with
+  positions and timestamps) to the topmost layer under them.
+- The toolkit recognizes **tap**, **long-press** (about 500 ms without
+  moving), **drag** (past about 35 px, 3 mm) and **fling** (turning pages
+  in paged scroll containers). Widgets that want every finger themselves,
+  like a canvas, get the raw touches.
+- A finger going down finds the chain of interested widgets, innermost
+  first. Once it moves past the threshold in a direction a scroll container
+  scrolls, that container takes over and the others get a cancel. A tap
+  fires on release, if the finger is still inside.
+- **Pressed feedback** (inverting) shows immediately on the way down, except
+  inside scroll containers, where it waits about 100 ms in case the touch
+  becomes a scroll, so a scroll starting on a button doesn't flash it
+  twice. A tap that lifts sooner still shows pressed, then fires.
+
+### Keys
+
+```rust
+pub struct KeyEvent {
+    pub key: Key,             // logical: what the key means
+    pub text: Option<char>,   // what it types, shift and accents applied
+    pub modifiers: Modifiers, // shift, ctrl, alt, meta
+    pub state: KeyState,      // pressed or released
+    pub repeat: bool,
+    pub code: Option<Code>,   // physical position, hardware keyboards only
+}
+
+pub enum Key {
+    Char(char),
+    Enter, Backspace, Delete, Tab, Escape,
+    Left, Right, Up, Down, Home, End, PageUp, PageDown,
+    F(u8),
+}
+```
+
+- Every source produces this one type. Key events go to the focused layer
+  (the app, unless the sheet is open), there to the focused widget first,
+  then up through its ancestors (Escape closes a dialog, apps have
+  shortcuts). A widget can consume everything, as a terminal does, so Tab
+  and Escape never escape it.
+- **The keyboard is coupled to fields only by a purpose hint**: text,
+  number, email, URL, password, PIN or terminal. It chooses the layout and
+  never sees the text.
+
+### Focus
+
+- **A tap moves focus only to widgets that want typing.** Buttons and
+  checkboxes can take focus from the keyboard (Tab), but tapping them
+  doesn't take it from a field; otherwise tapping a button beside the field
+  would hide the keyboard and shift the app back. Tapping empty space blurs
+  the field and hides the keyboard.
+- Tab and Shift-Tab move in tree order.
+- The focus ring shows only when focus moved by keyboard, like CSS's
+  `:focus-visible`; with touch, a text field shows only its cursor.
+- An `.autofocus()` prop; dialogs keep focus inside until closed.
+
+## Components
+
+The app model is Elm-shaped (state, messages, `update`, `view`), with
+components that own their state and behaviour the way React components do.
+There are no hooks: a component's state is one struct, and nothing depends
+on calls happening in the same order.
+
+```rust
+/// The networks in range, scanned when it appears and on request. The
+/// parent hears only which one was picked.
+pub struct NetworkPicker<M> {
+    on_pick: fn(Vec<u8>) -> M,
+}
+
+#[derive(Default)]
+pub struct State {
+    networks: Vec<Bss>,
+    scanning: bool,
+    error: Option<String>,
+}
+
+pub enum Msg {
+    Scan,
+    Scanned(io::Result<Vec<Bss>>),
+    Pick(Vec<u8>),
+}
+
+impl<M> Component for NetworkPicker<M> {
+    type State = State;
+    type Msg = Msg;
+    type Out = M;
+
+    fn mount(&self, state: &mut State) -> Task<Msg> {
+        scan(state)
+    }
+
+    fn update(&self, state: &mut State, msg: Msg) -> Update<Msg, M> {
+        match msg {
+            Msg::Scan => return Update::task(scan(state)),
+            Msg::Scanned(found) => {
+                state.scanning = false;
+                match found {
+                    Ok(found) => state.networks = found,
+                    Err(e) => state.error = Some(e.to_string()),
+                }
+            }
+            Msg::Pick(ssid) => return Update::emit((self.on_pick)(ssid)),
+        }
+        Update::none()
+    }
+
+    fn view(&self, state: &State) -> impl View<Msg> {
+        column((
+            row((
+                text("Networks").size(Size::Large),
+                button(if state.scanning { "Scanning…" } else { "Scan" }).enabled(!state.scanning).on_press(Msg::Scan),
+            )),
+            scroll(column(state.networks.iter().map(|b| {
+                list_item(b.name()).detail(format!("{} dBm", b.signal_dbm)).on_press(Msg::Pick(b.ssid())).key(b.bssid)
+            }))),
+            state.error.as_deref().map(text),
+        ))
+    }
+}
+
+fn scan(state: &mut State) -> Task<Msg> {
+    state.scanning = true;
+    Task::future(async { Msg::Scanned(services().wifi().scan().await) })
+}
+```
+
+- **State lives in the retained tree**, at the component's position, not in
+  the parent. The component's struct is its props, rebuilt on every
+  `view`; its `State` persists.
+- **Identity** is the position in the tree, plus `.key(…)` in lists.
+- **Lifecycle:** state is created and `mount` runs when the component first
+  appears. When it leaves the tree, its state is dropped and its tasks and
+  subscriptions are cancelled.
+- **Outputs** go to the parent through callbacks (`on_pick` above);
+  everything else stays inside.
+- **Local re-render:** when a component's state changes, only its `view`
+  runs again. Props that are `PartialEq` and unchanged skip `view`
+  altogether. Damage stays local as a result.
+- **External events** (Wi-Fi status, a followed setting) arrive through
+  subscriptions, so `update` stays the only place state changes.
+- **Widgets keep their own interaction state** (cursor, selection, scroll
+  offset, pressed). A text field is controlled for its value only.
+- **The app is the root component**, with nothing to emit.
+- Callbacks are `fn` pointers in this sketch, which a message constructor
+  like `Msg::Picked` fits. They may be generalized to closures; props then
+  need an explicit comparison.
+- A JSX-like macro may come later, purely as syntax over the builders.
+
+### Widgets for the MVP
+
+Text (rich), button, checkbox, text field, list item, row, column, grid,
+scroll container, canvas (raw touches and drawing).
+
+## Layout
+
+- **Row and Column** (spacing, alignment, flexible sizes), **Grid** (fixed,
+  fractional and content-sized tracks), **Scroll**.
+- Our own implementation, a few hundred lines. All coordinates are whole
+  pixels, so edges stay crisp.
+- **Paged scrolling is the default** for scroll containers: a viewport at a
+  time, one quality update per page. Drag-scrolling is supported too, as
+  Motion updates followed by a cleanup.
+
+## Drawing
+
+- Our own rasterizer.
+- **Surfaces are 8-bit grey**, like the framebuffer. Quantizing to what the
+  panel shows happens at the end, depending on the update: 16 levels for
+  quality updates, a threshold for black-and-white ones.
+- **Primitives:** filled and outlined rectangles, rounded rectangles, lines
+  of any thickness, circles, glyphs. No general path rasterizer.
+- **Antialiasing only on edges off the pixel grid:** rounded corners,
+  circles, diagonal lines, glyphs.
+- **Clipping** is a stack of rectangles.
+- **Icons come from an icon font** (Lucide or Material Symbols) in the icons
+  font class, through the text pipeline. **(open)** which one.
+- **Images after the MVP:** decoding (`png`, `zune-jpeg`) and dithering to
+  16 greys once, at decode time (Floyd–Steinberg for photos, ordered for
+  anything partly redrawn).
+
+## Typography
+
+- **Scripts:** Latin, Greek and Cyrillic. CJK may be revisited.
+- **Font classes, not fonts.** Apps choose a class (sans for the UI, serif
+  for reading, monospace, icons) with a weight, a style and a size from the
+  theme. Rich-text spans name classes too. That keeps the look consistent,
+  and lets a reduced build (a recovery variant) embed subsets with only the
+  characters it needs.
+- **Rich text** (styled spans within a paragraph) from the start.
+- **The pipeline:** font selection and fallback, shaping, bidirectional
+  text, Unicode line breaking, wrapping with ellipsis and line limits,
+  rasterizing with a glyph cache, and editing (grapheme-aware cursor
+  movement, hit-testing, selection). All of it except rasterizing comes
+  from a library, behind a narrow interface of our own: a `Text` widget
+  holding a cached layout that it measures and paints from, and a text
+  field driving it with key events. **(open)** cosmic-text or parley; a
+  spike on the Mac decides.
+- **For the panel:** no hinting at 300 ppi, whole-pixel baselines, and a
+  contrast curve on glyph coverage, tuned by eye on the device, because
+  antialiased text looks thin and grey there.
+- **Layouts are cached** per text widget and redone only when the text, its
+  style or the width changes.
+- **Fonts are embedded**, all OFL-licensed: candidates are Noto Sans, Inter
+  or Atkinson Hyperlegible for the UI, and Literata for reading.
+  **(open)** which, judged on the panel.
+- Hyphenation, justification and paging are left for a reader app.
+
+## Theme
+
+- **Sizes in pixels**: dwindle targets one device. Spacing 8–100 px; touch
+  targets at least 80 px (about 7 mm). Type sizes are settled on the panel.
+- **Grey tokens, never raw values**, each exactly one of the panel's 16
+  levels: ink `00`, dark `44`, mid `88`, light `CC`, paper `FF`. A canvas may
+  paint any grey.
+- **Interactive states are black and white only**, since fast updates show
+  nothing else: pressed is inverted, selected is inverted or marked with a
+  thick bar.
+- **Borders** 2 px (hairlines, separators), 3 px (controls), 6 px (focus
+  ring). **Corners** gently rounded, one radius everywhere.
+- No dark mode.
+
+Widgets:
+- **Button:** 3 px ink border on paper with ink text; primary buttons filled
+  ink with paper text; pressed inverted; disabled in mid.
+- **Checkbox:** a square with a 3 px border; checked is filled ink with a
+  paper check mark from the icon font.
+- **Text field:** a box with a 2 px border, 4 px while focused; a 3 px ink
+  cursor that never blinks; inverted selection; placeholder in mid.
+- **List item:** a full-width row at least 8 mm tall with a light
+  separator; pressed inverted.
+
+The look will be judged once it can be seen, and is easy to change.
+
+## The on-screen keyboard
+
+- Full width, five rows of about 100 px. QWERTY to start.
+- Shift capitalizes the next character; a double tap is caps lock. `?123`
+  switches to numbers and symbols.
+- **Layouts follow the purpose hint:** a 3×4 keypad for numbers and PINs;
+  `@` and `.` for email; `/` and `.` for URLs; passwords never capitalize.
+  A **terminal** variant adds Ctrl, Alt, Esc, Tab, arrows, PgUp/PgDn,
+  Home/End and F-keys, with latching modifiers (a double tap locks them);
+  normal fields never get it.
+- **Long-press for accents:** variants appear over the neighbouring keys,
+  inside the keyboard's own area; slide onto one and release.
+- Keys invert with a Feedback update while held and send on release, so
+  sliding off cancels. Backspace repeats when held.
+- A generic keyboard: no automatic capitals, autocorrect or suggestions.
+- It appears when a widget with a purpose hint gets focus and no hardware
+  keyboard is attached.
+- **(open)** The keyboard in a landscape app; for now, landscape apps get no
+  on-screen keyboard.
+
+## The simulator and tests
+
+- **The simulator** is a Mac window showing the 1072×1448 screen, scaled.
+  The mouse is one finger, and a modifier key adds a second. The Mac's
+  keyboard is a hardware keyboard, with a toggle to pretend there's none.
+- **It behaves like the panel:**
+  - each waveform's latency (about 120 ms for DU, 300 ms for GL16, 450 ms
+    for GC16);
+  - a visible flash for full refreshes;
+  - fast updates shown in black and white until their cleanup.
+- **A debug overlay outlines each update** with its kind.
+- The fake `Services` behaves plausibly (a scan returns a few networks after
+  two seconds).
+- **Tests run natively on the Mac** for `dwindle-ui` and `dwindle-apps`:
+  - snapshot tests that render trees headlessly and compare them to
+    reference images in the repository, with a command to accept intended
+    changes;
+  - damage assertions ("toggling this checkbox damages only its rectangle").
+- **The reduced build** picks a character set per font class with feature
+  flags. Subset fonts are generated with a script (fonttools through `uv`)
+  and committed, so the build needs no extra tools.
+
+## Order of work
+
+1. Spike cosmic-text against parley; decide.
+2. Workspace and `dwindle-ui`'s foundations: surfaces, the rasterizer, text,
+   the compositor core with the update kinds, fast-then-clean and
+   ghosting, input routing. The simulator.
+3. The component runtime, layout, the MVP widgets and the theme.
+4. The compositor on the device: the EPDC backend, layers, the suspend
+   sequence. The existing status and sketch apps ported onto it.
+5. The on-screen keyboard and the app shift.
+6. The system sheet.
+7. The first real app: Wi-Fi settings (list networks, enter a passphrase on
+   the on-screen keyboard, join).
