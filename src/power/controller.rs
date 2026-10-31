@@ -14,6 +14,7 @@ use tokio::sync::oneshot;
 use super::core::{Awake, Button, Core, HoldEntry, Light, Needs, Policy, TimerEntry};
 use super::{Hold, Step, Wake};
 use crate::log;
+use crate::settings::{self, keys};
 
 /// How long a sleep or wake step may take before the controller stops
 /// waiting for it.
@@ -52,8 +53,6 @@ pub(crate) trait Backend: Send + 'static {
     fn set_light(&mut self, level: u32);
     /// The level the user chose, at startup.
     fn light_preference(&self) -> u32;
-    fn save_light_preference(&mut self, level: u32);
-    fn save_policy(&mut self, policy: &Policy);
 }
 
 /// What the controller publishes for others to read without asking it.
@@ -215,7 +214,6 @@ impl<B: Backend> Controller<B> {
             }
             Msg::Light(level) => {
                 self.preference = level;
-                self.backend.save_light_preference(level);
                 if self.owns_light {
                     // Setting the light is someone being here.
                     self.core.activity(now);
@@ -223,10 +221,7 @@ impl<B: Backend> Controller<B> {
                     self.backend.set_light(level);
                 }
             }
-            Msg::Policy(policy) => {
-                self.core.policy = policy;
-                self.backend.save_policy(&policy);
-            }
+            Msg::Policy(policy) => self.core.policy = policy,
             Msg::Step(name, step) => self.steps.push((name, step)),
             #[cfg(test)]
             Msg::Stop => return false,
@@ -338,37 +333,15 @@ fn run_step(name: &str, what: &str, f: impl FnOnce() + Send + 'static) {
 /// The real thing.
 pub(crate) struct System;
 
-const LIGHT: &str = "/var/local/dwindle/light";
-const POLICY: &str = "/var/local/dwindle/power";
-
 impl System {
-    /// The saved policy: `dim`, `sleep` and `usb-sleep` lines in seconds,
-    /// or `never`.
+    /// The policy as the `/power` settings have it.
     pub fn policy() -> Policy {
-        let mut policy = Policy::default();
-        let Ok(text) = std::fs::read_to_string(POLICY) else { return policy };
-        for line in text.lines() {
-            let Some((key, value)) = line.split_once('=') else { continue };
-            let value = match value.trim() {
-                "never" => None,
-                v => match v.parse() {
-                    Ok(secs) => Some(Duration::from_secs(secs)),
-                    Err(_) => continue,
-                },
-            };
-            match key.trim() {
-                "dim" => policy.dim_after = value,
-                "sleep" => policy.sleep_after = value,
-                "usb-sleep" => policy.sleep_after_on_usb = value,
-                _ => {}
-            }
+        Policy {
+            dim_after: settings::get(&keys::DIM),
+            sleep_after: settings::get(&keys::SLEEP),
+            sleep_after_on_usb: settings::get(&keys::USB_SLEEP),
         }
-        policy
     }
-}
-
-fn secs(d: Option<Duration>) -> String {
-    d.map_or("never".into(), |d| d.as_secs().to_string())
 }
 
 impl Backend for System {
@@ -384,6 +357,8 @@ impl Backend for System {
     }
 
     fn suspend(&mut self, after: Option<Duration>) -> io::Result<bool> {
+        // The battery may run out while asleep.
+        settings::flush();
         super::hw::suspend(after)
     }
 
@@ -399,18 +374,6 @@ impl Backend for System {
     }
 
     fn light_preference(&self) -> u32 {
-        let saved = std::fs::read_to_string(LIGHT).ok().and_then(|t| t.trim().parse().ok());
-        saved.or_else(|| crate::backlight::get().ok()).unwrap_or(0)
-    }
-
-    fn save_light_preference(&mut self, level: u32) {
-        let _ = std::fs::write(LIGHT, level.to_string());
-    }
-
-    fn save_policy(&mut self, p: &Policy) {
-        let text = format!("dim={}\nsleep={}\nusb-sleep={}\n", secs(p.dim_after), secs(p.sleep_after), secs(p.sleep_after_on_usb));
-        if let Err(e) = std::fs::write(POLICY, text) {
-            log!("power: saving {POLICY}: {e}");
-        }
+        settings::get(&keys::LIGHT)
     }
 }

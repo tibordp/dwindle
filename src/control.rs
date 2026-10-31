@@ -20,6 +20,7 @@ pub fn bail(mode: Mode, why: &str) -> ! {
     match mode {
         Mode::Pid1 => {
             log!("rebooting: {why}");
+            crate::settings::flush();
             // The kernel log is gone after the reboot; keep it for the post-mortem.
             if let Ok(text) = crate::sys::kernel_log() {
                 let _ = std::fs::write(DMESG_LOG, text);
@@ -28,6 +29,7 @@ pub fn bail(mode: Mode, why: &str) -> ! {
         }
         Mode::Hosted => {
             log!("exiting (would reboot as PID 1): {why}");
+            crate::settings::flush();
             std::process::exit(0)
         }
     }

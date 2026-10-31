@@ -71,10 +71,6 @@ impl Backend for Fake {
     fn light_preference(&self) -> u32 {
         100
     }
-
-    fn save_light_preference(&mut self, _: u32) {}
-
-    fn save_policy(&mut self, _: &Policy) {}
 }
 
 struct Rig {

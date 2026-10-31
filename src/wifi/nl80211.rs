@@ -216,13 +216,15 @@ impl Nl80211 {
         })
     }
 
-    /// Starts a scan; with `ssid`, probes for that network too (needed to
-    /// find hidden ones). The result is announced as [`Event::ScanDone`].
-    pub fn trigger_scan(&mut self, ifindex: u32, ssid: Option<&[u8]>) -> io::Result<()> {
-        let mut ssids = Attrs::new().bytes(1, &[]);
-        if let Some(ssid) = ssid {
-            ssids = ssids.bytes(2, ssid);
+    /// Starts a scan, probing for `ssids` by name besides the wildcard
+    /// (needed to find hidden ones). The result is announced as
+    /// [`Event::ScanDone`].
+    pub fn trigger_scan(&mut self, ifindex: u32, ssids: &[&[u8]]) -> io::Result<()> {
+        let mut attrs = Attrs::new().bytes(1, &[]);
+        for (i, ssid) in ssids.iter().enumerate() {
+            attrs = attrs.bytes(i as u16 + 2, ssid);
         }
+        let ssids = attrs;
         self.request(CMD_TRIGGER_SCAN, false, Attrs::new().u32(ATTR_IFINDEX, ifindex).nested(ATTR_SCAN_SSIDS, ssids))?;
         Ok(())
     }

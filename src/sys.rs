@@ -12,6 +12,24 @@ fn check(ret: libc::c_int) -> io::Result<()> {
     if ret == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
+/// Replaces `path` with `data` so that after a crash it holds the old
+/// contents or the new, never a mix or nothing: a file beside it, synced,
+/// renamed over it, and the directory synced.
+pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".new");
+    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(mode).open(&tmp)?;
+    // One left by a crash keeps the mode it was made with.
+    file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+    file.write_all(data)?;
+    file.sync_all()?;
+    std::fs::rename(&tmp, path)?;
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::File::open(dir)?.sync_all()
+}
+
 pub fn mount(src: &str, target: &str, fstype: &str, flags: libc::c_ulong, data: Option<&str>) -> io::Result<()> {
     let data = data.map(cstr);
     let data_ptr = data.as_ref().map_or(std::ptr::null(), |d| d.as_ptr().cast());

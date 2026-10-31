@@ -5,7 +5,6 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::os::unix::fs::OpenOptionsExt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -33,9 +32,7 @@ fn host_key() -> io::Result<PrivateKey> {
     rng::read_urandom(&mut seed)?;
     let key = PrivateKey::from(Ed25519Keypair::from_seed(&seed));
     let pem = key.to_openssh(LineEnding::LF).map_err(io::Error::other)?;
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(HOST_KEY)?;
-    io::Write::write_all(&mut file, pem.as_bytes())?;
-    file.sync_all()?;
+    crate::sys::write_atomic(std::path::Path::new(HOST_KEY), pem.as_bytes(), 0o600)?;
     log!("ssh: generated host key {}", key.public_key().fingerprint(HashAlg::Sha256));
     Ok(key)
 }

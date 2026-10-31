@@ -219,8 +219,8 @@ fn unacked() -> bool {
     })
 }
 
-/// Not started at boot: it was for chasing one bug, and reading
-/// `/dev/mem` from PID 1 unprompted isn't worth the risk otherwise.
+/// A debugging aid, not started at boot: reading `/dev/mem` from PID 1
+/// unprompted isn't worth the risk.
 ///
 /// Watches for the transmit side stalling: the host keeps sending, data
 /// waits for an ack, and nothing has gone out for a few seconds. Dumps

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use crate::{backlight, clock, control, log, power, sys, udc, ui, wifi};
+use crate::{backlight, clock, control, log, power, settings, sys, udc, ui, wifi};
 
 const BINARY: &str = "/sbin/dwindle";
 const ARM_FILE: &str = "/etc/dwindle.arm";
@@ -59,6 +59,12 @@ commands:
   power dim|sleep|usb-sleep SECS|never
                       idle time before dimming, before sleeping, and
                       before sleeping on USB power
+  settings [PATH]     settings under PATH (default /), or the one at PATH;
+                      secrets show only when asked for by name
+  settings PATH VALUE [PATH VALUE..]
+                      change settings, all or none
+  settings reset PATH..
+                      back to the default: a setting or a whole directory
   app [NAME]          list the screen apps, or bring NAME to the front
   screen [dump PATH]  redraw the front app, or save the screen as a PGM
   stay [SECS]         disarm the dead-man timer, or arm it to reboot in SECS
@@ -69,9 +75,11 @@ commands:
   write PATH VALUE    write VALUE to a file, as `echo -n VALUE > PATH`
   wifi                Wi-Fi status and radio capabilities
   wifi scan           networks in range
-  wifi join SSID      remember SSID and join it; the passphrase comes on
-                      stdin (read -s p; echo \"$p\" | ssh kindle wifi join SSID)
-  wifi forget         leave and forget the network
+  wifi join SSID [PASSPHRASE]
+                      remember SSID and join it; without PASSPHRASE it comes
+                      on stdin and stays out of sight and the log
+                      (read -s p; echo \"$p\" | ssh kindle wifi join SSID)
+  wifi forget [SSID]  forget SSID, or every network, leaving it if joined
   insmod PATH [ARG..] load a module; PATH is relative to /lib/modules/<release>
   rmmod NAME          unload a module
   ls [PATH]           list a directory
@@ -82,6 +90,9 @@ commands:
   arm                 boot dwindle once more on the next boot
   reboot              reboot (into stock unless armed)
   help                this text
+
+Words are split at spaces; quote one that has them, as 'My Network' or
+\"My Network\" (from your machine: ssh kindle 'wifi join \"My Network\"').
 ";
 
 fn crlf(text: &str) -> Vec<u8> {
@@ -178,27 +189,87 @@ impl Interactive {
     }
 }
 
+/// Splits a command line into words at spaces. '...' and "..." quote,
+/// and a backslash takes the next character as it is, except inside '...'.
+fn words(line: &str) -> Result<Vec<String>, String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' | '\t' => words.extend(word.take()),
+            '\'' => {
+                let w = word.get_or_insert_default();
+                loop {
+                    match chars.next() {
+                        Some('\'') => break,
+                        Some(c) => w.push(c),
+                        None => return Err("a ' is not closed".into()),
+                    }
+                }
+            }
+            '"' => {
+                let w = word.get_or_insert_default();
+                loop {
+                    match chars.next() {
+                        Some('"') => break,
+                        Some('\\') => w.extend(chars.next()),
+                        Some(c) => w.push(c),
+                        None => return Err("a \" is not closed".into()),
+                    }
+                }
+            }
+            '\\' => word.get_or_insert_default().extend(chars.next()),
+            c => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    Ok(words)
+}
+
+/// A word as it would be typed.
+fn quote(word: &str) -> String {
+    if !word.is_empty() && !word.contains([' ', '\t', '\'', '"', '\\']) {
+        return word.to_owned();
+    }
+    format!("'{}'", word.replace('\'', "'\\''"))
+}
+
+/// The command line as logged: secrets typed into it hidden.
+fn loggable(line: &str, words: &[String]) -> String {
+    let w: Vec<&str> = words.iter().map(String::as_str).collect();
+    let hidden = match w.as_slice() {
+        ["wifi", "join", _, _] => vec![3],
+        ["settings", first, ..] if first.starts_with('/') => (2..w.len()).step_by(2).filter(|&i| settings::secret(w[i - 1])).collect(),
+        _ => vec![],
+    };
+    if hidden.is_empty() {
+        return line.to_owned();
+    }
+    let shown: Vec<String> = w.iter().enumerate().map(|(i, w)| if hidden.contains(&i) { "(hidden)".into() } else { quote(w) }).collect();
+    shown.join(" ")
+}
+
 /// Whether a command reads stdin until EOF before it runs.
 pub fn wants_stdin(line: &str) -> bool {
-    let mut words = line.split_whitespace();
-    match words.next() {
-        Some("install") => true,
-        Some("wifi") => words.next() == Some("join"),
-        _ => false,
-    }
+    let words = words(line).unwrap_or_default();
+    let w: Vec<&str> = words.iter().map(String::as_str).collect();
+    matches!(w.as_slice(), ["install"] | ["wifi", "join", _])
 }
 
 /// Whether a command streams the log instead of producing one output.
 pub fn wants_follow(line: &str) -> bool {
-    let words: Vec<&str> = line.split_whitespace().collect();
-    words == ["log", "-f"]
+    words(line).is_ok_and(|w| w == ["log", "-f"])
 }
 
 pub fn run(line: &str, stdin: &[u8]) -> Output {
-    let mut words = line.split_whitespace();
-    let Some(cmd) = words.next() else { return Output::ok(String::new()) };
-    let args: Vec<&str> = words.collect();
-    log!("shell: {line}");
+    let words = match words(line) {
+        Ok(words) => words,
+        Err(e) => return Output::err(format!("{e}\n")),
+    };
+    let Some(cmd) = words.first().map(String::as_str) else { return Output::ok(String::new()) };
+    let args: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+    log!("shell: {}", loggable(line, &words));
     let result = match cmd {
         "help" | "?" => Ok(Output::ok(HELP.to_owned())),
         "status" => Ok(Output::ok(status())),
@@ -207,6 +278,7 @@ pub fn run(line: &str, stdin: &[u8]) -> Output {
         "light" => light(args.first().copied()),
         "cpu" => cpu(args.first().copied()),
         "power" => Ok(power_command(&args)),
+        "settings" => Ok(settings_command(&args)),
         "suspend" => match args.first().map(|s| s.parse::<u64>()) {
             None => Ok(Output { text: "suspending; press power to wake\n".into(), status: 0, after: After::Suspend(None) }),
             Some(Ok(secs)) => Ok(Output {
@@ -358,6 +430,46 @@ fn power_command(args: &[&str]) -> Output {
     Output::ok(format!("{key}: {}\n", value.map_or("never".into(), |d| format!("after {}s idle", d.as_secs()))))
 }
 
+fn settings_command(args: &[&str]) -> Output {
+    let line = |i: &settings::Item, reveal: bool| {
+        let value = match (&i.set, &i.default) {
+            _ if i.secret && !reveal => if i.set.is_some() { "(secret, set)".into() } else { "(secret, not set)".into() },
+            (Some(v), None) => format!("{v} (not a setting this build knows)"),
+            (Some(v), Some(d)) => match &i.problem {
+                Some(why) => format!("{v} ({why}; using the default, {d})"),
+                None => v.clone(),
+            },
+            (None, Some(d)) => format!("{d} (default)"),
+            (None, None) => String::new(),
+        };
+        format!("{} = {value}\n", i.path)
+    };
+    match args {
+        ["reset", paths @ ..] if !paths.is_empty() => match settings::write(|tx| paths.iter().for_each(|p| tx.reset(p))) {
+            Ok(changed) if changed.is_empty() => Output::ok("nothing was set there\n".into()),
+            Ok(changed) => Output::ok(changed.iter().map(|p| format!("{p}: back to the default\n")).collect()),
+            Err(e) => Output::err(format!("settings: {e}\n")),
+        },
+        [] | [_] => {
+            let path = args.first().copied().unwrap_or("/");
+            if let Some(item) = settings::lookup(path) {
+                let doc = if item.doc.is_empty() { String::new() } else { format!("  {}\n", item.doc) };
+                return Output::ok(line(&item, true) + &doc);
+            }
+            match settings::list(path) {
+                items if items.is_empty() => Output::err(format!("settings: nothing at {path}\n")),
+                items => Output::ok(items.iter().map(|i| line(i, false)).collect()),
+            }
+        }
+        pairs if pairs.len() % 2 == 0 => match settings::write(|tx| pairs.chunks(2).for_each(|p| tx.set_text(p[0], p[1]))) {
+            Ok(changed) if changed.is_empty() => Output::ok("unchanged\n".into()),
+            Ok(changed) => Output::ok(changed.iter().filter_map(|p| settings::lookup(p)).map(|i| line(&i, false)).collect()),
+            Err(e) => Output::err(format!("settings: {e}\n")),
+        },
+        _ => Output::err("usage: settings [PATH] | settings PATH VALUE [PATH VALUE..] | settings reset PATH..\n".into()),
+    }
+}
+
 fn cpu(arg: Option<&str>) -> std::io::Result<Output> {
     if let Some(governor) = arg {
         power::set_governor(governor)?;
@@ -465,17 +577,20 @@ fn wifi_command(args: &[&str], stdin: &[u8]) -> Output {
             }
             out
         }),
-        ["join", ssid @ ..] if !ssid.is_empty() => {
-            let passphrase = String::from_utf8_lossy(stdin);
-            let passphrase = passphrase.trim_end_matches(['\r', '\n']);
+        ["join", ssid, given @ ..] if given.len() <= 1 => {
+            let piped = String::from_utf8_lossy(stdin);
+            let passphrase = given.first().copied().unwrap_or(piped.trim_end_matches(['\r', '\n']));
             if passphrase.is_empty() {
-                return Output::err("wifi join: pipe the passphrase on stdin (read -s p; echo \"$p\" | ssh kindle wifi join SSID)\n".into());
+                return Output::err("wifi join: no passphrase; give it after the SSID, or on stdin (read -s p; echo \"$p\" | ssh kindle wifi join SSID)\n".into());
             }
-            let ssid = ssid.join(" ");
             wifi::join(ssid.as_bytes(), passphrase.as_bytes()).map(|()| format!("joining {ssid}; watch with: log -f\n"))
         }
-        ["forget"] => wifi::forget().map(|()| "forgotten\n".into()),
-        _ => return Output::err("usage: wifi [scan | join SSID | forget]\n".into()),
+        ["forget", ssid @ ..] if ssid.len() <= 1 => wifi::forget(ssid.first().map(|s| s.as_bytes())).map(|names| match (names.as_slice(), ssid) {
+            ([], [ssid]) => format!("{ssid} was not remembered\n"),
+            ([], _) => "no networks remembered\n".into(),
+            (names, _) => format!("forgot {}\n", names.join(", ")),
+        }),
+        _ => return Output::err("usage: wifi [scan | join SSID [PASSPHRASE] | forget [SSID]]\n".into()),
     };
     match result {
         Ok(text) => Output::ok(text),
@@ -520,5 +635,42 @@ fn install(image: &[u8]) -> Output {
             image.len()
         )),
         Err(e) => Output::err(format!("install: {e}\n")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_split_at_spaces_unless_quoted() {
+        assert_eq!(words("  wifi join  Home  ").unwrap(), ["wifi", "join", "Home"]);
+        assert_eq!(words(r#"wifi join "My Net" 'pass word'"#).unwrap(), ["wifi", "join", "My Net", "pass word"]);
+        assert_eq!(words(r#"a\ b "x\"y" 'it\s' ''"#).unwrap(), ["a b", "x\"y", "it\\s", ""]);
+        assert_eq!(words("pre'fix'ed").unwrap(), ["prefixed"]);
+        assert!(words("say 'hi").is_err() && words("say \"hi").is_err());
+    }
+
+    #[test]
+    fn quoted_words_read_back() {
+        for w in ["plain", "My Net", "it's", "", r#"back\slash "q""#] {
+            assert_eq!(words(&quote(w)).unwrap(), [w], "{}", quote(w));
+        }
+    }
+
+    #[test]
+    fn secrets_stay_out_of_the_log() {
+        let log = |line: &str| loggable(line, &words(line).unwrap());
+        assert_eq!(log("wifi join 'My Net' hunter2hunter2"), "wifi join 'My Net' (hidden)");
+        assert_eq!(log("wifi join Home"), "wifi join Home");
+        assert_eq!(log("settings /power/dim 30 /wifi/networks/Home/pmk 00"), "settings /power/dim 30 /wifi/networks/Home/pmk (hidden)");
+        assert_eq!(log("settings /power/dim  30"), "settings /power/dim  30");
+    }
+
+    #[test]
+    fn stdin_only_when_the_passphrase_is_not_given() {
+        assert!(wants_stdin("wifi join 'My Net'"));
+        assert!(!wants_stdin("wifi join 'My Net' hunter2hunter2"));
+        assert!(wants_stdin("install") && !wants_stdin("wifi forget"));
     }
 }

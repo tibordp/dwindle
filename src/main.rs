@@ -9,13 +9,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use dwindle::control::{self, Mode};
-use dwindle::{apps, clock, devices, dhcp, log, net, power, rng, ssh, sys, ui, uevent, wifi};
+use dwindle::{apps, clock, devices, dhcp, log, net, power, rng, settings, ssh, sys, ui, uevent, wifi};
 
 const POWER_BUTTON: &str = "/dev/input/event0";
 const TOUCHSCREEN: &str = "/dev/input/event1";
 const FRAMEBUFFER: &str = "/dev/fb0";
 const POWER_HOLD: Duration = Duration::from_secs(3);
 const LOG_DIR: &str = "/var/local/dwindle";
+const SETTINGS: &str = "/var/local/dwindle/settings";
 const SSH_PORT: u16 = 22;
 const HOSTED_SSH_PORT: u16 = 2022;
 
@@ -69,6 +70,7 @@ fn main() {
     if pid1 {
         boot();
     } else {
+        settings::load(Path::new(SETTINGS));
         power::start(false);
         if Path::new(&format!("/sys/class/net/{}", net::USB_IF)).exists() {
             net::configure_usb();
@@ -146,6 +148,7 @@ fn boot() {
                 log!("log file: {e}");
             }
             rng::seed();
+            settings::load(Path::new(SETTINGS));
         }
         Err(e) => log!("mount /var/local: {e}"),
     }
@@ -155,7 +158,8 @@ fn boot() {
         log!("uevent listener: {e}");
     }
 
-    // Before anything that holds or sets timers. It restores the light.
+    // Before anything that holds or sets timers. It restores the light, as
+    // the settings have it (all defaults if /var/local didn't mount).
     power::start(true);
     power::add_step("screen", ui::SleepBanner);
     power::add_step("usb", net::UsbSleep::default());

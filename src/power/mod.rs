@@ -30,6 +30,8 @@ use std::time::Duration;
 
 use tokio::sync::oneshot;
 
+use crate::settings::{self, keys};
+
 pub use self::controller::{Handle, Report};
 pub use self::core::{Needs, Policy};
 pub use self::hw::*;
@@ -48,6 +50,8 @@ pub fn start(owner: bool) {
     if GLOBAL.set(handle).is_err() {
         return;
     }
+    settings::watch("/power", || global().send(Msg::Policy(System::policy())));
+    settings::watch("/light", || global().send(Msg::Light(settings::get(&keys::LIGHT))));
     std::thread::Builder::new().name("power".into()).spawn(move || controller.run()).expect("spawn power");
 }
 
@@ -297,13 +301,25 @@ pub fn wake_up() {
 }
 
 /// Sets the frontlight level the user wants (0 to [`crate::backlight::max`]),
-/// and remembers it across boots. Idle, the controller dims it.
+/// as the `/light/level` setting. Idle, the controller dims it.
 pub fn set_light(level: u32) {
-    global().send(Msg::Light(level));
+    // The setting's watch tells the controller; unchanged, it still counts
+    // as someone being here.
+    if !settings::set(&keys::LIGHT, level) {
+        global().send(Msg::Light(level));
+    }
 }
 
+/// Sets the `/power` settings.
 pub fn set_policy(policy: Policy) {
-    global().send(Msg::Policy(policy));
+    let written = settings::write(|tx| {
+        tx.set(&keys::DIM, policy.dim_after);
+        tx.set(&keys::SLEEP, policy.sleep_after);
+        tx.set(&keys::USB_SLEEP, policy.sleep_after_on_usb);
+    });
+    if let Err(e) = written {
+        crate::log!("power: {e}");
+    }
 }
 
 /// Whether anyone needs Wi-Fi to answer quickly. The radio polls this.

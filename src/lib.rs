@@ -7,7 +7,8 @@
 //!   `touch`), `backlight`, `clock`, networking (`net`, `dhcp`, `wifi`,
 //!   `netlink`), `log`, and the boot plumbing (`sys`, `devices`,
 //!   `uevent`, `rng`, `control`); `udc` looks inside the USB controller.
-//!   `changes` tells screens when what they show changed.
+//!   `changes` tells screens when what they show changed; `settings` is
+//!   what is kept across boots.
 //! - `power`: the controller that decides sleep, the light and Wi-Fi
 //!   power saving from what everything else holds, and the timers that
 //!   wake the system.
@@ -29,6 +30,7 @@ pub mod netlink;
 pub mod power;
 pub mod rng;
 pub mod sftp;
+pub mod settings;
 pub mod shell;
 pub mod ssh;
 pub mod sys;

@@ -1,9 +1,9 @@
 //! Wi-Fi as a station on WPA2-Personal networks. One thread owns the radio:
-//! it loads the ath6kl driver, keeps the remembered network joined (scan,
-//! connect, 4-way handshake, DHCP) and joins it again when the link drops.
-//! The shell talks to it through [`scan`], [`join`], [`forget`] and
-//! [`info`]; the passphrase itself is never stored, only the key derived
-//! from it.
+//! it loads the ath6kl driver, keeps one of the remembered networks joined
+//! (scan, connect, 4-way handshake, DHCP) and joins one again when the link
+//! drops. The networks are settings, `/wifi/networks/<ssid>/pmk`: the key
+//! derived from the passphrase, which itself is not kept. The shell talks
+//! to it through [`scan`], [`join`], [`forget`] and [`info`].
 
 pub mod dhcp;
 pub mod nl80211;
@@ -11,9 +11,8 @@ pub mod wpa;
 
 use std::fmt;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::net::Ipv4Addr;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
@@ -23,10 +22,11 @@ use self::dhcp::Lease;
 use self::nl80211::{Bss, CIPHER_CCMP, Event, Events, Nl80211, mac};
 use self::wpa::{Handshake, Rsn, Step};
 use crate::changes::{self, Change};
+use crate::settings::{self, keys};
 use crate::{log, net, power, rng, sys};
 
 pub const IFNAME: &str = "wlan0";
-const CONFIG: &str = "/var/local/dwindle/wifi";
+const NETWORKS: &str = "/wifi/networks";
 const ETH_P_PAE: u16 = 0x888e;
 
 /// Driver modules in load order, with the parameters stock passes; the
@@ -49,6 +49,7 @@ pub enum Status {
     Failed(String),
     /// No network remembered.
     Idle,
+    /// For one of these.
     Searching(String),
     Connecting(String),
     Connected { ssid: String, ip: Ipv4Addr, signal_dbm: i32 },
@@ -81,7 +82,7 @@ fn set_status(s: Status) {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Network {
     ssid: Vec<u8>,
     pmk: [u8; 32],
@@ -91,37 +92,31 @@ impl Network {
     fn name(&self) -> String {
         String::from_utf8_lossy(&self.ssid).into_owned()
     }
-
-    fn load() -> Option<Network> {
-        let text = fs::read_to_string(CONFIG).ok()?;
-        let field = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)).and_then(unhex);
-        Some(Network { ssid: field("ssid=")?, pmk: field("pmk=")?.try_into().ok()? })
-    }
-
-    fn save(&self) -> io::Result<()> {
-        let tmp = format!("{CONFIG}.new");
-        let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-        write!(f, "ssid={}\npmk={}\n", hex(&self.ssid), hex(&self.pmk))?;
-        f.sync_all()?;
-        fs::rename(&tmp, CONFIG)?;
-        fs::File::open(Path::new(CONFIG).parent().unwrap())?.sync_all()
-    }
 }
 
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|b| format!("{b:02x}")).collect()
+/// The remembered networks, as the settings have them.
+fn networks() -> Vec<Network> {
+    let usable = |name: &str| {
+        let ssid = settings::unname(name).filter(|s| (1..=32).contains(&s.len())).ok_or("not an SSID")?;
+        let pmk = settings::get_at(&keys::WIFI_PMK, &[name]).ok_or("no pmk")?;
+        Ok::<_, &str>(Network { ssid, pmk })
+    };
+    settings::children(NETWORKS)
+        .into_iter()
+        .filter_map(|name| usable(&name).inspect_err(|why| log!("wifi: {NETWORKS}/{name}: {why}; skipped")).ok())
+        .collect()
 }
 
-fn unhex(s: &str) -> Option<Vec<u8>> {
-    let s = s.trim();
-    (s.len() % 2 == 0).then_some(())?;
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+fn names(networks: &[Network]) -> String {
+    networks.iter().map(Network::name).collect::<Vec<_>>().join(", ")
 }
 
 enum Request {
     Scan(Sender<io::Result<Vec<Bss>>>),
-    Join(Network),
-    Forget,
+    /// Join this one now, rather than whichever is strongest.
+    Join(Vec<u8>),
+    /// The networks changed.
+    Reload,
     Info(Sender<String>),
 }
 
@@ -136,7 +131,7 @@ pub fn scan() -> io::Result<Vec<Bss>> {
     rx.recv_timeout(Duration::from_secs(15)).map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "scan timed out"))?
 }
 
-/// Remembers a network (replacing any other) and joins it.
+/// Remembers a network (or its new passphrase) and joins it.
 pub fn join(ssid: &[u8], passphrase: &[u8]) -> io::Result<()> {
     if ssid.is_empty() || ssid.len() > 32 {
         return Err(io::Error::other("an SSID is 1 to 32 bytes"));
@@ -144,17 +139,20 @@ pub fn join(ssid: &[u8], passphrase: &[u8]) -> io::Result<()> {
     if !(8..=63).contains(&passphrase.len()) {
         return Err(io::Error::other("a WPA2 passphrase is 8 to 63 characters"));
     }
-    let network = Network { ssid: ssid.to_vec(), pmk: wpa::pmk(passphrase, ssid) };
-    network.save()?;
-    send(Request::Join(network))
+    let pmk = wpa::pmk(passphrase, ssid);
+    settings::write(|tx| tx.set_at(&keys::WIFI_PMK, &[&settings::name(ssid)], Some(pmk))).map_err(io::Error::other)?;
+    send(Request::Join(ssid.to_vec()))
 }
 
-pub fn forget() -> io::Result<()> {
-    match fs::remove_file(CONFIG) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
-    send(Request::Forget)
+/// Forgets a network, or with `None` all of them, leaving it if it's the
+/// one joined. Returns the names forgotten.
+pub fn forget(ssid: Option<&[u8]>) -> io::Result<Vec<String>> {
+    let names: Vec<String> = settings::children(NETWORKS)
+        .into_iter()
+        .filter(|n| ssid.is_none_or(|s| settings::unname(n).as_deref() == Some(s)))
+        .collect();
+    settings::write(|tx| names.iter().for_each(|n| tx.reset(&format!("{NETWORKS}/{n}")))).map_err(io::Error::other)?;
+    Ok(names.iter().map(|n| String::from_utf8_lossy(&settings::unname(n).unwrap_or_default()).into_owned()).collect())
 }
 
 /// The radio's capabilities and the link, as text.
@@ -172,6 +170,9 @@ pub fn spawn() {
     if REQUESTS.set(tx).is_err() {
         return;
     }
+    settings::watch("/wifi", || {
+        let _ = send(Request::Reload);
+    });
     std::thread::Builder::new()
         .name("wifi".into())
         .spawn(move || match Radio::start() {
@@ -264,7 +265,12 @@ struct Radio {
     eapol: Eapol,
     ifindex: u32,
     mac: [u8; 6],
-    network: Option<Network>,
+    max_scan_ssids: usize,
+    networks: Vec<Network>,
+    /// The network being joined or joined.
+    current: Option<Network>,
+    /// The one `wifi join` asked for, until joined.
+    prefer: Option<Vec<u8>>,
     phase: Phase,
     scanning: bool,
     scan_waiters: Vec<Sender<io::Result<Vec<Bss>>>>,
@@ -314,8 +320,13 @@ impl Radio {
             std::thread::sleep(Duration::from_millis(100));
             mac = ifmac(IFNAME)?;
         }
+        // At least the wildcard and one network by name: this radio takes that.
+        let mut max_scan_ssids = 2;
         match nl.wiphy() {
-            Ok(w) => log!("wifi: {} up as {}; {}", w.name, nl80211::mac(&mac), w.wpa3()),
+            Ok(w) => {
+                log!("wifi: {} up as {}; {}", w.name, nl80211::mac(&mac), w.wpa3());
+                max_scan_ssids = max_scan_ssids.max(w.max_scan_ssids.into());
+            }
             Err(e) => log!("wifi: wiphy: {e}"),
         }
         Ok(Radio {
@@ -324,7 +335,10 @@ impl Radio {
             eapol,
             ifindex,
             mac,
-            network: None,
+            max_scan_ssids,
+            networks: Vec::new(),
+            current: None,
+            prefer: None,
             phase: Phase::Idle,
             scanning: false,
             scan_waiters: Vec::new(),
@@ -335,14 +349,11 @@ impl Radio {
     }
 
     fn run(mut self, requests: Receiver<Request>) {
-        self.network = Network::load();
-        match &self.network {
-            Some(n) => {
-                log!("wifi: joining {}", n.name());
-                self.search();
-            }
-            None => set_status(Status::Idle),
+        self.networks = networks();
+        if !self.networks.is_empty() {
+            log!("wifi: looking for {}", names(&self.networks));
         }
+        self.search();
         loop {
             while let Ok(r) = requests.try_recv() {
                 self.request(r);
@@ -370,7 +381,7 @@ impl Radio {
     }
 
     fn ssid(&self) -> String {
-        self.network.as_ref().map(Network::name).unwrap_or_default()
+        self.current.as_ref().map(Network::name).unwrap_or_default()
     }
 
     fn request(&mut self, r: Request) {
@@ -378,30 +389,29 @@ impl Radio {
             Request::Scan(tx) => {
                 self.scan_waiters.push(tx);
                 if !self.scanning {
-                    if let Err(e) = self.trigger(None) {
+                    if let Err(e) = self.trigger(&[]) {
                         for tx in self.scan_waiters.drain(..) {
                             let _ = tx.send(Err(io::Error::new(e.kind(), e.to_string())));
                         }
                     }
                 }
             }
-            Request::Join(network) => {
-                log!("wifi: joining {}", network.name());
+            Request::Join(ssid) => {
+                log!("wifi: joining {}", String::from_utf8_lossy(&ssid));
+                self.networks = networks();
                 self.drop_link();
-                self.network = Some(network);
+                self.current = None;
+                self.prefer = Some(ssid);
                 self.backoff = MIN_BACKOFF;
                 self.search();
             }
-            Request::Forget => {
-                log!("wifi: forgetting {}", self.ssid());
-                self.drop_link();
-                self.network = None;
-                self.phase = Phase::Idle;
-                set_status(Status::Idle);
-            }
+            Request::Reload => self.reload(),
             Request::Info(tx) => {
                 let caps = self.nl.wiphy().map(|w| w.wpa3()).unwrap_or_else(|e| format!("wiphy: {e}"));
                 let mut text = format!("{IFNAME} {}: {}\n{caps}\n", mac(&self.mac), status());
+                if !self.networks.is_empty() {
+                    text += &format!("remembered: {}\n", names(&self.networks));
+                }
                 if let Phase::Up { bss, lease, .. } = &self.phase {
                     text += &format!(
                         "bssid {} on {} MHz, router {}, dns {}, lease {}s\n",
@@ -417,17 +427,42 @@ impl Radio {
         }
     }
 
-    fn trigger(&mut self, ssid: Option<&[u8]>) -> io::Result<()> {
-        self.nl.trigger_scan(self.ifindex, ssid)?;
+    fn trigger(&mut self, ssids: &[&[u8]]) -> io::Result<()> {
+        self.nl.trigger_scan(self.ifindex, ssids)?;
         self.scanning = true;
         Ok(())
     }
 
-    /// Scans for the remembered network.
+    /// Takes in a change to the remembered networks: leaves the one joined
+    /// if it was forgotten or its key changed, and looks for the others.
+    fn reload(&mut self) {
+        self.networks = networks();
+        let gone = self.current.as_ref().is_some_and(|c| !self.networks.contains(c));
+        if gone {
+            log!("wifi: leaving {}: forgotten, or its key changed", self.ssid());
+            self.drop_link();
+            self.current = None;
+        }
+        if gone || self.networks.is_empty() || matches!(self.phase, Phase::Idle | Phase::Waiting(_)) {
+            self.search();
+        }
+    }
+
+    /// Scans for the remembered networks.
     fn search(&mut self) {
-        let Some(network) = self.network.clone() else { return };
-        set_status(Status::Searching(network.name()));
-        match self.trigger(Some(&network.ssid)) {
+        if self.networks.is_empty() {
+            self.phase = Phase::Idle;
+            set_status(Status::Idle);
+            return;
+        }
+        set_status(Status::Searching(names(&self.networks)));
+        // By name too, to find hidden ones: the one asked for first, and as
+        // many as the radio probes for besides the wildcard.
+        let mut ssids: Vec<Vec<u8>> = self.networks.iter().map(|n| n.ssid.clone()).collect();
+        ssids.sort_by_key(|s| self.prefer.as_ref() != Some(s));
+        ssids.truncate(self.max_scan_ssids - 1);
+        let ssids: Vec<&[u8]> = ssids.iter().map(Vec::as_slice).collect();
+        match self.trigger(&ssids) {
             Ok(()) => self.phase = Phase::Searching,
             // Busy: a scan is already running (one the shell asked for);
             // its results will do.
@@ -442,8 +477,8 @@ impl Radio {
     fn retry_later(&mut self) {
         self.phase = Phase::Waiting(Instant::now() + self.backoff);
         self.backoff = (self.backoff * 2).min(MAX_BACKOFF);
-        if self.network.is_some() {
-            set_status(Status::Searching(self.ssid()));
+        if !self.networks.is_empty() {
+            set_status(Status::Searching(names(&self.networks)));
         }
     }
 
@@ -525,24 +560,30 @@ impl Radio {
         }
     }
 
-    /// Picks the strongest AP of the remembered network that dwindle can
-    /// join, and connects.
+    /// Picks the AP to join, of a remembered network and one dwindle can
+    /// join: of the network asked for last if it's there, else the
+    /// strongest. Then connects.
     fn choose(&mut self, found: Vec<Bss>) {
-        let Some(network) = self.network.clone() else { return };
-        let candidates: Vec<&Bss> = found.iter().filter(|b| b.ssid() == network.ssid).collect();
+        if self.networks.is_empty() {
+            return self.search();
+        }
+        let candidates: Vec<(&Bss, &Network)> =
+            found.iter().filter_map(|b| Some((b, self.networks.iter().find(|n| n.ssid == b.ssid())?))).collect();
         let usable = candidates
             .iter()
-            .filter(|b| b.ie(48).and_then(Rsn::parse).is_some_and(|r| r.supported()))
-            .max_by_key(|b| b.signal_dbm);
-        let Some(bss) = usable.map(|b| (*b).clone()) else {
+            .filter(|(b, _)| b.ie(48).and_then(Rsn::parse).is_some_and(|r| r.supported()))
+            .max_by_key(|(b, n)| (self.prefer.as_ref() == Some(&n.ssid), b.signal_dbm));
+        let Some((bss, network)) = usable.map(|(b, n)| ((*b).clone(), (*n).clone())) else {
             if candidates.is_empty() {
-                log!("wifi: {} not in range", network.name());
+                log!("wifi: none of {} in range", names(&self.networks));
             } else {
-                log!("wifi: {} found, but not as WPA2-PSK with CCMP (WPA3-only or open?)", network.name());
+                let seen: Vec<Network> = candidates.iter().map(|(_, n)| (*n).clone()).collect();
+                log!("wifi: {} found, but not as WPA2-PSK with CCMP (WPA3-only or open?)", names(&seen));
             }
             self.retry_later();
             return;
         };
+        self.current = Some(network.clone());
         let ap_rsn = Rsn::parse(bss.ie(48).unwrap()).unwrap();
         let our_ie = Rsn::station_element(ap_rsn.group);
         let mut snonce = [0u8; 32];
@@ -624,6 +665,9 @@ impl Radio {
                 set_status(Status::Connected { ssid: self.ssid(), ip: lease.ip, signal_dbm: bss.signal_dbm });
                 self.backoff = MIN_BACKOFF;
                 self.last_ip = Some(lease.ip);
+                if self.prefer.as_ref() == self.current.as_ref().map(|n| &n.ssid) {
+                    self.prefer = None;
+                }
                 let renew = Instant::now() + lease.renew_after();
                 self.phase = Phase::Up { bss, hs, lease, renew };
                 self.power_save = None;

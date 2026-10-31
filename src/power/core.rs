@@ -73,11 +73,8 @@ pub struct Policy {
 
 impl Default for Policy {
     fn default() -> Policy {
-        Policy {
-            dim_after: Some(Duration::from_secs(5 * 60)),
-            sleep_after: Some(Duration::from_secs(10 * 60)),
-            sleep_after_on_usb: None,
-        }
+        use crate::settings::keys;
+        Policy { dim_after: keys::DIM.default, sleep_after: keys::SLEEP.default, sleep_after_on_usb: keys::USB_SLEEP.default }
     }
 }
 

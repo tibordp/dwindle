@@ -4,7 +4,7 @@
 //! previous boot is credited to the pool, then replaced with a fresh one.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 
 use crate::log;
@@ -41,11 +41,7 @@ pub fn read_urandom(buf: &mut [u8]) -> io::Result<()> {
 fn refresh() -> io::Result<()> {
     let mut seed = [0u8; SEED_LEN];
     read_urandom(&mut seed)?;
-    let tmp = format!("{SEED}.tmp");
-    let mut file = File::create(&tmp)?;
-    file.write_all(&seed)?;
-    file.sync_all()?;
-    fs::rename(&tmp, SEED)
+    crate::sys::write_atomic(std::path::Path::new(SEED), &seed, 0o600)
 }
 
 pub fn seed() {
