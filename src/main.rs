@@ -9,7 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use dwindle::sys::control::{self, Mode};
-use dwindle::{admin::ssh, apps, log, net::{self, dhcpd, wifi}, power, settings, sys::{self, clock, devices, rng, uevent}, ui};
+use dwindle::{admin::ssh, apps, log, net::{self, dhcp, wifi}, power, settings, sys::{self, clock, devices, rng, uevent}, ui};
 
 const POWER_BUTTON: &str = "/dev/input/event0";
 const TOUCHSCREEN: &str = "/dev/input/event1";
@@ -103,7 +103,7 @@ fn main() {
         .expect("spawn ui");
 
     runtime.block_on(async {
-        tokio::spawn(dhcpd::serve(net::USB_IF));
+        tokio::spawn(dhcp::server::serve(net::USB_IF));
         tokio::spawn(wifi::keep_leases());
         let port = if pid1 { SSH_PORT } else { HOSTED_SSH_PORT };
         if let Err(e) = ssh::serve(mode, port).await {

@@ -9,7 +9,6 @@
 //! radio has secured a link it gets a lease, and renews it on a power
 //! timer, so time asleep counts towards the lease too.
 
-pub mod dhcp;
 pub mod nl80211;
 pub mod wpa;
 
@@ -24,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{oneshot, watch};
 
-use self::dhcp::Lease;
+use crate::net::dhcp::client::{self as dhcp, Lease};
 use self::nl80211::{Bss, CIPHER_CCMP, Event, Events, Nl80211, mac};
 use self::wpa::{Handshake, Rsn, Step};
 use crate::changes::{self, Change};
