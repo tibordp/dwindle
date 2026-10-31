@@ -58,6 +58,12 @@ pub async fn serve(mode: Mode, port: u16) -> io::Result<()> {
         inactivity_timeout: Some(Duration::from_secs(3600)),
         auth_rejection_time: Duration::from_secs(1),
         auth_rejection_time_initial: Some(Duration::ZERO),
+        // Messages queued per channel. When a channel's queue is full the
+        // session stops reading the socket, so it misses the window adjust
+        // the channel is waiting on to send its replies, and both stall.
+        // 100 (the default) wedges SFTP clients that keep more requests in
+        // flight, such as paramiko's readv.
+        channel_buffer_size: 1024,
         ..Default::default()
     });
     let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await?;
