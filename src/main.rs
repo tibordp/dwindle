@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use dwindle::control::{self, Mode};
 use dwindle::ui::App;
-use dwindle::{apps, backlight, clock, devices, dhcp, log, net, power, rng, ssh, sys, system, udc, ui, uevent};
+use dwindle::{apps, backlight, clock, devices, dhcp, log, net, power, rng, ssh, sys, system, ui, uevent};
 
 const POWER_BUTTON: &str = "/dev/input/event0";
 const TOUCHSCREEN: &str = "/dev/input/event1";
@@ -150,7 +150,6 @@ fn boot() {
     // USB first: it is the way back in if anything after it fails.
     let modules = Path::new("/lib/modules").join(sys::uname_release());
     net::bring_up(&modules);
-    udc::spawn_watch();
 
     for name in MODULES {
         match sys::load_module(&modules.join(name), "") {

@@ -39,6 +39,19 @@ const REGS: &[(&str, u32)] = &[
 const ENDPTCTRL: u32 = 0x1c0;
 const DCCPARAMS: u32 = 0x124;
 
+/// Whether `phys..phys + len` lies in RAM. Pointers read out of the
+/// controller can be stale garbage on an idle endpoint; following one into
+/// unclocked I/O space is an external abort, which kills PID 1.
+fn in_ram(phys: u32, len: usize) -> bool {
+    let Ok(iomem) = fs::read_to_string("/proc/iomem") else { return false };
+    iomem.lines().filter(|l| l.ends_with(": System RAM")).any(|l| {
+        let range = l.split(':').next().unwrap_or("").trim();
+        let Some((lo, hi)) = range.split_once('-') else { return false };
+        let (Ok(lo), Ok(hi)) = (u64::from_str_radix(lo, 16), u64::from_str_radix(hi, 16)) else { return false };
+        lo <= phys as u64 && phys as u64 + len as u64 - 1 <= hi
+    })
+}
+
 /// Reads `words` 32-bit words of physical memory starting at `phys`.
 fn peek(phys: u32, words: usize) -> io::Result<Vec<u32>> {
     let mem = fs::OpenOptions::new().read(true).custom_flags(libc::O_SYNC).open("/dev/mem")?;
@@ -139,6 +152,10 @@ pub fn dump() -> String {
     // Queue heads: 64 bytes each, out then in for every endpoint. The
     // overlay is the controller's copy of the descriptor it is working on.
     let list = reg(0x158) & !0x7ff;
+    if !in_ram(list, endpoints as usize * 2 * 64) {
+        let _ = writeln!(out, "queue heads at {list:08x}: not in RAM");
+        return out;
+    }
     let heads = match peek(list, endpoints as usize * 2 * 16) {
         Ok(heads) => heads,
         Err(e) => {
@@ -164,6 +181,10 @@ pub fn dump() -> String {
                 if td == 0 {
                     break;
                 }
+                if !in_ram(td, 32) {
+                    let _ = writeln!(out, "  td {td:08x}: not in RAM");
+                    break;
+                }
                 match peek(td, 8) {
                     Ok(d) => {
                         let _ = writeln!(out, "  td {td:08x}: next {:08x} token {:08x} buf {:08x}", d[0], d[1], d[2]);
@@ -183,10 +204,13 @@ pub fn dump() -> String {
     out
 }
 
-/// Whether any TCP connection has sent data still waiting for an ack.
+/// Whether a TCP connection over USB has sent data still waiting for an
+/// ack. Connections on other interfaces (Wi-Fi) say nothing about USB.
 fn unacked() -> bool {
+    // /proc/net/tcp prints the address as the raw u32, in host order.
+    let usb = format!("{:08X}:", u32::from_ne_bytes(net::KINDLE_IP.octets()));
     fs::read_to_string("/proc/net/tcp").is_ok_and(|tcp| {
-        tcp.lines().skip(1).any(|line| {
+        tcp.lines().skip(1).filter(|line| line.split_whitespace().nth(1).is_some_and(|local| local.starts_with(&usb))).any(|line| {
             line.split_whitespace()
                 .nth(4)
                 .and_then(|q| q.split(':').next())
@@ -195,6 +219,9 @@ fn unacked() -> bool {
     })
 }
 
+/// Not started at boot: it was for chasing one bug, and reading
+/// `/dev/mem` from PID 1 unprompted isn't worth the risk otherwise.
+///
 /// Watches for the transmit side stalling: the host keeps sending, data
 /// waits for an ack, and nothing has gone out for a few seconds. Dumps
 /// [`dump`] to a file then and again shortly after, once per stall.
