@@ -47,7 +47,11 @@ pub fn write(msg: &str) {
     match sinks.file.as_mut() {
         Some(file) => {
             let _ = file.write_all(line.as_bytes());
-            let _ = file.sync_data();
+            // A full fsync, not fdatasync: this kernel's ext3 fdatasync skips
+            // the journal commit when an append only grows i_size, so the
+            // line is on flash but the file's size isn't (fixed upstream in
+            // 2012, "ext3: Fix fdatasync() for files with only i_size changes").
+            let _ = file.sync_all();
         }
         None => sinks.backlog.push(line.clone()),
     }
@@ -83,7 +87,7 @@ pub fn attach_file(path: &Path) -> io::Result<()> {
     for line in sinks.backlog.drain(..) {
         file.write_all(line.as_bytes())?;
     }
-    file.sync_data()?;
+    file.sync_all()?;
     sinks.file = Some(file);
     Ok(())
 }
