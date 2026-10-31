@@ -1,0 +1,111 @@
+# What dwindle touches on the filesystem
+
+Every path dwindle reads, writes, mounts or hands to the kernel, grouped by
+where it lives. This is the inventory for repartitioning (the idea, still
+undecided, is to merge p3 and p4 into one ext partition), so it matters
+most which partition each thing is on and who writes it. Keep it up to
+date with every change that adds, moves or drops a path.
+
+## Partitions (eMMC, `mmcblk0`)
+
+| Partition | Size | What it is | dwindle |
+|---|---|---|---|
+| `mmcblk0boot0`, `boot1` | 2 MiB each | eMMC boot areas (bootloader) | untouched |
+| `mmcblk0p1` | 450 MiB | root filesystem, ext3, shared with stock | mounted by the kernel (`root=/dev/mmcblk0p1 ro`); remounted rw only to write the files marked *rw* below |
+| `mmcblk0p2` | 64 MiB | stock's (not used by dwindle; diagnostics, unverified) | untouched |
+| `mmcblk0p3` | 64 MiB | `/var/local`, ext3 | mounted at `/var/local` (`MS_NOATIME`); all of dwindle's state |
+| `mmcblk0p4` | 3.0 GiB | stock's user store (books, documents) | untouched, not mounted |
+
+The kernel image is not on a partition dwindle knows about; dwindle never
+touches it.
+
+Mounted at boot besides: `proc` on `/proc`, `sysfs` on `/sys`, a `tmpfs`
+on `/dev` (mode 755), populated by dwindle (there is no devtmpfs).
+
+## Root filesystem (p1)
+
+Read-only except where marked; *rw* means written inside
+`sys::with_writable_root` (remount rw, write, sync, remount ro).
+
+| Path | Use |
+|---|---|
+| `/sbin/init` | the boot shim (`shim/init` in this repo): boots `/sbin/dwindle` once if armed, else stock |
+| `/sbin/init.exe` | stock's init, run by the shim when not armed |
+| `/sbin/dwindle` | the binary; *rw*: `install` writes `/sbin/dwindle.new` and renames it over |
+| `/sbin/dwindle.prev` | *rw*: hard link to the binary that was running before an `install` |
+| `/etc/dwindle.arm` | *rw*: `arm` creates it; the shim deletes it before booting dwindle |
+| `/lib/modules/<release>/…` | kernel modules (`init_module` from memory); see below |
+| `/lib/firmware/<name>` | firmware served to the kernel on request |
+| `/lib/firmware/dwindle/epdc.wrf.gz` | the E Ink waveform, preferred for EPDC requests |
+| `/opt/ar6k/target/AR6003/hw2.1.1/bin/AR6003_wfo_calfile.bin`, `fw-4.bin` | Wi-Fi calibration and firmware (stock's files); the driver asks for them by absolute path |
+
+Kernel modules loaded, relative to `/lib/modules/<release>`:
+
+- USB networking: `kernel/drivers/usb/otg/fsl_otg_arc.ko`,
+  `kernel/drivers/usb/host/ehci-hcd.ko`,
+  `kernel/drivers/usb/gadget/arcotg_udc.ko`,
+  `kernel/drivers/usb/gadget/g_ether.ko`
+  (unloaded and reloaded around a sleep on USB power).
+- Display and touch: `extra/mxc_epdc_eink.ko`,
+  `kernel/drivers/video/mxc/mxc_epdc_fb.ko`,
+  `kernel/drivers/input/touchscreen/cyttsp4_{i2c,core,mt_b}.ko`.
+- Wi-Fi: `kernel/compat-wireless/net/wireless/cfg80211.ko`,
+  `kernel/compat-wireless/drivers/net/wireless/ath/ath6kl/ath6kl_sdio.ko`
+  (with `board_data_file=` pointing into `/opt/ar6k`).
+- The shell's `insmod PATH` takes any path under it.
+
+## `/var/local` (p3)
+
+All of dwindle's state is in `/var/local/dwindle` (created at boot if
+missing), plus stock's waveforms.
+
+| Path | Written | Use |
+|---|---|---|
+| `settings` | safe save, mode 0600, a second after a change and before reboot or suspend | every setting ([`settings`](../src/settings/mod.rs)) |
+| `settings.new` | transiently | the safe save's temporary file |
+| `boot.log` | appended and fsynced per line | this boot's log |
+| `boot.log.1` | renamed from `boot.log` at boot | the previous boot's log |
+| `dmesg.log` | before dwindle reboots | the kernel log, for the post-mortem |
+| `random-seed` (+ `.new`) | safe save at boot | entropy credited at the next boot |
+| `ssh_host_ed25519_key` (+ `.new`) | safe save, once, if missing or unreadable | the SSH host key |
+| `authorized_keys` | never (put there by hand) | SSH public keys, read on every login |
+| `udc-stall.txt` | by the stall watcher, which is off unless started | USB controller dumps |
+| `light`, `power`, `wifi` | never | left over from before the settings file; nothing reads them |
+| `/var/local/eink/waveforms/*.wrf.gz` | never (stock's) | waveform fallback, first by name |
+
+Anything else there (`screen.pgm`, `after.pgm`) was put there by hand
+through the shell or SFTP.
+
+## Devices (`/dev`, a tmpfs)
+
+Nodes are made from `/sys/dev/{block,char}` at boot and from uevents later
+(`/dev/<DEVNAME>`). Used directly: `/dev/fb0` (the panel),
+`/dev/input/event0` (power button), `/dev/input/event1` (touchscreen),
+`/dev/rtc0`, `/dev/urandom`, `/dev/kmsg` (log), `/dev/mem` (the `udc`
+command and the stall watcher: USB controller registers, which they read
+and, to clear the NAK bits, write), `/dev/mmcblk0p3` (mounted),
+`/dev/root` (remounted).
+
+## Kernel interfaces (`/proc`, `/sys`)
+
+Not storage, but what dwindle hands to and reads from the kernel:
+
+- sysctls under `/proc/sys`: `kernel/panic` (10), `kernel/panic_on_oops`
+  (1), `kernel/hotplug` (empty), read `kernel/random/entropy_avail`.
+- `/proc/meminfo`, `/proc/<pid>/comm`, `/proc/self/exe`, `/proc/iomem`,
+  `/proc/interrupts`, `/proc/net/tcp`, `/proc/eink/waveform/{source,human_version}`.
+- Power: `/sys/power/state`, `/sys/power/wakeup_count`,
+  `/sys/class/rtc/rtc0/wakealarm`,
+  `/sys/class/power_supply/max77696-{battery,charger}`,
+  `/sys/class/power_supply/max77696-uic/present`,
+  `/sys/devices/system/cpu/cpu0/cpufreq`,
+  `/sys/class/backlight/max77696-bl`.
+- Networking: `/sys/class/net/<if>` (`address`, `carrier`,
+  `statistics/*`), netlink sockets (route, generic/nl80211, uevents).
+- Firmware loading: `/sys<devpath>/{loading,data}`.
+
+## Writes from the shell
+
+`write PATH VALUE` and SFTP write anywhere, as root. `screen dump PATH`
+writes a PGM wherever it's told. These aren't fixed paths, but they are
+how files like `screen.pgm` end up on `/var/local`.

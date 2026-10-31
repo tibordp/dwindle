@@ -87,7 +87,7 @@ pub struct Handle {
 
 impl Handle {
     pub(crate) fn detached() -> Handle {
-        Handle { tx: None, clock: Arc::new(crate::clock::since_boot), ids: Arc::default(), shared: Arc::default() }
+        Handle { tx: None, clock: Arc::new(crate::sys::clock::since_boot), ids: Arc::default(), shared: Arc::default() }
     }
 
     pub(crate) fn send(&self, msg: Msg) {
@@ -346,7 +346,7 @@ impl System {
 
 impl Backend for System {
     fn now(&self) -> Duration {
-        crate::clock::since_boot()
+        crate::sys::clock::since_boot()
     }
 
     fn wait(&mut self, rx: &Receiver<Msg>, until: Option<Duration>) -> Option<Msg> {
@@ -367,7 +367,7 @@ impl Backend for System {
     }
 
     fn set_light(&mut self, level: u32) {
-        if let Err(e) = crate::backlight::set(level) {
+        if let Err(e) = crate::power::backlight::set(level) {
             log!("power: light: {e}");
         }
         crate::changes::notify(crate::changes::Change::Light);

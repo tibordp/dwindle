@@ -1,6 +1,7 @@
 //! The shell: dwindle's command interpreter, running inside PID 1. It does
-//! not know how it is reached; `ssh.rs` carries it, one command per
-//! `ssh kindle <command>` ([`run`]) or interactively ([`Interactive`]).
+//! not know how it is reached; [`super::ssh`] carries it, one command per
+//! `ssh kindle <command>` ([`run`]) or a session at a time
+//! ([`super::repl`], which completes words with [`complete`]).
 //! It reaches the screen apps only through [`crate::ui`], by name.
 
 use std::fmt::Write as _;
@@ -12,14 +13,12 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use crate::{backlight, clock, control, log, power, settings, sys, udc, ui, wifi};
+use crate::{log, net::wifi, power::{self, backlight}, settings, sys::{self, clock, control, udc}, ui};
 
 const BINARY: &str = "/sbin/dwindle";
 const ARM_FILE: &str = "/etc/dwindle.arm";
 const BOOT_LOG: &str = "/var/local/dwindle/boot.log";
 const MAX_INSTALL: usize = 32 << 20;
-const PROMPT: &str = "dwindle> ";
-const MAX_LINE: usize = 1024;
 
 pub enum After {
     Nothing,
@@ -93,142 +92,143 @@ commands:
 
 Words are split at spaces; quote one that has them, as 'My Network' or
 \"My Network\" (from your machine: ssh kindle 'wifi join \"My Network\"').
+At the prompt, Tab completes, Up and Down go through the history (a line
+starting with a space stays out of it), and the usual Ctrl keys edit.
 ";
 
-fn crlf(text: &str) -> Vec<u8> {
-    text.replace('\n', "\r\n").into_bytes()
+/// Every command, for completion; as in [`HELP`].
+const COMMANDS: &[&str] = &[
+    "app", "arm", "battery", "cat", "cpu", "date", "dmesg", "help", "insmod", "install", "light", "log", "ls", "power",
+    "ps", "reboot", "rmmod", "screen", "settings", "status", "stay", "suspend", "udc", "wifi", "write",
+];
+
+/// Files and directories whose path starts with `partial`, relative to
+/// `base` unless it is absolute.
+fn files(partial: &str, base: &Path) -> Vec<String> {
+    let (dir, prefix) = match partial.rfind('/') {
+        Some(i) => partial.split_at(i + 1),
+        None => ("", partial),
+    };
+    let path = if dir.starts_with('/') { Path::new(dir).to_owned() } else { base.join(dir) };
+    let Ok(entries) = fs::read_dir(path) else { return Vec::new() };
+    let mut out: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let shown = name.starts_with(prefix) && (prefix.starts_with('.') || !name.starts_with('.'));
+            let slash = if e.path().is_dir() { "/" } else { "" };
+            shown.then(|| format!("{dir}{name}{slash}"))
+        })
+        .collect();
+    out.sort();
+    out
 }
 
-/// What feeding terminal input to an [`Interactive`] session produced.
-pub struct Reply {
-    /// To send back to the terminal.
-    pub output: Vec<u8>,
-    /// For the transport to carry out once `output` is on its way.
-    pub after: Vec<After>,
-    /// The user logged out.
-    pub done: bool,
+/// Settings paths starting with `partial`, a directory at a time.
+fn setting_paths(partial: &str) -> Vec<String> {
+    let mut out: Vec<String> = settings::list("/")
+        .into_iter()
+        .filter(|i| i.path.starts_with(partial))
+        .map(|i| match i.path[partial.len()..].find('/') {
+            Some(n) => i.path[..partial.len() + n + 1].to_owned(),
+            None => i.path,
+        })
+        .collect();
+    out.dedup();
+    out
 }
 
-/// An interactive session: a line editor in front of [`run`].
-#[derive(Default)]
-pub struct Interactive {
-    line: Vec<u8>,
-    /// Progress through an escape sequence (arrow keys and friends), which
-    /// is swallowed: 0 outside one, 1 after ESC, 2 inside CSI.
-    escape: u8,
-}
-
-impl Interactive {
-    /// The banner and the first prompt.
-    pub fn greeting(&self) -> Vec<u8> {
-        let deadman = match control::deadman_remaining() {
-            Some(d) => format!("dead-man timer: reboot in {}s; `stay` to keep running\n", d.as_secs()),
-            None => String::new(),
-        };
-        crlf(&format!("dwindle {}: no shell here, type `help`\n{deadman}{PROMPT}", env!("CARGO_PKG_VERSION")))
-    }
-
-    pub fn feed(&mut self, data: &[u8]) -> Reply {
-        let mut reply = Reply { output: Vec::new(), after: Vec::new(), done: false };
-        for &b in data {
-            match (self.escape, b) {
-                (0, 0x1b) => {
-                    self.escape = 1;
-                    continue;
-                }
-                (1, b'[' | b'O') => {
-                    self.escape = 2;
-                    continue;
-                }
-                (1, _) | (2, 0x40..=0x7e) => {
-                    self.escape = 0;
-                    continue;
-                }
-                (2, _) => continue,
-                _ => {}
-            }
-            match b {
-                b'\r' | b'\n' => {
-                    reply.output.extend_from_slice(b"\r\n");
-                    let command = String::from_utf8_lossy(&std::mem::take(&mut self.line)).trim().to_owned();
-                    if command == "exit" || command == "logout" {
-                        reply.done = true;
-                        return reply;
-                    }
-                    if wants_stdin(&command) || wants_follow(&command) {
-                        reply.output.extend(crlf(&format!("run this one as `ssh kindle {command}`\n")));
-                    } else {
-                        let out = run(&command, &[]);
-                        reply.output.extend(crlf(&out.text));
-                        reply.after.push(out.after);
-                    }
-                    reply.output.extend_from_slice(PROMPT.as_bytes());
-                }
-                0x7f | 0x08 => {
-                    if self.line.pop().is_some() {
-                        reply.output.extend_from_slice(b"\x08 \x08");
-                    }
-                }
-                0x03 => {
-                    self.line.clear();
-                    reply.output.extend_from_slice(b"^C\r\n");
-                    reply.output.extend_from_slice(PROMPT.as_bytes());
-                }
-                0x04 if self.line.is_empty() => {
-                    reply.done = true;
-                    return reply;
-                }
-                0x20..=0x7e if self.line.len() < MAX_LINE => {
-                    self.line.push(b);
-                    reply.output.push(b);
-                }
-                _ => {}
-            }
+/// What the word after `words` could be, given it starts with `partial`.
+pub(super) fn complete(words: &[String], partial: &str) -> Vec<String> {
+    let w: Vec<&str> = words.iter().map(String::as_str).collect();
+    let words = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let options = match w.as_slice() {
+        [] => words(COMMANDS),
+        ["app"] => ui::apps().map(|(names, _)| names.iter().map(|n| n.to_string()).collect()).unwrap_or_default(),
+        ["cat" | "ls" | "write"] | ["screen", "dump"] => return files(partial, Path::new("/")),
+        ["cpu"] => power::cpufreq().map(|f| f.governors).unwrap_or_default(),
+        ["insmod"] => return files(partial, &Path::new("/lib/modules").join(sys::uname_release())),
+        ["light"] => words(&["off"]),
+        ["log"] => words(&["-f"]),
+        ["power"] => words(&["dim", "sleep", "usb-sleep"]),
+        ["power", _] => words(&["never"]),
+        ["screen"] => words(&["dump"]),
+        ["settings"] => {
+            let mut paths = setting_paths(partial);
+            paths.extend(words(&["reset"]));
+            paths
         }
-        reply
-    }
+        ["settings", "reset", ..] => return setting_paths(partial),
+        ["settings", rest @ ..] if rest.len() % 2 == 0 => return setting_paths(partial),
+        ["wifi"] => words(&["scan", "join", "forget"]),
+        ["wifi", "forget"] => settings::children("/wifi/networks")
+            .iter()
+            .filter_map(|n| settings::unname(n))
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .collect(),
+        _ => Vec::new(),
+    };
+    options.into_iter().filter(|o| o.starts_with(partial)).collect()
+}
+
+/// A command line split into words, as far as it goes.
+pub(super) struct Lexed {
+    pub words: Vec<String>,
+    /// Where the last word starts, in characters; `None` when the line
+    /// ends between words.
+    pub start: Option<usize>,
+    /// The quote left open at the end.
+    pub open: Option<char>,
 }
 
 /// Splits a command line into words at spaces. '...' and "..." quote,
 /// and a backslash takes the next character as it is, except inside '...'.
-fn words(line: &str) -> Result<Vec<String>, String> {
-    let mut words = Vec::new();
+pub(super) fn lex(line: &str) -> Lexed {
+    let mut lexed = Lexed { words: Vec::new(), start: None, open: None };
     let mut word: Option<String> = None;
-    let mut chars = line.chars();
-    while let Some(c) = chars.next() {
+    let mut chars = line.chars().enumerate();
+    while let Some((i, c)) = chars.next() {
+        if c == ' ' || c == '\t' {
+            lexed.words.extend(word.take());
+            continue;
+        }
+        if word.is_none() {
+            lexed.start = Some(i);
+        }
+        let w = word.get_or_insert_default();
         match c {
-            ' ' | '\t' => words.extend(word.take()),
-            '\'' => {
-                let w = word.get_or_insert_default();
-                loop {
-                    match chars.next() {
-                        Some('\'') => break,
-                        Some(c) => w.push(c),
-                        None => return Err("a ' is not closed".into()),
+            '\'' | '"' => loop {
+                match chars.next().map(|(_, c)| c) {
+                    Some(q) if q == c => break,
+                    Some('\\') if c == '"' => w.extend(chars.next().map(|(_, c)| c)),
+                    Some(c) => w.push(c),
+                    None => {
+                        lexed.open = Some(c);
+                        break;
                     }
                 }
-            }
-            '"' => {
-                let w = word.get_or_insert_default();
-                loop {
-                    match chars.next() {
-                        Some('"') => break,
-                        Some('\\') => w.extend(chars.next()),
-                        Some(c) => w.push(c),
-                        None => return Err("a \" is not closed".into()),
-                    }
-                }
-            }
-            '\\' => word.get_or_insert_default().extend(chars.next()),
-            c => word.get_or_insert_default().push(c),
+            },
+            '\\' => w.extend(chars.next().map(|(_, c)| c)),
+            c => w.push(c),
         }
     }
-    words.extend(word);
-    Ok(words)
+    if word.is_none() {
+        lexed.start = None;
+    }
+    lexed.words.extend(word);
+    lexed
+}
+
+fn words(line: &str) -> Result<Vec<String>, String> {
+    let lexed = lex(line);
+    match lexed.open {
+        Some(q) => Err(format!("a {q} is not closed")),
+        None => Ok(lexed.words),
+    }
 }
 
 /// A word as it would be typed.
-fn quote(word: &str) -> String {
+pub(super) fn quote(word: &str) -> String {
     if !word.is_empty() && !word.contains([' ', '\t', '\'', '"', '\\']) {
         return word.to_owned();
     }
@@ -344,7 +344,7 @@ fn status() -> String {
     let _ = writeln!(out, "dwindle {} (pid {})", env!("CARGO_PKG_VERSION"), std::process::id());
     let _ = writeln!(out, "clock {}", clock::format(clock::now()));
     let up = clock::since_boot().as_secs_f64();
-    let _ = writeln!(out, "uptime {up:.1}s ({:.1}s asleep)", (up - log::uptime()).max(0.0));
+    let _ = writeln!(out, "uptime {up:.1}s ({:.1}s asleep)", (up - sys::log::uptime()).max(0.0));
     if let Ok(b) = power::battery() {
         let _ = writeln!(out, "battery {}% {}", b.capacity, b.status.to_lowercase());
     }
@@ -649,6 +649,29 @@ mod tests {
         assert_eq!(words(r#"a\ b "x\"y" 'it\s' ''"#).unwrap(), ["a b", "x\"y", "it\\s", ""]);
         assert_eq!(words("pre'fix'ed").unwrap(), ["prefixed"]);
         assert!(words("say 'hi").is_err() && words("say \"hi").is_err());
+    }
+
+    #[test]
+    fn lexing_a_line_still_being_typed() {
+        let l = lex("settings '/wifi/networks/My N");
+        assert_eq!((l.words, l.start, l.open), (vec!["settings".into(), "/wifi/networks/My N".into()], Some(9), Some('\'')));
+        let l = lex("wifi ");
+        assert_eq!((l.words.len(), l.start), (1, None));
+    }
+
+    #[test]
+    fn every_command_completes_and_is_documented() {
+        let documented: Vec<&str> = HELP
+            .lines()
+            .filter_map(|l| l.strip_prefix("  ").filter(|l| l.starts_with(|c: char| c.is_ascii_lowercase())))
+            .filter_map(|l| l.split_whitespace().next())
+            .collect();
+        let mut documented: Vec<&str> = documented.into_iter().collect();
+        documented.sort();
+        documented.dedup();
+        assert_eq!(documented, COMMANDS);
+        assert_eq!(complete(&[], "re"), ["reboot"]);
+        assert_eq!(complete(&["power".into()], ""), ["dim", "sleep", "usb-sleep"]);
     }
 
     #[test]

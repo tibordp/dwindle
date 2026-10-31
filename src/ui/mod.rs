@@ -10,6 +10,10 @@
 //! ([`Refresh`]); the framework picks waveforms and clears the ghosting
 //! that partial refreshes leave behind.
 
+pub mod display;
+pub mod text;
+pub mod touch;
+
 use std::io;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
@@ -17,11 +21,11 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc as tmpsc, oneshot};
 
-use crate::display::{self, Canvas, Framebuffer, Rect};
-use crate::input::Device;
-use crate::text::Font;
-use crate::touch::{Touch, Touchscreen};
-use crate::{clock, log, power};
+use self::display::{Canvas, Framebuffer, Rect};
+use self::text::Font;
+use self::touch::{Touch, Touchscreen};
+use crate::sys::input::Device;
+use crate::{log, power, sys::clock};
 
 /// Partial refreshes leave ghosts behind; every this many, flash instead.
 const FLASH_EVERY: u32 = 20;

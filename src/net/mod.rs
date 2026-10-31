@@ -3,6 +3,10 @@
 //! macOS and Linux drive natively) with fixed MACs, so the host keeps its
 //! settings for the interface across boots.
 
+pub mod dhcpd;
+pub mod netlink;
+pub mod wifi;
+
 use std::io;
 use std::net::Ipv4Addr;
 use std::path::Path;

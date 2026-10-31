@@ -23,7 +23,7 @@ use self::nl80211::{Bss, CIPHER_CCMP, Event, Events, Nl80211, mac};
 use self::wpa::{Handshake, Rsn, Step};
 use crate::changes::{self, Change};
 use crate::settings::{self, keys};
-use crate::{log, net, power, rng, sys};
+use crate::{log, net, power, sys::{self, rng}};
 
 pub const IFNAME: &str = "wlan0";
 const NETWORKS: &str = "/wifi/networks";

@@ -94,5 +94,5 @@ pub fn attach_file(path: &Path) -> io::Result<()> {
 
 #[macro_export]
 macro_rules! log {
-    ($($arg:tt)*) => { $crate::log::write(&format!($($arg)*)) };
+    ($($arg:tt)*) => { $crate::sys::log::write(&format!($($arg)*)) };
 }

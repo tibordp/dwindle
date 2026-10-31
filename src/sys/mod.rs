@@ -1,5 +1,14 @@
 //! Thin wrappers over the syscalls an init needs.
 
+pub mod clock;
+pub mod control;
+pub mod devices;
+pub mod input;
+pub mod log;
+pub mod rng;
+pub mod udc;
+pub mod uevent;
+
 use std::ffi::CString;
 use std::io;
 use std::path::Path;

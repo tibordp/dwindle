@@ -5,7 +5,7 @@ use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::{input, log};
+use crate::{log, sys::input};
 
 /// What to do when a way out triggers. Hosted runs only exit the process.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,7 +39,7 @@ pub fn bail(mode: Mode, why: &str) -> ! {
 static DEADLINE_MS: AtomicU64 = AtomicU64::new(0);
 
 fn now_ms() -> u64 {
-    (crate::log::uptime() * 1000.0) as u64
+    (super::log::uptime() * 1000.0) as u64
 }
 
 /// Reboots `after` from now, or never with `None`.

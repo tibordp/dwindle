@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 
 use crate::changes::{self, Change};
-use crate::{devices, log, power};
+use crate::{log, power, sys::devices};
 
 /// Waveform for the display controller, served for any firmware request
 /// from the EPDC. The first path that exists wins.

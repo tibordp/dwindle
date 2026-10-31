@@ -17,6 +17,7 @@
 //! Apps and services use the async API; system services on their own
 //! threads may too, or just hold.
 
+pub mod backlight;
 mod controller;
 mod core;
 mod hw;
@@ -46,7 +47,7 @@ fn global() -> Handle {
 /// Starts the controller. `owner` is false when something else owns the
 /// hardware (hosted under stock): then nothing sleeps or dims.
 pub fn start(owner: bool) {
-    let (controller, handle) = Controller::new(System, std::sync::Arc::new(crate::clock::since_boot), System::policy(), owner);
+    let (controller, handle) = Controller::new(System, std::sync::Arc::new(crate::sys::clock::since_boot), System::policy(), owner);
     if GLOBAL.set(handle).is_err() {
         return;
     }
@@ -198,7 +199,7 @@ impl Timer {
         self.at(self.handle.now() + delay)
     }
 
-    /// At `deadline`, in time since boot ([`crate::clock::since_boot`]).
+    /// At `deadline`, in time since boot ([`crate::sys::clock::since_boot`]).
     pub fn at(&self, deadline: Duration) -> Sleep {
         let id = self.handle.id();
         let (fire, rx) = oneshot::channel();
@@ -300,7 +301,7 @@ pub fn wake_up() {
     global().send(Msg::WakeUp);
 }
 
-/// Sets the frontlight level the user wants (0 to [`crate::backlight::max`]),
+/// Sets the frontlight level the user wants (0 to [`crate::power::backlight::max`]),
 /// as the `/light/level` setting. Idle, the controller dims it.
 pub fn set_light(level: u32) {
     // The setting's watch tells the controller; unchanged, it still counts

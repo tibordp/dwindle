@@ -6,7 +6,7 @@
 use std::io;
 use std::time::Duration;
 
-use crate::netlink::{Attrs, Message, Parsed, Socket};
+use crate::net::netlink::{Attrs, Message, Parsed, Socket};
 
 pub const CMD_GET_WIPHY: u8 = 1;
 pub const CMD_NEW_KEY: u8 = 11;

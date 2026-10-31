@@ -3,7 +3,7 @@
 
 use std::io;
 
-use crate::input::{self, AbsInfo, Device};
+use crate::sys::input::{self, AbsInfo, Device};
 
 /// The controller tracks up to ten fingers.
 const SLOTS: usize = 10;

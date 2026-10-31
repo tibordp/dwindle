@@ -1,6 +1,6 @@
 //! SSH server. Public-key auth against /var/local/dwindle/authorized_keys
 //! (re-read on every attempt). This is only the transport: sessions talk to
-//! the [`crate::shell`], and the `sftp` subsystem serves the filesystem.
+//! the [`super::shell`], and the `sftp` subsystem serves the filesystem.
 
 use std::collections::HashMap;
 use std::io;
@@ -15,10 +15,11 @@ use russh::server::{Auth, ChannelOpenHandle, Msg, PublicKeyOffer, Server as _, S
 use russh::{Channel, ChannelId};
 use tokio::net::TcpListener;
 
-use crate::control::{self, Mode};
-use crate::shell::{self, After};
+use super::shell::{self, After};
+use super::{repl, sftp};
 use crate::power::{self, Needs};
-use crate::{log, rng, sftp};
+use crate::sys::control::{self, Mode};
+use crate::{log, sys::rng};
 
 const HOST_KEY: &str = "/var/local/dwindle/ssh_host_ed25519_key";
 const AUTHORIZED_KEYS: &str = "/var/local/dwindle/authorized_keys";
@@ -96,8 +97,9 @@ impl russh::server::Server for Server {
 }
 
 enum Chan {
-    Idle,
-    Shell(shell::Interactive),
+    /// No request yet; whether a pty was asked for.
+    Idle { pty: bool },
+    Shell(repl::Session),
     Exec { command: String, stdin: Vec<u8> },
 }
 
@@ -132,8 +134,8 @@ fn after(mode: Mode, what: After) {
 
 /// `log -f`: the recent log, then every new line until the client hangs up.
 async fn follow(mut channel: Channel<Msg>) {
-    let mut lines = log::subscribe();
-    let mut backlog = log::recent(20).join("\n");
+    let mut lines = crate::sys::log::subscribe();
+    let mut backlog = crate::sys::log::recent(20).join("\n");
     backlog.push('\n');
     if channel.data_bytes(backlog.into_bytes()).await.is_err() {
         return;
@@ -164,6 +166,23 @@ async fn follow(mut channel: Channel<Msg>) {
 }
 
 impl Client {
+    /// Sends what a shell session answered, and ends it if it's over.
+    fn answer(&mut self, channel: ChannelId, reply: repl::Reply, session: &mut Session) -> Result<(), russh::Error> {
+        if !reply.output.is_empty() {
+            session.data(channel, reply.output)?;
+        }
+        for what in reply.after {
+            after(self.mode, what);
+        }
+        if reply.done {
+            self.channels.remove(&channel);
+            session.exit_status_request(channel, reply.status)?;
+            session.eof(channel)?;
+            session.close(channel)?;
+        }
+        Ok(())
+    }
+
     fn finish_exec(&self, channel: ChannelId, command: &str, stdin: &[u8], session: &mut Session) -> Result<(), russh::Error> {
         // Commands block (a Wi-Fi scan takes seconds); let the runtime
         // move other tasks off this worker meanwhile.
@@ -199,7 +218,7 @@ impl russh::server::Handler for Client {
         reply: ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
-        self.channels.insert(channel.id(), Chan::Idle);
+        self.channels.insert(channel.id(), Chan::Idle { pty: false });
         self.unclaimed.insert(channel.id(), channel);
         reply.accept().await;
         Ok(())
@@ -217,6 +236,9 @@ impl russh::server::Handler for Client {
         _modes: &[(russh::Pty, u32)],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if let Some(Chan::Idle { pty }) = self.channels.get_mut(&channel) {
+            *pty = true;
+        }
         session.channel_success(channel)
     }
 
@@ -225,7 +247,8 @@ impl russh::server::Handler for Client {
         session.channel_success(channel)?;
         // Someone is typing: Wi-Fi power saving would add 100 ms to every key.
         self.hold.set(self.hold.needs() | Needs::LOW_LATENCY);
-        let term = shell::Interactive::default();
+        let pty = matches!(self.channels.get(&channel), Some(Chan::Idle { pty: true }));
+        let term = repl::Session::new(pty);
         let greeting = term.greeting();
         self.channels.insert(channel, Chan::Shell(term));
         session.data(channel, greeting)
@@ -250,7 +273,6 @@ impl russh::server::Handler for Client {
     }
 
     async fn data(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
-        let mode = self.mode;
         match self.channels.get_mut(&channel) {
             Some(Chan::Exec { stdin, .. }) => {
                 if stdin.len() + data.len() > MAX_STDIN {
@@ -264,16 +286,7 @@ impl russh::server::Handler for Client {
             }
             Some(Chan::Shell(term)) => {
                 let reply = term.feed(data);
-                session.data(channel, reply.output)?;
-                for what in reply.after {
-                    after(mode, what);
-                }
-                if reply.done {
-                    self.channels.remove(&channel);
-                    session.exit_status_request(channel, 0)?;
-                    session.eof(channel)?;
-                    session.close(channel)?;
-                }
+                self.answer(channel, reply, session)?;
             }
             _ => {}
         }
@@ -298,8 +311,19 @@ impl russh::server::Handler for Client {
     }
 
     async fn channel_eof(&mut self, channel: ChannelId, session: &mut Session) -> Result<(), Self::Error> {
-        if let Some(Chan::Exec { command, stdin }) = self.channels.remove(&channel) {
-            self.finish_exec(channel, &command, &stdin, session)?;
+        match self.channels.get_mut(&channel) {
+            Some(Chan::Shell(term)) => {
+                let reply = term.eof();
+                self.answer(channel, reply, session)?;
+            }
+            Some(Chan::Exec { .. }) => {
+                if let Some(Chan::Exec { command, stdin }) = self.channels.remove(&channel) {
+                    self.finish_exec(channel, &command, &stdin, session)?;
+                }
+            }
+            _ => {
+                self.channels.remove(&channel);
+            }
         }
         Ok(())
     }

@@ -1,4 +1,4 @@
-//! A DHCP client, the other half of [`crate::dhcp`]: discover, request,
+//! A DHCP client, the other half of [`crate::net::dhcpd`]: discover, request,
 //! and renew by requesting the same address again.
 
 use std::io;
@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use socket2::{Domain, Protocol, Socket, Type};
 
-use crate::rng;
+use crate::sys::rng;
 
 const MAGIC: [u8; 4] = [99, 130, 83, 99];
 const DISCOVER: u8 = 1;

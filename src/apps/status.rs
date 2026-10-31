@@ -4,10 +4,10 @@
 
 use std::time::Duration;
 
-use crate::display::{Canvas, Rect};
-use crate::text::Font;
+use crate::ui::display::{Canvas, Rect};
+use crate::ui::text::Font;
 use crate::ui::{Event, Handle, Refresh};
-use crate::{backlight, changes, clock, log, net, power, wifi};
+use crate::{changes, net::{self, wifi}, power::{self, backlight}, sys::clock};
 
 const MARGIN: i32 = 64;
 const TITLE_PX: u32 = 96;
@@ -126,7 +126,7 @@ fn paint(canvas: &mut Canvas, font: &mut Font, lines: &[String]) {
     let log_line = font.line_height(LOG_PX);
     let rows = ((height - MARGIN - y - log_line / 2) / log_line).max(0) as usize;
     y += log_line / 2;
-    for line in log::recent(rows) {
+    for line in crate::sys::log::recent(rows) {
         y += log_line;
         // "[   12.345] text" -> "12.345 text": the padding costs a fifth of the width.
         let line = match line.strip_prefix('[').and_then(|l| l.split_once(']')) {

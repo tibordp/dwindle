@@ -8,8 +8,8 @@
 use std::path::Path;
 use std::time::Duration;
 
-use dwindle::control::{self, Mode};
-use dwindle::{apps, clock, devices, dhcp, log, net, power, rng, settings, ssh, sys, ui, uevent, wifi};
+use dwindle::sys::control::{self, Mode};
+use dwindle::{admin::ssh, apps, log, net::{self, dhcpd, wifi}, power, settings, sys::{self, clock, devices, rng, uevent}, ui};
 
 const POWER_BUTTON: &str = "/dev/input/event0";
 const TOUCHSCREEN: &str = "/dev/input/event1";
@@ -103,7 +103,7 @@ fn main() {
         .expect("spawn ui");
 
     runtime.block_on(async {
-        tokio::spawn(dhcp::serve(net::USB_IF));
+        tokio::spawn(dhcpd::serve(net::USB_IF));
         let port = if pid1 { SSH_PORT } else { HOSTED_SSH_PORT };
         if let Err(e) = ssh::serve(mode, port).await {
             log!("ssh: {e}");
@@ -136,7 +136,7 @@ fn boot() {
     }
 
     devices::coldplug();
-    log::attach_kmsg();
+    sys::log::attach_kmsg();
     control::spawn_reaper();
 
     match sys::mount("/dev/mmcblk0p3", "/var/local", "ext3", libc::MS_NOATIME, None) {
@@ -144,7 +144,7 @@ fn boot() {
             let _ = std::fs::create_dir_all(LOG_DIR);
             let current = format!("{LOG_DIR}/boot.log");
             let _ = std::fs::rename(&current, format!("{LOG_DIR}/boot.log.1"));
-            if let Err(e) = log::attach_file(Path::new(&current)) {
+            if let Err(e) = sys::log::attach_file(Path::new(&current)) {
                 log!("log file: {e}");
             }
             rng::seed();

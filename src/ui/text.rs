@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use crate::display::Canvas;
+use crate::ui::display::Canvas;
 
 struct Glyph {
     metrics: fontdue::Metrics,

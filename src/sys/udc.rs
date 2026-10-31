@@ -248,10 +248,10 @@ pub fn spawn_watch() {
                 }
                 dumped = true;
                 log!("udc: nothing sent for {frozen}s with data waiting; dumping to {STALL_DUMP}");
-                let mut text = format!("stall at {:.3}\n{}", log::uptime(), dump());
+                let mut text = format!("stall at {:.3}\n{}", super::log::uptime(), dump());
                 text.push_str(&nak_test());
                 std::thread::sleep(Duration::from_secs(4));
-                let _ = write!(text, "\n5s later, at {:.3}\n{}", log::uptime(), dump());
+                let _ = write!(text, "\n5s later, at {:.3}\n{}", super::log::uptime(), dump());
                 let written = fs::File::create(STALL_DUMP).and_then(|mut f| {
                     io::Write::write_all(&mut f, text.as_bytes())?;
                     f.sync_all()

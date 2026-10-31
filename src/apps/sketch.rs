@@ -1,7 +1,7 @@
 //! A blank page that fingers draw on, up to ten at once.
 
-use crate::display::Rect;
-use crate::touch::{Phase, Touch};
+use crate::ui::display::Rect;
+use crate::ui::touch::{Phase, Touch};
 use crate::ui::{Event, Handle, Refresh};
 
 const MARGIN: i32 = 64;
