@@ -50,10 +50,15 @@ commands:
   battery             battery and charger
   date [UNIX]         show the clock, or set it and the RTC
                       (ssh kindle date $(date +%s))
-  light [N|N%|off]    frontlight level, 0-4095 or a percentage
+  light [N|N%|off]    frontlight level, 0-4095 or a percentage; it dims
+                      when idle
   cpu [GOVERNOR]      CPU frequency and governor (ondemand, powersave, ...)
   suspend [SECS]      sleep until the power button, or SECS seconds
                       (USB goes down while asleep; this session ends)
+  power               what keeps the system awake, timers, idle timeouts
+  power dim|sleep|usb-sleep SECS|never
+                      idle time before dimming, before sleeping, and
+                      before sleeping on USB power
   app [NAME]          list the screen apps, or bring NAME to the front
   screen [dump PATH]  redraw the front app, or save the screen as a PGM
   stay [SECS]         disarm the dead-man timer, or arm it to reboot in SECS
@@ -201,6 +206,7 @@ pub fn run(line: &str, stdin: &[u8]) -> Output {
         "date" => date(args.first().copied()),
         "light" => light(args.first().copied()),
         "cpu" => cpu(args.first().copied()),
+        "power" => Ok(power_command(&args)),
         "suspend" => match args.first().map(|s| s.parse::<u64>()) {
             None => Ok(Output { text: "suspending; press power to wake\n".into(), status: 0, after: After::Suspend(None) }),
             Some(Ok(secs)) => Ok(Output {
@@ -309,20 +315,47 @@ fn date(arg: Option<&str>) -> std::io::Result<Output> {
 fn light(arg: Option<&str>) -> std::io::Result<Output> {
     let max = backlight::max()?;
     let level = match arg {
-        None => backlight::get()?,
-        Some("off") => backlight::set(0)?,
+        None => power::report().preference,
+        Some("off") => 0,
         Some(a) => {
             let level = match a.strip_suffix('%') {
                 Some(pct) => pct.parse::<u32>().ok().map(|p| (p.min(100) * max + 50) / 100),
                 None => a.parse().ok(),
             };
             match level {
-                Some(level) => backlight::set(level)?,
+                Some(level) => level.min(max),
                 None => return Ok(Output::err("usage: light [0-4095|N%|off]\n".into())),
             }
         }
     };
+    if arg.is_some() {
+        power::set_light(level);
+    }
     Ok(Output::ok(format!("light {level} / {max} ({}%)\n", (level * 100 + max / 2) / max)))
+}
+
+fn power_command(args: &[&str]) -> Output {
+    let (key, value) = match args {
+        [] => return Output::ok(power::report().to_string()),
+        [key, value] => (*key, *value),
+        _ => return Output::err("usage: power [dim|sleep|usb-sleep SECS|never]\n".into()),
+    };
+    let value = match value {
+        "never" => None,
+        v => match v.parse() {
+            Ok(secs) => Some(Duration::from_secs(secs)),
+            Err(_) => return Output::err(format!("power: {v:?} is neither seconds nor never\n")),
+        },
+    };
+    let mut policy = power::report().policy.unwrap_or_default();
+    match key {
+        "dim" => policy.dim_after = value,
+        "sleep" => policy.sleep_after = value,
+        "usb-sleep" => policy.sleep_after_on_usb = value,
+        _ => return Output::err(format!("power: no setting {key:?}; dim, sleep or usb-sleep\n")),
+    }
+    power::set_policy(policy);
+    Output::ok(format!("{key}: {}\n", value.map_or("never".into(), |d| format!("after {}s idle", d.as_secs()))))
 }
 
 fn cpu(arg: Option<&str>) -> std::io::Result<Output> {

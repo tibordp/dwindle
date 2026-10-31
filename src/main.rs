@@ -9,8 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use dwindle::control::{self, Mode};
-use dwindle::ui::App;
-use dwindle::{apps, backlight, clock, devices, dhcp, log, net, power, rng, ssh, sys, system, ui, uevent, wifi};
+use dwindle::{apps, clock, devices, dhcp, log, net, power, rng, ssh, sys, ui, uevent, wifi};
 
 const POWER_BUTTON: &str = "/dev/input/event0";
 const TOUCHSCREEN: &str = "/dev/input/event1";
@@ -69,29 +68,38 @@ fn main() {
 
     if pid1 {
         boot();
-    } else if Path::new(&format!("/sys/class/net/{}", net::USB_IF)).exists() {
-        net::configure_usb();
+    } else {
+        power::start(false);
+        if Path::new(&format!("/sys/class/net/{}", net::USB_IF)).exists() {
+            net::configure_usb();
+        }
     }
 
-    // A short press suspends (and the next one wakes); under stock, stock
-    // owns the button.
-    let on_press: Option<fn()> = if pid1 { Some(|| system::sleep(None)) } else { None };
+    // A short press sleeps (and wakes from a quiet wake); under stock,
+    // stock owns the button.
+    let on_press: Option<fn()> = if pid1 { Some(power::button) } else { None };
     control::spawn_power_button(mode, POWER_BUTTON, POWER_HOLD, on_press);
 
-    // The display is not needed to get a shell, so the UI runs on its own
-    // thread and a failure there only gets logged. The first app is in
-    // front at boot.
-    let apps: Vec<Box<dyn App>> = vec![Box::new(apps::Status), Box::new(apps::Sketch::default())];
-    std::thread::Builder::new()
-        .name("ui".into())
-        .spawn(move || ui::run(FRAMEBUFFER, TOUCHSCREEN, apps))
-        .expect("spawn ui");
+    net::watch_links();
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .unwrap_or_else(|e| control::bail(mode, &format!("tokio runtime: {e}")));
+
+    // The display is not needed to get a shell, so the UI runs on its own
+    // thread and a failure there only gets logged. The apps are tasks; the
+    // first is in front at boot.
+    {
+        let _runtime = runtime.enter();
+        apps::spawn();
+    }
+    std::thread::Builder::new()
+        .name("ui".into())
+        .spawn(move || ui::run(FRAMEBUFFER, TOUCHSCREEN))
+        .expect("spawn ui");
+
     runtime.block_on(async {
         tokio::spawn(dhcp::serve(net::USB_IF));
         let port = if pid1 { SSH_PORT } else { HOSTED_SSH_PORT };
@@ -147,6 +155,11 @@ fn boot() {
         log!("uevent listener: {e}");
     }
 
+    // Before anything that holds or sets timers. It restores the light.
+    power::start(true);
+    power::add_step("screen", ui::SleepBanner);
+    power::add_step("usb", net::UsbSleep::default());
+
     // USB first: it is the way back in if anything after it fails.
     let modules = Path::new("/lib/modules").join(sys::uname_release());
     net::bring_up(&modules);
@@ -163,11 +176,6 @@ fn boot() {
     match power::set_governor("ondemand") {
         Ok(()) => log!("cpu: ondemand"),
         Err(e) => log!("cpu: {e}"),
-    }
-    match backlight::restore() {
-        Ok(Some(level)) => log!("light: restored {level}"),
-        Ok(None) => {}
-        Err(e) => log!("light: {e}"),
     }
 
     for _ in 0..300 {

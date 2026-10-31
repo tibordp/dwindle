@@ -1,8 +1,15 @@
-//! The screen apps. Each is self-contained: it draws through
-//! [`crate::ui::Ui`] and reads whatever services it shows.
+//! The screen apps. Each is a self-contained tokio task: it gets events
+//! from its [`crate::ui::Handle`], draws through it, and reads whatever
+//! services it shows.
 
 mod sketch;
 mod status;
 
-pub use sketch::Sketch;
-pub use status::Status;
+use crate::ui;
+
+/// Registers the apps with the UI, the status page first, and starts their
+/// tasks. Call inside the runtime, before [`ui::run`].
+pub fn spawn() {
+    tokio::spawn(status::run(ui::register("status")));
+    tokio::spawn(sketch::run(ui::register("sketch")));
+}

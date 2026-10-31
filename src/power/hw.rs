@@ -1,12 +1,11 @@
-//! Battery and charger state from the MAX77696 PMIC, CPU frequency
-//! scaling, and suspend to RAM.
+//! The hardware side: battery and charger state from the MAX77696 PMIC,
+//! CPU frequency scaling, and suspend to RAM.
 
 use std::fs;
 use std::io;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::clock;
 
 const BATTERY: &str = "/sys/class/power_supply/max77696-battery";
 const CHARGER: &str = "/sys/class/power_supply/max77696-charger";
@@ -97,18 +96,10 @@ pub fn set_governor(governor: &str) -> io::Result<()> {
     fs::write(format!("{CPUFREQ}/scaling_governor"), governor)
 }
 
-/// Why and for how long the system slept.
-#[derive(Clone, Copy, Debug)]
-pub struct Slept {
-    pub duration: Duration,
-    /// Whether the RTC alarm had fired by the time we woke; if not,
-    /// something else (the power button) woke us.
-    pub by_alarm: bool,
-}
-
 /// Suspends to RAM until the power button is pressed or, with `wake_after`,
-/// the RTC alarm fires. Returns once the system is running again.
-pub fn suspend(wake_after: Option<Duration>) -> io::Result<Slept> {
+/// the RTC alarm fires. Returns once the system is running again, with
+/// whether the alarm had fired by then (if not, the button woke us).
+pub(super) fn suspend(wake_after: Option<Duration>) -> io::Result<bool> {
     static LOCK: Mutex<()> = Mutex::new(());
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
@@ -124,11 +115,9 @@ pub fn suspend(wake_after: Option<Duration>) -> io::Result<Slept> {
         let _ = fs::write(WAKEALARM, "0");
         return Err(io::Error::other("a wakeup event is in progress"));
     }
-    let before = clock::since_boot();
     let result = fs::write("/sys/power/state", "mem");
-    let duration = clock::since_boot().saturating_sub(before);
     // The alarm file is emptied once the alarm fires.
     let by_alarm = wake_after.is_some() && read(WAKEALARM.into()).is_ok_and(|s| s.is_empty());
     let _ = fs::write(WAKEALARM, "0");
-    result.map(|()| Slept { duration, by_alarm })
+    result.map(|()| by_alarm)
 }

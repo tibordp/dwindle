@@ -73,7 +73,9 @@ pub fn spawn_deadman(mode: Mode, after: Option<Duration>) {
 }
 
 /// Watches the power button: holding it for `hold` reboots, and a shorter
-/// press runs `on_press` (if given) on the watcher thread.
+/// press runs `on_press` (if given) on the watcher thread. It must return
+/// quickly; the press that wakes the system arrives after the wake, and
+/// telling it apart is up to `on_press`.
 pub fn spawn_power_button(mode: Mode, path: &'static str, hold: Duration, on_press: Option<fn()>) {
     std::thread::Builder::new()
         .name("powerbutton".into())
@@ -93,13 +95,8 @@ pub fn spawn_power_button(mode: Mode, path: &'static str, hold: Duration, on_pre
         .expect("spawn powerbutton");
 }
 
-/// After `on_press` returns, presses are ignored this long: when it
-/// suspended, the press that woke us up is still arriving.
-const PRESS_COOLDOWN: Duration = Duration::from_millis(1500);
-
 fn watch(device: &mut input::Device, mode: Mode, hold: Duration, on_press: Option<fn()>) -> io::Result<()> {
     let mut pressed_at: Option<Instant> = None;
-    let mut ignore_until = Instant::now();
     loop {
         // Wake up regularly while the button is down, to notice a long hold.
         if device.poll(Some(Duration::from_millis(100)))? {
@@ -109,12 +106,11 @@ fn watch(device: &mut input::Device, mode: Mode, hold: Duration, on_press: Optio
                 }
                 log!("power button: value {}", ev.value);
                 match ev.value {
-                    1 if Instant::now() >= ignore_until => pressed_at = Some(Instant::now()),
+                    1 => pressed_at = Some(Instant::now()),
                     0 => {
                         if let (Some(t), Some(on_press)) = (pressed_at.take(), on_press) {
                             if t.elapsed() < hold {
                                 on_press();
-                                ignore_until = Instant::now() + PRESS_COOLDOWN;
                             }
                         }
                     }

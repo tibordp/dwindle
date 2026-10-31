@@ -8,7 +8,8 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::mpsc;
 
-use crate::{devices, log};
+use crate::changes::{self, Change};
+use crate::{devices, log, power};
 
 /// Waveform for the display controller, served for any firmware request
 /// from the EPDC. The first path that exists wins.
@@ -110,6 +111,11 @@ fn handle(msg: &[u8]) {
             ("remove", _, _) => devices::remove(devname),
             _ => {}
         }
+    }
+
+    if subsystem == "power_supply" {
+        power::supply_changed();
+        changes::notify(Change::Supply);
     }
 
     if subsystem == "firmware" && action == "add" {

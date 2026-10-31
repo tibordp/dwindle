@@ -1,15 +1,19 @@
-//! USB networking: the `g_ether` gadget (CDC ECM, which macOS and Linux
-//! drive natively) with fixed MACs, so the host keeps its settings for the
-//! interface across boots.
+//! Networking: interface configuration, whether there is a default route
+//! ([`online`]), and USB networking: the `g_ether` gadget (CDC ECM, which
+//! macOS and Linux drive natively) with fixed MACs, so the host keeps its
+//! settings for the interface across boots.
 
 use std::io;
 use std::net::Ipv4Addr;
 use std::path::Path;
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 
-use crate::{log, sys};
+use crate::changes::{self, Change};
+use crate::{log, power, sys};
 
 pub const USB_IF: &str = "usb0";
 pub const KINDLE_IP: Ipv4Addr = Ipv4Addr::new(192, 168, 15, 244);
@@ -112,7 +116,42 @@ pub fn set_up(name: &str, up: bool) -> io::Result<()> {
 
 /// Removes an interface's IPv4 address, and with it its routes.
 pub fn clear_address(name: &str) -> io::Result<()> {
+    set_route(name, false);
     with_socket(|fd| ioctl(fd, SIOCSIFADDR, &mut IfReq::with_addr(name, Ipv4Addr::UNSPECIFIED)))
+}
+
+/// The interface the default route goes through, as [`add_default_route`]
+/// and [`clear_address`] leave it.
+static ROUTE: LazyLock<watch::Sender<Option<String>>> = LazyLock::new(|| watch::Sender::new(None));
+
+fn set_route(dev: &str, up: bool) {
+    ROUTE.send_if_modified(|route| match (up, route.as_deref() == Some(dev)) {
+        (true, false) => {
+            *route = Some(dev.to_owned());
+            true
+        }
+        (false, true) => {
+            *route = None;
+            true
+        }
+        _ => false,
+    });
+}
+
+/// The interface with the default route, if any.
+pub fn default_route() -> Option<String> {
+    ROUTE.borrow().clone()
+}
+
+/// Waits until there is a default route, at most `timeout`, and returns
+/// its interface. It only watches: Wi-Fi joins on its own, after a wake
+/// too. Callers that need the system up meanwhile hold it.
+pub async fn online(timeout: Duration) -> io::Result<String> {
+    let mut route = ROUTE.subscribe();
+    match tokio::time::timeout(timeout, route.wait_for(Option::is_some)).await {
+        Ok(Ok(dev)) => Ok(dev.clone().unwrap_or_default()),
+        _ => Err(io::Error::new(io::ErrorKind::TimedOut, "no network")),
+    }
 }
 
 fn sockaddr(addr: Ipv4Addr) -> libc::sockaddr {
@@ -144,7 +183,9 @@ pub fn add_default_route(dev: &str, gateway: Ipv4Addr) -> io::Result<()> {
                 e => Err(e),
             },
         }
-    })
+    })?;
+    set_route(dev, true);
+    Ok(())
 }
 
 fn load_gadget(modules: &Path) {
@@ -170,6 +211,51 @@ pub fn bring_up(modules: &Path) {
     configure_usb();
 }
 
+/// Watches for links going up or down and addresses changing (the USB
+/// cable, Wi-Fi), as [`Change::Link`] notices.
+pub fn watch_links() {
+    const RTMGRP_LINK: u32 = 0x1;
+    const RTMGRP_IPV4_IFADDR: u32 = 0x10;
+    let open = || -> io::Result<libc::c_int> {
+        let fd = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC, libc::NETLINK_ROUTE) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+        addr.nl_family = libc::AF_NETLINK as libc::sa_family_t;
+        addr.nl_groups = RTMGRP_LINK | RTMGRP_IPV4_IFADDR;
+        let len = size_of::<libc::sockaddr_nl>() as libc::socklen_t;
+        if unsafe { libc::bind(fd, (&addr as *const libc::sockaddr_nl).cast(), len) } != 0 {
+            let e = io::Error::last_os_error();
+            unsafe { libc::close(fd) };
+            return Err(e);
+        }
+        Ok(fd)
+    };
+    let fd = match open() {
+        Ok(fd) => fd,
+        Err(e) => {
+            log!("net: watching links: {e}");
+            return;
+        }
+    };
+    std::thread::Builder::new()
+        .name("links".into())
+        .spawn(move || {
+            let mut buf = [0u8; 8192];
+            loop {
+                // Only that something changed matters, not what.
+                let n = unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), 0) };
+                if n < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                    log!("net: watching links: {}", io::Error::last_os_error());
+                    return;
+                }
+                changes::notify(Change::Link);
+            }
+        })
+        .expect("spawn links");
+}
+
 /// Unloads the USB stack, host side included. The kernel refuses to
 /// suspend while it is attached to a USB host; to the host this looks like
 /// the cable being pulled. `fsl_otg_arc` stays: the PMIC's cable detection
@@ -178,6 +264,30 @@ pub fn usb_down() {
     for (_, name) in GADGET_MODULES[1..].iter().rev() {
         if let Err(e) = sys::unload_module(name) {
             log!("module {name}: unload: {e}");
+        }
+    }
+}
+
+/// The USB side of sleeping. The kernel refuses to suspend while attached
+/// to a USB host, so with USB power present the stack is unloaded until
+/// the user is back: the host sees the Kindle unplugged meanwhile, quiet
+/// wakes included.
+#[derive(Default)]
+pub struct UsbSleep {
+    down: AtomicBool,
+}
+
+impl power::Step for UsbSleep {
+    fn sleep(&self) {
+        if power::usb_power().unwrap_or(true) {
+            usb_down();
+            self.down.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn wake(&self) {
+        if self.down.swap(false, Ordering::SeqCst) {
+            usb_up();
         }
     }
 }
@@ -208,4 +318,24 @@ pub fn configure_usb() {
         std::thread::sleep(Duration::from_millis(100));
     }
     log!("net: {USB_IF} did not appear");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn online_follows_the_default_route() {
+        assert!(online(Duration::from_millis(20)).await.is_err());
+        let waiter = tokio::spawn(online(Duration::from_secs(5)));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        set_route("wlan0", true);
+        assert_eq!(waiter.await.unwrap().unwrap(), "wlan0");
+        assert_eq!(default_route().as_deref(), Some("wlan0"));
+        // Another interface going away leaves it alone.
+        set_route("usb0", false);
+        assert_eq!(default_route().as_deref(), Some("wlan0"));
+        set_route("wlan0", false);
+        assert_eq!(default_route(), None);
+    }
 }

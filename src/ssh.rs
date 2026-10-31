@@ -18,7 +18,8 @@ use tokio::net::TcpListener;
 
 use crate::control::{self, Mode};
 use crate::shell::{self, After};
-use crate::{log, rng, sftp, system};
+use crate::power::{self, Needs};
+use crate::{log, rng, sftp};
 
 const HOST_KEY: &str = "/var/local/dwindle/ssh_host_ed25519_key";
 const AUTHORIZED_KEYS: &str = "/var/local/dwindle/authorized_keys";
@@ -64,6 +65,11 @@ pub async fn serve(mode: Mode, port: u16) -> io::Result<()> {
         // 100 (the default) wedges SFTP clients that keep more requests in
         // flight, such as paramiko's readv.
         channel_buffer_size: 1024,
+        // Sessions hold the system awake, so one whose client went away
+        // (asleep, or the link gone) must not linger until the inactivity
+        // timeout.
+        keepalive_interval: Some(Duration::from_secs(30)),
+        keepalive_max: 3,
         ..Default::default()
     });
     let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await?;
@@ -80,8 +86,11 @@ impl russh::server::Server for Server {
     type Handler = Client;
 
     fn new_client(&mut self, peer: Option<SocketAddr>) -> Client {
-        log!("ssh: connection from {}", peer.map_or("?".into(), |p| p.to_string()));
-        Client { mode: self.mode, channels: HashMap::new(), unclaimed: HashMap::new() }
+        let peer = peer.map_or("?".into(), |p| p.to_string());
+        log!("ssh: connection from {peer}");
+        // Nobody wants a session cut off by an idle sleep.
+        let hold = power::hold(format!("ssh {peer}")).awake();
+        Client { mode: self.mode, channels: HashMap::new(), unclaimed: HashMap::new(), hold }
     }
 
     fn handle_session_error(&mut self, error: russh::Error) {
@@ -102,6 +111,7 @@ struct Client {
     /// theirs over; everything else drops it, since russh queues every
     /// packet for a live `Channel` and an unread one stalls the session.
     unclaimed: HashMap<ChannelId, Channel<Msg>>,
+    hold: power::Hold,
 }
 
 fn after(mode: Mode, what: After) {
@@ -117,7 +127,7 @@ fn after(mode: Mode, what: After) {
             tokio::spawn(async move {
                 // Let the reply reach the client before the link goes down.
                 tokio::time::sleep(Duration::from_millis(500)).await;
-                let _ = tokio::task::spawn_blocking(move || system::sleep(wake)).await;
+                power::sleep(wake);
             });
         }
     }
@@ -216,6 +226,8 @@ impl russh::server::Handler for Client {
     async fn shell_request(&mut self, channel: ChannelId, session: &mut Session) -> Result<(), Self::Error> {
         self.unclaimed.remove(&channel);
         session.channel_success(channel)?;
+        // Someone is typing: Wi-Fi power saving would add 100 ms to every key.
+        self.hold.set(self.hold.needs() | Needs::LOW_LATENCY);
         let term = shell::Interactive::default();
         let greeting = term.greeting();
         self.channels.insert(channel, Chan::Shell(term));

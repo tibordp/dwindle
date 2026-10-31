@@ -4,15 +4,19 @@
 //! built from, usable on its own.
 //!
 //! - Services: the E Ink panel (`display`, `text`), input (`input`,
-//!   `touch`), `power`, `backlight`, `clock`, networking (`net`, `dhcp`,
-//!   `wifi`, `netlink`), `log`, and the boot plumbing (`sys`, `devices`, `uevent`,
-//!   `rng`, `control`); `udc` looks inside the USB controller.
-//! - `ui`: the framework screen apps run in; `apps`: the apps.
+//!   `touch`), `backlight`, `clock`, networking (`net`, `dhcp`, `wifi`,
+//!   `netlink`), `log`, and the boot plumbing (`sys`, `devices`,
+//!   `uevent`, `rng`, `control`); `udc` looks inside the USB controller.
+//!   `changes` tells screens when what they show changed.
+//! - `power`: the controller that decides sleep, the light and Wi-Fi
+//!   power saving from what everything else holds, and the timers that
+//!   wake the system.
+//! - `ui`: the framework screen apps run in; `apps`: the apps, as tasks.
 //! - `shell`: the command interpreter, carried by `ssh` (with `sftp`).
-//! - `system`: sequences spanning several services, such as sleep.
 
 pub mod apps;
 pub mod backlight;
+pub mod changes;
 pub mod clock;
 pub mod control;
 pub mod devices;
@@ -28,7 +32,6 @@ pub mod sftp;
 pub mod shell;
 pub mod ssh;
 pub mod sys;
-pub mod system;
 pub mod text;
 pub mod touch;
 pub mod udc;

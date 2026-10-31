@@ -1,42 +1,81 @@
-//! The status page: time, battery, USB, frontlight and CPU, then the tail
-//! of the log. Redraws at the top of every minute.
+//! The status page: time, battery, USB, Wi-Fi, frontlight and CPU, then
+//! the tail of the log. Redraws every half minute, and as soon as what it
+//! shows changes.
 
 use std::time::Duration;
 
 use crate::display::{Canvas, Rect};
 use crate::text::Font;
-use crate::ui::{App, Refresh, Ui};
-use crate::{backlight, clock, log, net, power, wifi};
+use crate::ui::{Event, Handle, Refresh};
+use crate::{backlight, changes, clock, log, net, power, wifi};
 
 const MARGIN: i32 = 64;
 const TITLE_PX: u32 = 96;
 const BODY_PX: u32 = 40;
 const LOG_PX: u32 = 26;
 
-#[derive(Default)]
-pub struct Status;
+/// Changes tend to come in bursts (USB coming up is a link, an address
+/// and a charger change); wait this long for the rest before looking.
+const SETTLE: Duration = Duration::from_millis(300);
 
-impl App for Status {
-    fn name(&self) -> &'static str {
-        "status"
-    }
-
-    fn draw(&mut self, ui: &mut Ui) {
+pub async fn run(mut ui: Handle) {
+    // Lazy: the page needn't be right while nobody can see it, and a
+    // redraw is no reason to stay awake or keep the light up.
+    let every = power::Timer::new("status");
+    let mut tick = None;
+    let mut changes = changes::subscribe();
+    let mut shown = false;
+    let mut drawn = String::new();
+    loop {
+        let changed = tokio::select! {
+            event = ui.next() => match event {
+                None => return,
+                Some(Event::Shown | Event::Resumed) => {
+                    shown = true;
+                    false
+                }
+                Some(Event::Hidden) => {
+                    shown = false;
+                    tick = None;
+                    continue;
+                }
+                Some(Event::Touch(_)) => continue,
+            },
+            _ = async { tick.as_mut().unwrap().await }, if tick.is_some() => false,
+            _ = changes.recv(), if shown => true,
+        };
+        if changed {
+            tokio::time::sleep(SETTLE).await;
+            while changes.try_recv().is_ok() {}
+            if watched() == drawn {
+                continue;
+            }
+        }
+        drawn = watched();
         let lines = lines();
-        ui.paint(|canvas, font| paint(canvas, font, &lines));
-        ui.refresh_all(Refresh::Partial);
-        // Wake at the top of the next minute, so the clock is right.
-        let into_minute = clock::now().rem_euclid(60) as u64;
-        ui.set_timer(Duration::from_secs(60 - into_minute));
+        ui.draw(move |frame| {
+            frame.paint(|canvas, font| paint(canvas, font, &lines));
+            frame.refresh_all(Refresh::Partial);
+        })
+        .await;
+        // Again on the next half minute, so the clock is never far off.
+        let into = clock::now().rem_euclid(30) as u64;
+        tick = Some(every.after(Duration::from_secs(30 - into)));
     }
+}
 
-    fn timer(&mut self, ui: &mut Ui) {
-        self.draw(ui);
-    }
-
-    fn resumed(&mut self, ui: &mut Ui) {
-        self.draw(ui);
-    }
+/// What a change notice redraws for. The rest (battery voltage, CPU speed)
+/// changes all the time and waits for the next half minute.
+fn watched() -> String {
+    let battery = power::battery().map(|b| (b.capacity, b.status));
+    format!(
+        "{} {} {:?} {:?} {:?}",
+        net::usb_connected(),
+        wifi::status(),
+        power::usb_power().ok(),
+        battery.ok(),
+        backlight::get().ok()
+    )
 }
 
 fn lines() -> Vec<String> {
@@ -56,6 +95,7 @@ fn lines() -> Vec<String> {
     if let Ok(usb) = power::usb_power() {
         lines.push(if usb { "on usb power".into() } else { "on battery".into() });
     }
+    lines.push(format!("power {}", power::report().summary()));
     if let (Ok(level), Ok(max)) = (backlight::get(), backlight::max()) {
         lines.push(if level == 0 { "light off".into() } else { format!("light {level} / {max}") });
     }

@@ -22,7 +22,8 @@ use std::time::{Duration, Instant};
 use self::dhcp::Lease;
 use self::nl80211::{Bss, CIPHER_CCMP, Event, Events, Nl80211, mac};
 use self::wpa::{Handshake, Rsn, Step};
-use crate::{log, net, rng, sys};
+use crate::changes::{self, Change};
+use crate::{log, net, power, rng, sys};
 
 pub const IFNAME: &str = "wlan0";
 const CONFIG: &str = "/var/local/dwindle/wifi";
@@ -42,7 +43,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 const MIN_BACKOFF: Duration = Duration::from_secs(2);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum Status {
     Off,
     Failed(String),
@@ -74,7 +75,10 @@ pub fn status() -> Status {
 }
 
 fn set_status(s: Status) {
-    *STATUS.lock().unwrap() = s;
+    let changed = std::mem::replace(&mut *STATUS.lock().unwrap(), s.clone()) != s;
+    if changed {
+        changes::notify(Change::Wifi);
+    }
 }
 
 #[derive(Clone)]
@@ -266,6 +270,9 @@ struct Radio {
     scan_waiters: Vec<Sender<io::Result<Vec<Bss>>>>,
     backoff: Duration,
     last_ip: Option<Ipv4Addr>,
+    /// Power saving as last set on this link; `None` for the driver's
+    /// default (on), as after every join.
+    power_save: Option<bool>,
 }
 
 fn ifmac(name: &str) -> io::Result<[u8; 6]> {
@@ -323,6 +330,7 @@ impl Radio {
             scan_waiters: Vec::new(),
             backoff: MIN_BACKOFF,
             last_ip: None,
+            power_save: None,
         })
     }
 
@@ -460,6 +468,18 @@ impl Radio {
             }
             Phase::Up { renew, .. } if now >= *renew => self.renew(),
             _ => {}
+        }
+        // Power saving holds frames for the AP's beacons, adding up to a
+        // couple of beacon intervals to every reply; off while anyone needs
+        // answers quickly.
+        let save = !power::low_latency();
+        if matches!(self.phase, Phase::Up { .. }) && self.power_save.unwrap_or(true) != save {
+            match self.nl.set_power_save(self.ifindex, save) {
+                Ok(()) => log!("wifi: power saving {}", if save { "on" } else { "off" }),
+                Err(e) => log!("wifi: power saving: {e}"),
+            }
+            // Failed too: not again every tick.
+            self.power_save = Some(save);
         }
     }
 
@@ -606,6 +626,7 @@ impl Radio {
                 self.last_ip = Some(lease.ip);
                 let renew = Instant::now() + lease.renew_after();
                 self.phase = Phase::Up { bss, hs, lease, renew };
+                self.power_save = None;
             }
             Err(e) => {
                 log!("wifi: dhcp: {e}");

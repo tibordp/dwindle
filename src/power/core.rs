@@ -1,0 +1,630 @@
+//! The controller's decisions, free of threads, channels and hardware so
+//! they can be tested with a made-up clock. Times are durations since
+//! boot, suspended time included.
+
+use std::collections::BTreeMap;
+use std::ops::BitOr;
+use std::time::Duration;
+
+/// Don't sleep on our own if a wake-up is due sooner than this: resuming
+/// costs more than staying up.
+pub const MIN_SLEEP: Duration = Duration::from_secs(5);
+/// How long a quiet wake stays up when nothing holds it, for lazy timers
+/// that came due and for whatever they start to take a hold.
+pub const DARK_GRACE: Duration = Duration::from_secs(1);
+/// Presses this soon after the power button woke us are the same press.
+pub const BUTTON_COOLDOWN: Duration = Duration::from_millis(1500);
+/// When the kernel refuses to suspend (a wakeup event in progress).
+pub const RETRY: Duration = Duration::from_secs(5);
+
+/// What a hold asks of the controller.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Needs {
+    /// No sleeping when idle. The power button still works.
+    pub awake: bool,
+    /// No dimming the frontlight when idle.
+    pub light: bool,
+    /// Wi-Fi power saving off: replies in milliseconds instead of a
+    /// beacon interval or two.
+    pub low_latency: bool,
+    /// No sleeping at all, not even for the power button.
+    pub critical: bool,
+}
+
+impl Needs {
+    pub const NOTHING: Needs = Needs { awake: false, light: false, low_latency: false, critical: false };
+    pub const AWAKE: Needs = Needs { awake: true, ..Needs::NOTHING };
+    pub const LIGHT: Needs = Needs { light: true, ..Needs::NOTHING };
+    pub const LOW_LATENCY: Needs = Needs { low_latency: true, ..Needs::NOTHING };
+    pub const CRITICAL: Needs = Needs { awake: true, critical: true, ..Needs::NOTHING };
+}
+
+impl BitOr for Needs {
+    type Output = Needs;
+
+    fn bitor(self, o: Needs) -> Needs {
+        Needs {
+            awake: self.awake || o.awake,
+            light: self.light || o.light,
+            low_latency: self.low_latency || o.low_latency,
+            critical: self.critical || o.critical,
+        }
+    }
+}
+
+impl std::fmt::Display for Needs {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let names = [(self.critical, "critical"), (self.awake && !self.critical, "awake"), (self.light, "light"), (self.low_latency, "low-latency")];
+        let names: Vec<&str> = names.iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect();
+        f.write_str(if names.is_empty() { "nothing" } else { "" })?;
+        f.write_str(&names.join(" "))
+    }
+}
+
+/// When to dim and sleep on our own. `None` is never.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Policy {
+    pub dim_after: Option<Duration>,
+    pub sleep_after: Option<Duration>,
+    /// Instead of `sleep_after` while on USB power: sleeping drops the
+    /// USB link, which is usually the way in while plugged in.
+    pub sleep_after_on_usb: Option<Duration>,
+}
+
+impl Default for Policy {
+    fn default() -> Policy {
+        Policy {
+            dim_after: Some(Duration::from_secs(5 * 60)),
+            sleep_after: Some(Duration::from_secs(10 * 60)),
+            sleep_after_on_usb: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Awake {
+    /// Somebody is here: the light is on and USB is up.
+    Full,
+    /// An alarm woke us for a timer: the screen still says asleep, and we
+    /// go back to sleep once nothing holds us.
+    Dark,
+}
+
+#[derive(Clone, Debug)]
+pub struct HoldEntry {
+    pub name: String,
+    pub needs: Needs,
+    pub since: Duration,
+    /// Released at this time if still held: a backstop against leaks.
+    pub until: Option<Duration>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TimerEntry {
+    pub name: String,
+    pub deadline: Duration,
+    /// How much later than `deadline` it may fire, so that wake-ups can
+    /// be shared.
+    pub slack: Duration,
+    /// Whether it wakes the system. A lazy one that comes due while asleep
+    /// fires on the next wake.
+    pub wakes: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Light {
+    On,
+    Dim,
+    Off,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Plan {
+    pub light: Light,
+    pub low_latency: bool,
+    /// Suspend now, with the RTC alarm set for this time (or none).
+    pub sleep: Option<Option<Duration>>,
+    /// When to plan again if nothing happens before.
+    pub next: Option<Duration>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Button {
+    /// The press that woke us, arriving late.
+    Ignored,
+    Sleep(Result<(), String>),
+    /// A second press before the sleep it asked for happened.
+    Cancelled,
+    /// A quiet wake turned into a full one.
+    Woke,
+}
+
+pub struct Core {
+    pub policy: Policy,
+    usb_power: bool,
+    can_sleep: bool,
+    holds: BTreeMap<u64, HoldEntry>,
+    timers: BTreeMap<u64, TimerEntry>,
+    awake: Awake,
+    awake_since: Duration,
+    last_activity: Duration,
+    ignore_button_until: Duration,
+    sleep_requested: bool,
+    /// A requested sleep with a time limit: wake fully at this time.
+    wake_fully_at: Option<Duration>,
+    retry_at: Option<Duration>,
+}
+
+impl Core {
+    /// `can_sleep` is false when something else owns the system (dwindle
+    /// running hosted under stock).
+    pub fn new(now: Duration, policy: Policy, can_sleep: bool) -> Core {
+        Core {
+            policy,
+            usb_power: false,
+            can_sleep,
+            holds: BTreeMap::new(),
+            timers: BTreeMap::new(),
+            awake: Awake::Full,
+            awake_since: now,
+            last_activity: now,
+            ignore_button_until: Duration::ZERO,
+            sleep_requested: false,
+            wake_fully_at: None,
+            retry_at: None,
+        }
+    }
+
+    pub fn awake(&self) -> Awake {
+        self.awake
+    }
+
+    pub fn idle(&self, now: Duration) -> Duration {
+        now.saturating_sub(self.last_activity)
+    }
+
+    /// Whether a sleep failed and is due to be tried again.
+    pub fn retrying(&self) -> bool {
+        self.retry_at.is_some()
+    }
+
+    pub fn holds(&self) -> impl Iterator<Item = &HoldEntry> {
+        self.holds.values()
+    }
+
+    pub fn timers(&self) -> impl Iterator<Item = &TimerEntry> {
+        self.timers.values()
+    }
+
+    pub fn add_hold(&mut self, id: u64, entry: HoldEntry) {
+        self.holds.insert(id, entry);
+    }
+
+    pub fn set_needs(&mut self, id: u64, needs: Needs) {
+        if let Some(h) = self.holds.get_mut(&id) {
+            h.needs = needs;
+        }
+    }
+
+    pub fn limit(&mut self, id: u64, until: Duration) {
+        if let Some(h) = self.holds.get_mut(&id) {
+            h.until = Some(until);
+        }
+    }
+
+    pub fn release(&mut self, id: u64) -> Option<HoldEntry> {
+        self.holds.remove(&id)
+    }
+
+    pub fn add_timer(&mut self, id: u64, entry: TimerEntry) {
+        self.timers.insert(id, entry);
+    }
+
+    pub fn cancel(&mut self, id: u64) {
+        self.timers.remove(&id);
+    }
+
+    /// Whether USB supplies power. Plugging or unplugging the cable is
+    /// someone being here: otherwise a device on USB power long past the
+    /// battery's idle timeout would sleep the moment it is unplugged.
+    pub fn set_usb_power(&mut self, now: Duration, on: bool) {
+        if on != self.usb_power {
+            self.usb_power = on;
+            self.activity(now);
+        }
+    }
+
+    /// Someone touched the screen or pressed a key. Quiet wakes don't
+    /// count it: nobody is looking at a screen that says asleep.
+    pub fn activity(&mut self, now: Duration) {
+        if self.awake == Awake::Full {
+            self.last_activity = self.last_activity.max(now);
+        }
+    }
+
+    pub fn button(&mut self, now: Duration) -> Button {
+        if now < self.ignore_button_until {
+            return Button::Ignored;
+        }
+        match self.awake {
+            Awake::Dark => {
+                self.wake_fully(now);
+                Button::Woke
+            }
+            Awake::Full if self.sleep_requested => {
+                self.sleep_requested = false;
+                self.wake_fully_at = None;
+                self.retry_at = None;
+                self.activity(now);
+                Button::Cancelled
+            }
+            Awake::Full => Button::Sleep(self.request_sleep(now, None)),
+        }
+    }
+
+    /// Sleep as soon as possible, whatever holds us awake, and with
+    /// `wake_after` wake fully again after that long.
+    pub fn request_sleep(&mut self, now: Duration, wake_after: Option<Duration>) -> Result<(), String> {
+        if !self.can_sleep {
+            return Err("this system doesn't sleep: stock owns it".into());
+        }
+        let critical: Vec<&str> = self.holds.values().filter(|h| h.needs.critical).map(|h| h.name.as_str()).collect();
+        if !critical.is_empty() {
+            return Err(format!("not now: held by {}", critical.join(", ")));
+        }
+        self.sleep_requested = true;
+        self.wake_fully_at = wake_after.map(|d| now + d);
+        self.retry_at = None;
+        Ok(())
+    }
+
+    /// Turns a quiet wake into a full one. Returns whether it was quiet.
+    pub fn wake_fully(&mut self, now: Duration) -> bool {
+        let was_dark = self.awake == Awake::Dark;
+        self.awake = Awake::Full;
+        self.activity(now);
+        was_dark
+    }
+
+    /// Releases holds past their limit and returns them.
+    pub fn expire(&mut self, now: Duration) -> Vec<HoldEntry> {
+        let expired: Vec<u64> = self.holds.iter().filter(|(_, h)| h.until.is_some_and(|u| u <= now)).map(|(id, _)| *id).collect();
+        expired.into_iter().filter_map(|id| self.holds.remove(&id)).collect()
+    }
+
+    /// Removes and returns the timers due by `now`, earliest first.
+    pub fn due(&mut self, now: Duration) -> Vec<(u64, TimerEntry)> {
+        let ids: Vec<u64> = self.timers.iter().filter(|(_, t)| t.deadline <= now).map(|(id, _)| *id).collect();
+        let mut due: Vec<(u64, TimerEntry)> = ids.into_iter().filter_map(|id| Some((id, self.timers.remove(&id)?))).collect();
+        due.sort_by_key(|(_, t)| t.deadline);
+        due
+    }
+
+    /// When to set the RTC alarm: the latest time that still serves the
+    /// waking timer that is least patient. Every timer due by then fires
+    /// on that one wake.
+    pub fn alarm(&self) -> Option<Duration> {
+        let timers = self.timers.values().filter(|t| t.wakes).map(|t| t.deadline + t.slack);
+        timers.chain(self.wake_fully_at).min()
+    }
+
+    fn any(&self, need: impl Fn(&Needs) -> bool) -> bool {
+        self.holds.values().any(|h| need(&h.needs))
+    }
+
+    pub fn plan(&self, now: Duration) -> Plan {
+        let mut next: Option<Duration> = None;
+        let mut soon = |t: Duration| next = Some(next.map_or(t, |n: Duration| n.min(t)));
+        // Awake, timers fire on time; slack is only for sharing wake-ups.
+        self.timers.values().for_each(|t| soon(t.deadline));
+        self.holds.values().filter_map(|h| h.until).for_each(&mut soon);
+
+        let held = self.any(|n| n.awake || n.critical);
+        let want_sleep = self.can_sleep
+            && !self.any(|n| n.critical)
+            && if self.sleep_requested {
+                true
+            } else {
+                let after = match self.awake {
+                    Awake::Dark => Some((self.awake_since, DARK_GRACE)),
+                    Awake::Full => {
+                        let after = if self.usb_power { self.policy.sleep_after_on_usb } else { self.policy.sleep_after };
+                        after.map(|a| (self.last_activity, a))
+                    }
+                };
+                match after {
+                    Some((from, after)) if !held => {
+                        let at = from + after;
+                        if now < at {
+                            soon(at);
+                        }
+                        now >= at
+                    }
+                    _ => false,
+                }
+            };
+
+        let sleep = match (want_sleep, self.retry_at) {
+            (false, _) => None,
+            (true, Some(retry)) if now < retry => {
+                soon(retry);
+                None
+            }
+            (true, _) => {
+                let alarm = self.alarm();
+                // A timer due very soon fires while still awake (its
+                // deadline is in `next`); then we try again. Asked to
+                // sleep, we sleep anyway and let the alarm wake us.
+                if !self.sleep_requested && alarm.is_some_and(|a| a < now + MIN_SLEEP) { None } else { Some(alarm) }
+            }
+        };
+
+        let light = if sleep.is_some() || self.awake == Awake::Dark {
+            Light::Off
+        } else if self.any(|n| n.light) {
+            Light::On
+        } else {
+            match self.policy.dim_after {
+                Some(after) if now < self.last_activity + after => {
+                    soon(self.last_activity + after);
+                    Light::On
+                }
+                Some(_) => Light::Dim,
+                None => Light::On,
+            }
+        };
+
+        Plan { light, low_latency: self.any(|n| n.low_latency), sleep, next }
+    }
+
+    /// The system is running again after sleeping. Returns how it woke.
+    pub fn slept(&mut self, now: Duration, by_alarm: bool) -> Awake {
+        self.sleep_requested = false;
+        self.retry_at = None;
+        // The RTC counts whole seconds.
+        let asked = self.wake_fully_at.is_some_and(|t| t <= now + Duration::from_secs(1));
+        if !by_alarm || asked {
+            self.wake_fully_at = None;
+            self.awake = Awake::Full;
+            self.last_activity = now;
+            if !by_alarm {
+                self.ignore_button_until = now + BUTTON_COOLDOWN;
+            }
+        } else {
+            self.awake = Awake::Dark;
+        }
+        self.awake_since = now;
+        self.awake
+    }
+
+    pub fn sleep_failed(&mut self, now: Duration) {
+        self.retry_at = Some(now + RETRY);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(secs: u64) -> Duration {
+        Duration::from_secs(secs)
+    }
+
+    fn policy() -> Policy {
+        Policy { dim_after: Some(s(60)), sleep_after: Some(s(120)), sleep_after_on_usb: None }
+    }
+
+    fn hold(name: &str, needs: Needs) -> HoldEntry {
+        HoldEntry { name: name.into(), needs, since: Duration::ZERO, until: None }
+    }
+
+    fn timer(deadline: u64, slack: u64, wakes: bool) -> TimerEntry {
+        TimerEntry { name: format!("t{deadline}"), deadline: s(deadline), slack: s(slack), wakes }
+    }
+
+    #[test]
+    fn idle_dims_then_sleeps() {
+        let core = Core::new(s(0), policy(), true);
+        assert_eq!(core.plan(s(10)), Plan { light: Light::On, low_latency: false, sleep: None, next: Some(s(60)) });
+        assert_eq!(core.plan(s(60)), Plan { light: Light::Dim, low_latency: false, sleep: None, next: Some(s(120)) });
+        assert_eq!(core.plan(s(120)).sleep, Some(None));
+        assert_eq!(core.plan(s(120)).light, Light::Off);
+    }
+
+    #[test]
+    fn activity_restarts_the_clock() {
+        let mut core = Core::new(s(0), policy(), true);
+        core.activity(s(100));
+        assert_eq!(core.plan(s(130)).light, Light::On);
+        assert_eq!(core.plan(s(219)).sleep, None);
+        assert_eq!(core.plan(s(220)).sleep, Some(None));
+    }
+
+    #[test]
+    fn usb_power_has_its_own_timeout() {
+        let mut core = Core::new(s(0), policy(), true);
+        core.set_usb_power(s(0), true);
+        let plan = core.plan(s(10_000));
+        assert_eq!((plan.light, plan.sleep, plan.next), (Light::Dim, None, None));
+    }
+
+    #[test]
+    fn unplugging_restarts_the_idle_clock() {
+        let mut core = Core::new(s(0), policy(), true);
+        core.set_usb_power(s(0), true);
+        core.set_usb_power(s(10_000), false);
+        let plan = core.plan(s(10_000));
+        assert_eq!((plan.light, plan.sleep, plan.next), (Light::On, None, Some(s(10_060))));
+        assert_eq!(core.plan(s(10_120)).sleep, Some(None));
+    }
+
+    #[test]
+    fn awake_hold_blocks_idle_sleep_but_not_the_button() {
+        let mut core = Core::new(s(0), policy(), true);
+        core.add_hold(1, hold("ssh", Needs::AWAKE));
+        assert_eq!(core.plan(s(1000)).sleep, None);
+        assert_eq!(core.plan(s(1000)).light, Light::Dim);
+        assert_eq!(core.button(s(1000)), Button::Sleep(Ok(())));
+        assert_eq!(core.plan(s(1000)).sleep, Some(None));
+        core.release(1);
+        core.slept(s(2000), false);
+        assert_eq!(core.plan(s(2001)).sleep, None);
+    }
+
+    #[test]
+    fn critical_hold_blocks_every_sleep() {
+        let mut core = Core::new(s(0), policy(), true);
+        core.add_hold(1, hold("flash", Needs::CRITICAL));
+        assert_eq!(core.button(s(5)), Button::Sleep(Err("not now: held by flash".into())));
+        assert_eq!(core.plan(s(1000)).sleep, None);
+        // Taken after the request: still wins.
+        core.release(1);
+        core.request_sleep(s(1000), None).unwrap();
+        core.add_hold(2, hold("flash", Needs::CRITICAL));
+        assert_eq!(core.plan(s(1000)).sleep, None);
+    }
+
+    #[test]
+    fn light_hold_keeps_the_light_on() {
+        let mut core = Core::new(s(0), policy(), true);
+        core.add_hold(1, hold("reader", Needs::LIGHT));
+        assert_eq!(core.plan(s(100)).light, Light::On);
+        // ...but doesn't keep the system up.
+        assert_eq!(core.plan(s(120)).sleep, Some(None));
+    }
+
+    #[test]
+    fn low_latency_follows_holds() {
+        let mut core = Core::new(s(0), policy(), true);
+        assert!(!core.plan(s(1)).low_latency);
+        core.add_hold(1, hold("shell", Needs::AWAKE | Needs::LOW_LATENCY));
+        assert!(core.plan(s(1)).low_latency);
+        core.set_needs(1, Needs::AWAKE);
+        assert!(!core.plan(s(1)).low_latency);
+    }
+
+    #[test]
+    fn alarm_shares_wakeups_within_slack() {
+        let mut core = Core::new(s(0), policy(), true);
+        core.add_timer(1, timer(1000, 500, true));
+        core.add_timer(2, timer(1300, 100, true));
+        core.add_timer(3, timer(2000, 0, true));
+        core.add_timer(4, timer(500, 0, false));
+        // The least patient is t1300 (by 1400); t1000 can wait until then.
+        assert_eq!(core.alarm(), Some(s(1400)));
+        assert_eq!(core.plan(s(200)).sleep, Some(Some(s(1400))));
+        core.slept(s(1400), true);
+        let due: Vec<String> = core.due(s(1400)).into_iter().map(|(_, t)| t.name).collect();
+        assert_eq!(due, ["t500", "t1000", "t1300"]);
+        assert_eq!(core.alarm(), Some(s(2000)));
+    }
+
+    #[test]
+    fn awake_timers_fire_on_time() {
+        let mut core = Core::new(s(0), policy(), true);
+        core.add_timer(1, timer(30, 600, true));
+        assert_eq!(core.plan(s(0)).next, Some(s(30)));
+        assert!(core.due(s(29)).is_empty());
+        assert_eq!(core.due(s(30)).len(), 1);
+    }
+
+    #[test]
+    fn lazy_timers_never_set_the_alarm() {
+        let mut core = Core::new(s(0), policy(), true);
+        core.add_timer(1, timer(130, 0, false));
+        assert_eq!(core.plan(s(120)).sleep, Some(None));
+    }
+
+    #[test]
+    fn no_idle_sleep_right_before_a_wakeup() {
+        let mut core = Core::new(s(0), policy(), true);
+        core.add_timer(1, timer(123, 0, true));
+        let plan = core.plan(s(120));
+        assert_eq!((plan.sleep, plan.next), (None, Some(s(123))));
+        // Asked to, it sleeps and lets the alarm wake it.
+        core.request_sleep(s(120), None).unwrap();
+        assert_eq!(core.plan(s(120)).sleep, Some(Some(s(123))));
+    }
+
+    #[test]
+    fn dark_wake_sleeps_again_once_released() {
+        let mut core = Core::new(s(0), policy(), true);
+        core.add_timer(1, timer(1000, 0, true));
+        assert_eq!(core.slept(s(1000), true), Awake::Dark);
+        assert_eq!(core.due(s(1000)).len(), 1);
+        core.add_hold(9, hold("timer t1000", Needs::AWAKE));
+        let plan = core.plan(s(1003));
+        assert_eq!((plan.light, plan.sleep), (Light::Off, None));
+        core.release(9);
+        // Activity doesn't count while the screen says asleep.
+        core.activity(s(1003));
+        assert_eq!(core.plan(s(1003)).sleep, Some(None));
+        // Within the grace period, it waits.
+        core.slept(s(5000), true);
+        let plan = core.plan(s(5000));
+        assert_eq!((plan.sleep, plan.next), (None, Some(s(5000) + DARK_GRACE)));
+    }
+
+    #[test]
+    fn button_wakes_a_dark_wake_and_ignores_its_own_press() {
+        let mut core = Core::new(s(0), policy(), true);
+        core.slept(s(1000), true);
+        assert_eq!(core.button(s(1001)), Button::Woke);
+        assert_eq!(core.awake(), Awake::Full);
+        assert_eq!(core.plan(s(1002)).light, Light::On);
+
+        core.slept(s(2000), false);
+        assert_eq!(core.button(s(2001)), Button::Ignored);
+        assert_eq!(core.button(s(2002)), Button::Sleep(Ok(())));
+        assert_eq!(core.button(s(2003)), Button::Cancelled);
+        assert_eq!(core.plan(s(2003)).sleep, None);
+    }
+
+    #[test]
+    fn sleep_for_a_while_wakes_fully() {
+        let mut core = Core::new(s(0), policy(), true);
+        core.add_timer(1, timer(30, 0, true));
+        core.request_sleep(s(10), Some(s(60))).unwrap();
+        assert_eq!(core.plan(s(10)).sleep, Some(Some(s(30))));
+        assert_eq!(core.slept(s(30), true), Awake::Dark);
+        core.due(s(30));
+        assert_eq!(core.plan(s(31)).sleep, Some(Some(s(70))));
+        assert_eq!(core.slept(s(70), true), Awake::Full);
+        assert_eq!(core.plan(s(71)).sleep, None);
+    }
+
+    #[test]
+    fn failed_sleep_is_retried() {
+        let mut core = Core::new(s(0), policy(), true);
+        core.request_sleep(s(0), None).unwrap();
+        core.sleep_failed(s(0));
+        let plan = core.plan(s(1));
+        assert_eq!((plan.sleep, plan.next), (None, Some(RETRY)));
+        assert_eq!(core.plan(RETRY).sleep, Some(None));
+    }
+
+    #[test]
+    fn hosted_never_sleeps() {
+        let mut core = Core::new(s(0), policy(), false);
+        assert!(core.request_sleep(s(0), None).is_err());
+        assert_eq!(core.plan(s(10_000)).sleep, None);
+    }
+
+    #[test]
+    fn holds_expire() {
+        let mut core = Core::new(s(0), policy(), true);
+        core.add_hold(1, hold("leaky", Needs::AWAKE));
+        core.limit(1, s(300));
+        assert_eq!(core.plan(s(200)).next, Some(s(300)));
+        assert!(core.expire(s(299)).is_empty());
+        assert_eq!(core.expire(s(300)).len(), 1);
+        assert_eq!(core.plan(s(300)).sleep, Some(None));
+    }
+
+    #[test]
+    fn needs_display() {
+        assert_eq!(Needs::NOTHING.to_string(), "nothing");
+        assert_eq!((Needs::AWAKE | Needs::LOW_LATENCY).to_string(), "awake low-latency");
+        assert_eq!(Needs::CRITICAL.to_string(), "critical");
+    }
+}

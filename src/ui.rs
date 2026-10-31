@@ -1,46 +1,45 @@
-//! The UI framework. One thread owns the panel and the touchscreen and runs
-//! the foreground [`App`]; everything else talks to it through the
-//! functions at the bottom of this module ([`switch`], [`redraw`],
-//! [`banner`], ...), which pass messages to that thread.
+//! The UI framework. One thread owns the panel and the touchscreen; each
+//! app is a tokio task with a [`Handle`] (from [`register`]): it waits for
+//! [`Event`]s and draws by handing the UI thread a closure ([`Handle::draw`]).
+//! Only the app in front gets touches and may draw.
 //!
-//! Apps draw through a [`Ui`] handle and say how they want the panel
-//! refreshed ([`Refresh`]); the framework picks waveforms and clears the
-//! ghosting that partial refreshes leave behind.
+//! Everything else talks to the UI thread through the functions at the
+//! bottom of this module ([`switch`], [`redraw`], [`banner`], ...).
+//!
+//! Apps draw on a [`Frame`] and say how they want the panel refreshed
+//! ([`Refresh`]); the framework picks waveforms and clears the ghosting
+//! that partial refreshes leave behind.
 
 use std::io;
-use std::sync::OnceLock;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use tokio::sync::{mpsc as tmpsc, oneshot};
 
 use crate::display::{self, Canvas, Framebuffer, Rect};
 use crate::input::Device;
-use crate::log;
 use crate::text::Font;
 use crate::touch::{Touch, Touchscreen};
+use crate::{clock, log, power};
 
 /// Partial refreshes leave ghosts behind; every this many, flash instead.
 const FLASH_EVERY: u32 = 20;
 const BANNER_PX: u32 = 40;
 const BANNER_MARGIN: i32 = 64;
 
-/// A screen app: it owns the panel while it is in the foreground.
-pub trait App: Send {
-    /// What [`switch`] calls it by.
-    fn name(&self) -> &'static str;
-
-    /// Paints the whole screen. Called when the app comes to the
-    /// foreground and on [`redraw`].
-    fn draw(&mut self, ui: &mut Ui);
-
+/// What happens to an app.
+#[derive(Debug)]
+pub enum Event {
+    /// It is in front now, or has to paint the whole screen again.
+    Shown,
+    /// Another app is in front; draws are refused until it is shown again.
+    Hidden,
     /// Fingers went down, moved or lifted.
-    fn touch(&mut self, _ui: &mut Ui, _touches: &[Touch]) {}
-
-    /// The timer set with [`Ui::set_timer`] fired.
-    fn timer(&mut self, _ui: &mut Ui) {}
-
-    /// The system woke from suspend. Timers count awake time only, so
-    /// anything showing the time should redraw here.
-    fn resumed(&mut self, _ui: &mut Ui) {}
+    Touch(Vec<Touch>),
+    /// The system woke from sleep and took the sleep banner away; anything
+    /// showing the time should draw again.
+    Resumed,
 }
 
 /// How to bring drawn pixels onto the panel.
@@ -56,15 +55,14 @@ pub enum Refresh {
     Fast,
 }
 
-/// What an app draws with. Valid only during the call it is passed to.
-pub struct Ui<'a> {
+/// What an app draws on, inside [`Handle::draw`].
+pub struct Frame<'a> {
     fb: &'a mut Framebuffer,
     font: &'a mut Font,
     partials: &'a mut u32,
-    timer: &'a mut Option<Instant>,
 }
 
-impl Ui<'_> {
+impl Frame<'_> {
     pub fn width(&self) -> u32 {
         self.fb.width()
     }
@@ -77,7 +75,7 @@ impl Ui<'_> {
         self.fb.full_rect()
     }
 
-    /// Draws on the off-panel pixels; nothing shows until [`Ui::refresh`].
+    /// Draws on the off-panel pixels; nothing shows until [`Frame::refresh`].
     pub fn paint<R>(&mut self, f: impl FnOnce(&mut Canvas, &mut Font) -> R) -> R {
         let mut canvas = self.fb.canvas();
         f(&mut canvas, self.font)
@@ -92,12 +90,6 @@ impl Ui<'_> {
     pub fn refresh_all(&mut self, how: Refresh) {
         let full = self.fb.full_rect();
         self.refresh(full, how);
-    }
-
-    /// Calls [`App::timer`] after `after` of awake time, replacing any
-    /// earlier timer. Switching apps cancels it.
-    pub fn set_timer(&mut self, after: Duration) {
-        *self.timer = Some(Instant::now() + after);
     }
 }
 
@@ -115,10 +107,63 @@ fn refresh(fb: &mut Framebuffer, partials: &mut u32, region: Rect, how: Refresh)
     if wait { fb.wait(marker) } else { Ok(()) }
 }
 
+type Job = Box<dyn FnOnce(&mut Frame) + Send>;
+
+/// An app's side of the UI.
+pub struct Handle {
+    name: &'static str,
+    events: tmpsc::UnboundedReceiver<Event>,
+}
+
+impl Handle {
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// The next event; `None` if the UI is gone.
+    pub async fn next(&mut self) -> Option<Event> {
+        self.events.recv().await
+    }
+
+    /// Runs `f` on the UI thread with the panel, and returns what it
+    /// returned. `None` (and `f` never runs) if this app isn't in front,
+    /// the sleep banner is up, or there is no display.
+    pub async fn draw<R: Send + 'static>(&self, f: impl FnOnce(&mut Frame) -> R + Send + 'static) -> Option<R> {
+        let (tx, rx) = oneshot::channel();
+        let job: Job = Box::new(move |frame| {
+            let _ = tx.send(f(frame));
+        });
+        send(Msg::Draw(self.name, job)).ok()?;
+        rx.await.ok()
+    }
+}
+
+/// The apps, in the order they registered: the first is in front at start.
+static APPS: Mutex<Vec<(&'static str, tmpsc::UnboundedSender<Event>)>> = Mutex::new(Vec::new());
+
+/// Adds an app called `name` (what [`switch`] calls it by) and returns its
+/// handle. Register before [`run`]; the first app is shown first.
+pub fn register(name: &'static str) -> Handle {
+    let (tx, events) = tmpsc::unbounded_channel();
+    APPS.lock().unwrap().push((name, tx));
+    Handle { name, events }
+}
+
+fn tell(app: usize, event: Event) {
+    if let Some((_, tx)) = APPS.lock().unwrap().get(app) {
+        let _ = tx.send(event);
+    }
+}
+
+fn names() -> Vec<&'static str> {
+    APPS.lock().unwrap().iter().map(|(n, _)| *n).collect()
+}
+
 type Reply<T> = Sender<io::Result<T>>;
 
 enum Msg {
     Touch(Vec<Touch>),
+    Draw(&'static str, Job),
     Switch(String, Reply<()>),
     Redraw(Reply<()>),
     Banner(Option<String>, Reply<()>),
@@ -139,16 +184,14 @@ struct Host {
     fb: Framebuffer,
     font: Font,
     partials: u32,
-    apps: Vec<Box<dyn App>>,
     current: usize,
-    timer: Option<Instant>,
     banner: Option<Covered>,
 }
 
 /// Runs the UI on the calling thread: opens the panel and the touchscreen,
-/// shows the first of `apps`, and dispatches from then on. Returns only if
-/// the panel cannot be opened.
-pub fn run(fb_path: &str, touch_path: &'static str, apps: Vec<Box<dyn App>>) {
+/// shows the first registered app, and dispatches from then on. Returns
+/// only if the panel cannot be opened.
+pub fn run(fb_path: &str, touch_path: &'static str) {
     let fb = match Framebuffer::open(fb_path) {
         Ok(fb) => fb,
         Err(e) => {
@@ -163,39 +206,19 @@ pub fn run(fb_path: &str, touch_path: &'static str, apps: Vec<Box<dyn App>>) {
         fb.var.xres_virtual,
         fb.var.yres_virtual,
         fb.var.rotate,
-        apps.iter().map(|a| a.name()).collect::<Vec<_>>().join(", ")
+        names().join(", ")
     );
     let (tx, rx) = mpsc::channel();
     spawn_touch(touch_path, fb.width(), fb.height(), tx.clone());
     let _ = TX.set(tx);
-    let mut host = Host { fb, font: Font::mono(), partials: 0, apps, current: 0, timer: None, banner: None };
-    host.with_app(|app, ui| app.draw(ui));
+    let mut host = Host { fb, font: Font::mono(), partials: 0, current: 0, banner: None };
+    tell(0, Event::Shown);
     host.run(rx);
 }
 
 impl Host {
-    fn with_app<R>(&mut self, f: impl FnOnce(&mut dyn App, &mut Ui) -> R) -> R {
-        let mut ui = Ui { fb: &mut self.fb, font: &mut self.font, partials: &mut self.partials, timer: &mut self.timer };
-        f(self.apps[self.current].as_mut(), &mut ui)
-    }
-
     fn run(&mut self, rx: Receiver<Msg>) {
-        loop {
-            let msg = match self.timer {
-                Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
-                    Ok(msg) => msg,
-                    Err(RecvTimeoutError::Timeout) => {
-                        self.timer = None;
-                        self.with_app(|app, ui| app.timer(ui));
-                        continue;
-                    }
-                    Err(RecvTimeoutError::Disconnected) => return,
-                },
-                None => match rx.recv() {
-                    Ok(msg) => msg,
-                    Err(_) => return,
-                },
-            };
+        while let Ok(msg) = rx.recv() {
             self.handle(msg);
         }
     }
@@ -203,15 +226,24 @@ impl Host {
     fn handle(&mut self, msg: Msg) {
         match msg {
             // Touches under a banner (or while asleep) are dropped.
-            Msg::Touch(touches) if self.banner.is_none() => self.with_app(|app, ui| app.touch(ui, &touches)),
+            Msg::Touch(touches) if self.banner.is_none() => tell(self.current, Event::Touch(touches)),
             Msg::Touch(_) => {}
+            Msg::Draw(app, job) => {
+                // Dropping the job tells the app it didn't run.
+                if self.banner.is_none() && names().get(self.current) == Some(&app) {
+                    let mut frame = Frame { fb: &mut self.fb, font: &mut self.font, partials: &mut self.partials };
+                    job(&mut frame);
+                }
+            }
             Msg::Switch(name, reply) => {
-                let result = match self.apps.iter().position(|a| a.name() == name) {
+                let result = match names().iter().position(|n| *n == name) {
                     Some(i) => {
-                        self.current = i;
-                        self.timer = None;
+                        if i != self.current {
+                            tell(self.current, Event::Hidden);
+                            self.current = i;
+                        }
                         self.banner = None;
-                        self.with_app(|app, ui| app.draw(ui));
+                        tell(i, Event::Shown);
                         Ok(())
                     }
                     None => Err(io::Error::new(io::ErrorKind::NotFound, format!("no app {name:?}"))),
@@ -220,16 +252,17 @@ impl Host {
             }
             Msg::Redraw(reply) => {
                 self.banner = None;
-                self.with_app(|app, ui| app.draw(ui));
+                tell(self.current, Event::Shown);
                 let _ = reply.send(Ok(()));
             }
             Msg::Banner(text, reply) => {
                 let _ = reply.send(self.set_banner(text.as_deref()));
             }
-            Msg::Resumed => self.with_app(|app, ui| app.resumed(ui)),
+            Msg::Resumed => tell(self.current, Event::Resumed),
             Msg::Apps(reply) => {
-                let names = self.apps.iter().map(|a| a.name()).collect();
-                let _ = reply.send(Ok((names, self.apps[self.current].name())));
+                let names = names();
+                let front = names.get(self.current).copied().unwrap_or("");
+                let _ = reply.send(Ok((names, front)));
             }
             Msg::Dump(path, reply) => {
                 let _ = reply.send(display::dump_pgm(&mut self.fb, &path));
@@ -282,8 +315,11 @@ fn spawn_touch(path: &'static str, width: u32, height: u32, tx: Sender<Msg>) {
         );
         loop {
             let touches = touchscreen.read()?;
-            if !touches.is_empty() && tx.send(Msg::Touch(touches)).is_err() {
-                return Ok(());
+            if !touches.is_empty() {
+                power::activity();
+                if tx.send(Msg::Touch(touches)).is_err() {
+                    return Ok(());
+                }
             }
         }
     };
@@ -297,10 +333,14 @@ fn spawn_touch(path: &'static str, width: u32, height: u32, tx: Sender<Msg>) {
         .expect("spawn touch");
 }
 
-fn request<T>(msg: impl FnOnce(Reply<T>) -> Msg) -> io::Result<T> {
+fn send(msg: Msg) -> io::Result<()> {
     let tx = TX.get().ok_or_else(|| io::Error::other("no display"))?;
+    tx.send(msg).map_err(|_| io::Error::other("ui stopped"))
+}
+
+fn request<T>(msg: impl FnOnce(Reply<T>) -> Msg) -> io::Result<T> {
     let (reply, result) = mpsc::channel();
-    tx.send(msg(reply)).map_err(|_| io::Error::other("ui stopped"))?;
+    send(msg(reply))?;
     result.recv().map_err(|_| io::Error::other("ui stopped"))?
 }
 
@@ -315,16 +355,10 @@ pub fn redraw() -> io::Result<()> {
 }
 
 /// Shows `text` along the bottom of the screen, over the foreground app,
-/// and waits until it is on the panel; `None` removes it.
+/// and waits until it is on the panel; `None` removes it. While it is up,
+/// apps can't draw and touches are dropped.
 pub fn banner(text: Option<&str>) -> io::Result<()> {
     request(|r| Msg::Banner(text.map(str::to_owned), r))
-}
-
-/// Tells the foreground app the system woke from suspend.
-pub fn resumed() {
-    if let Some(tx) = TX.get() {
-        let _ = tx.send(Msg::Resumed);
-    }
 }
 
 /// The apps' names, and which one is in the foreground.
@@ -335,4 +369,25 @@ pub fn apps() -> io::Result<(Vec<&'static str>, &'static str)> {
 /// Saves what is on the panel as a PGM image.
 pub fn dump(path: &str) -> io::Result<()> {
     request(|r| Msg::Dump(path.to_owned(), r))
+}
+
+/// The screen's side of sleeping: a banner saying so, which stays through
+/// quiet wakes, and the front app told when the user is back.
+pub struct SleepBanner;
+
+impl power::Step for SleepBanner {
+    fn sleep(&self) {
+        let since = clock::Civil::from_unix(clock::now());
+        let note = format!("asleep since {:02}:{:02} UTC; press power to wake", since.hour, since.minute);
+        if let Err(e) = banner(Some(&note)) {
+            log!("ui: banner: {e}");
+        }
+    }
+
+    fn wake(&self) {
+        if let Err(e) = banner(None) {
+            log!("ui: banner: {e}");
+        }
+        let _ = send(Msg::Resumed);
+    }
 }

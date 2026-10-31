@@ -1,0 +1,32 @@
+//! Notices that something a screen might show has changed: services call
+//! [`notify`], and whoever shows it [`subscribe`]s and looks again. A
+//! notice says only what kind of thing changed, not how.
+
+use std::sync::LazyLock;
+
+use tokio::sync::broadcast;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// The battery, the charger or USB power (a `power_supply` uevent).
+    Supply,
+    /// The frontlight level.
+    Light,
+    /// A network interface's link went up or down, or its address changed.
+    Link,
+    /// Wi-Fi's status.
+    Wifi,
+}
+
+static TX: LazyLock<broadcast::Sender<Change>> = LazyLock::new(|| broadcast::channel(64).0);
+
+pub fn notify(change: Change) {
+    // Nobody listening is fine.
+    let _ = TX.send(change);
+}
+
+/// Notices from now on. A receiver that falls behind gets `Lagged`: some
+/// notices were lost, so look at everything.
+pub fn subscribe() -> broadcast::Receiver<Change> {
+    TX.subscribe()
+}

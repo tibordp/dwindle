@@ -1,0 +1,353 @@
+//! Power management. One controller decides when the system sleeps, how
+//! bright the frontlight is and whether Wi-Fi saves power; everything else
+//! only says what it needs:
+//!
+//! - [`hold`]s keep the system awake, the light on or latency low while
+//!   they live, and are released when dropped.
+//! - [`Timer`]s fire after a time that counts suspended time too. Waking
+//!   ones set the RTC alarm (the controller shares one wake between timers
+//!   that allow some slack), and hand their owner a [`Wake`] that holds the
+//!   system up until it is dropped. Lazy ones fire on the next wake.
+//! - [`Step`]s run once before the user-visible sleep and once at the wake
+//!   after it: the sleep banner, USB. Quiet wakes for timers skip them.
+//! - Touches and the button count as someone being here ([`activity`],
+//!   [`button`]): idle, the light dims and then the system sleeps, as
+//!   [`Policy`] says.
+//!
+//! Apps and services use the async API; system services on their own
+//! threads may too, or just hold.
+
+mod controller;
+mod core;
+mod hw;
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use tokio::sync::oneshot;
+
+pub use self::controller::{Handle, Report};
+pub use self::core::{Needs, Policy};
+pub use self::hw::*;
+use self::controller::{Controller, Msg, System};
+
+static GLOBAL: OnceLock<Handle> = OnceLock::new();
+
+fn global() -> Handle {
+    GLOBAL.get().cloned().unwrap_or_else(Handle::detached)
+}
+
+/// Starts the controller. `owner` is false when something else owns the
+/// hardware (hosted under stock): then nothing sleeps or dims.
+pub fn start(owner: bool) {
+    let (controller, handle) = Controller::new(System, std::sync::Arc::new(crate::clock::since_boot), System::policy(), owner);
+    if GLOBAL.set(handle).is_err() {
+        return;
+    }
+    std::thread::Builder::new().name("power".into()).spawn(move || controller.run()).expect("spawn power");
+}
+
+/// Something to do before the system sleeps and after it wakes. Steps
+/// sleep in the order they were added and wake in reverse.
+pub trait Step: Send + Sync + 'static {
+    fn sleep(&self);
+    fn wake(&self);
+}
+
+pub fn add_step(name: &str, step: impl Step) {
+    global().send(Msg::Step(name.into(), std::sync::Arc::new(step)));
+}
+
+/// While this lives, the controller gives its owner what it [`Needs`].
+/// Taken with [`hold`].
+#[must_use = "a hold is released as soon as it is dropped"]
+pub struct Hold {
+    id: u64,
+    needs: Needs,
+    handle: Handle,
+}
+
+/// A hold called `name` (shown by the `power` command), needing nothing
+/// yet: say what with [`Hold::awake`] and the rest.
+pub fn hold(name: impl Into<String>) -> Hold {
+    global().hold(name)
+}
+
+impl Handle {
+    pub fn hold(&self, name: impl Into<String>) -> Hold {
+        let id = self.id();
+        self.send(Msg::Hold { id, name: name.into(), needs: Needs::NOTHING });
+        Hold { id, needs: Needs::NOTHING, handle: self.clone() }
+    }
+
+    pub fn timer(&self, name: impl Into<String>) -> Timer {
+        Timer { name: name.into(), wakes: false, slack: Duration::ZERO, handle: self.clone() }
+    }
+}
+
+impl Hold {
+    pub(crate) fn from_parts(id: u64, needs: Needs, handle: Handle) -> Hold {
+        Hold { id, needs, handle }
+    }
+
+    pub fn needs(&self) -> Needs {
+        self.needs
+    }
+
+    pub fn set(&mut self, needs: Needs) {
+        if needs != self.needs {
+            self.needs = needs;
+            self.handle.send(Msg::Needs(self.id, needs));
+        }
+    }
+
+    fn with(mut self, needs: Needs) -> Hold {
+        self.set(self.needs | needs);
+        self
+    }
+
+    /// No sleeping when idle.
+    pub fn awake(self) -> Hold {
+        self.with(Needs::AWAKE)
+    }
+
+    /// No dimming the light when idle.
+    pub fn light(self) -> Hold {
+        self.with(Needs::LIGHT)
+    }
+
+    /// Wi-Fi power saving off.
+    pub fn low_latency(self) -> Hold {
+        self.with(Needs::LOW_LATENCY)
+    }
+
+    /// No sleeping, even when the user asks: for work that must not be
+    /// cut short, like writing a disk image.
+    pub fn critical(self) -> Hold {
+        self.with(Needs::CRITICAL)
+    }
+
+    /// Released after `limit` even if still alive: a backstop for holds
+    /// that could leak.
+    pub fn at_most(self, limit: Duration) -> Hold {
+        self.handle.send(Msg::Limit(self.id, self.handle.now() + limit));
+        self
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.handle.send(Msg::Release(self.id));
+    }
+}
+
+/// What a [`Timer`] firing gives its owner. For a waking timer it holds
+/// the system awake; drop it when done with the wake.
+#[must_use = "the system may go back to sleep as soon as this is dropped"]
+pub struct Wake {
+    hold: Option<Hold>,
+}
+
+impl Wake {
+    /// Whether this woke the system and holds it up.
+    pub fn holds(&self) -> bool {
+        self.hold.is_some()
+    }
+
+    /// Keeps the system up for as long as the hold lives instead.
+    pub fn into_hold(self) -> Option<Hold> {
+        self.hold
+    }
+}
+
+/// A named source of deadlines, lazy unless made to wake the system. The
+/// futures it makes register when created and cancel when dropped.
+pub struct Timer {
+    name: String,
+    wakes: bool,
+    slack: Duration,
+    handle: Handle,
+}
+
+impl Timer {
+    pub fn new(name: impl Into<String>) -> Timer {
+        global().timer(name)
+    }
+
+    /// Wake the system for this timer.
+    pub fn wakes(mut self) -> Timer {
+        self.wakes = true;
+        self
+    }
+
+    /// May fire up to `slack` late, to share a wake-up with other timers.
+    pub fn within(mut self, slack: Duration) -> Timer {
+        self.slack = slack;
+        self
+    }
+
+    pub fn after(&self, delay: Duration) -> Sleep {
+        self.at(self.handle.now() + delay)
+    }
+
+    /// At `deadline`, in time since boot ([`crate::clock::since_boot`]).
+    pub fn at(&self, deadline: Duration) -> Sleep {
+        let id = self.handle.id();
+        let (fire, rx) = oneshot::channel();
+        let entry = self::core::TimerEntry { name: self.name.clone(), deadline, slack: self.slack, wakes: self.wakes };
+        self.handle.send(Msg::Timer { id, entry, fire });
+        Sleep { id, rx, handle: self.handle.clone(), done: !self.handle.attached() }
+    }
+
+    /// Ticks every `period` from now. Periods missed while asleep are
+    /// skipped: a lazy one ticks once on waking.
+    pub fn every(self, period: Duration) -> Interval {
+        let next = self.handle.now() + period;
+        Interval { timer: self, period, next }
+    }
+}
+
+/// A pending [`Timer`] deadline.
+pub struct Sleep {
+    id: u64,
+    rx: oneshot::Receiver<Wake>,
+    handle: Handle,
+    done: bool,
+}
+
+impl Future for Sleep {
+    type Output = Wake;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<Wake> {
+        match Pin::new(&mut self.rx).poll(cx) {
+            Poll::Ready(Ok(wake)) => {
+                self.done = true;
+                Poll::Ready(wake)
+            }
+            // No controller: it never fires.
+            Poll::Ready(Err(_)) => Poll::Pending,
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+impl Drop for Sleep {
+    fn drop(&mut self) {
+        if !self.done {
+            self.handle.send(Msg::Cancel(self.id));
+        }
+    }
+}
+
+pub struct Interval {
+    timer: Timer,
+    period: Duration,
+    next: Duration,
+}
+
+impl Interval {
+    pub async fn tick(&mut self) -> Wake {
+        let wake = self.timer.at(self.next).await;
+        let now = self.timer.handle.now();
+        self.next += self.period;
+        if self.next <= now {
+            let missed = (now - self.next).as_nanos() / self.period.as_nanos() + 1;
+            self.next += self.period * missed as u32;
+        }
+        wake
+    }
+}
+
+/// Someone is here: touched the screen, say. Cheap enough to call on every
+/// touch; the controller hears about it at most once a second.
+pub fn activity() {
+    static LAST_MS: AtomicU64 = AtomicU64::new(0);
+    let handle = global();
+    let now = handle.now().as_millis() as u64;
+    let last = LAST_MS.load(Ordering::Relaxed);
+    if now.saturating_sub(last) >= 1000 && LAST_MS.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+        handle.send(Msg::Activity);
+    }
+}
+
+/// A `power_supply` uevent: USB power may have come or gone, which counts
+/// as someone being here.
+pub fn supply_changed() {
+    global().send(Msg::Supply);
+}
+
+/// The power button was pressed: sleep, or wake fully from a quiet wake.
+pub fn button() {
+    global().send(Msg::Button);
+}
+
+/// Sleeps now even if held awake (not if held critically), until the
+/// button or, with `wake_after`, until then.
+pub fn sleep(wake_after: Option<Duration>) {
+    global().send(Msg::Sleep(wake_after));
+}
+
+/// Turns a quiet wake into a full one, as the button does.
+pub fn wake_up() {
+    global().send(Msg::WakeUp);
+}
+
+/// Sets the frontlight level the user wants (0 to [`crate::backlight::max`]),
+/// and remembers it across boots. Idle, the controller dims it.
+pub fn set_light(level: u32) {
+    global().send(Msg::Light(level));
+}
+
+pub fn set_policy(policy: Policy) {
+    global().send(Msg::Policy(policy));
+}
+
+/// Whether anyone needs Wi-Fi to answer quickly. The radio polls this.
+pub fn low_latency() -> bool {
+    global().shared.low_latency.load(Ordering::Relaxed)
+}
+
+/// The controller's state as of its last decision.
+pub fn report() -> Report {
+    global().shared.report.lock().unwrap().clone()
+}
+
+impl Report {
+    /// One line: the state and who holds it.
+    pub fn summary(&self) -> String {
+        let held: Vec<&str> = self.holds.iter().filter(|(_, n, _)| *n != Needs::NOTHING).map(|(name, _, _)| name.as_str()).collect();
+        if held.is_empty() { self.state.clone() } else { format!("{}; held by {}", self.state, held.join(", ")) }
+    }
+}
+
+impl std::fmt::Display for Report {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let never = |d: Option<Duration>| d.map_or("never".into(), |d| format!("{}s", d.as_secs()));
+        writeln!(f, "{}, idle {}s", self.state, self.idle.as_secs())?;
+        writeln!(f, "light {} (set to {})", self.light, self.preference)?;
+        if let Some(p) = self.policy {
+            writeln!(
+                f,
+                "dims after {}, sleeps after {} ({} on usb power)",
+                never(p.dim_after),
+                never(p.sleep_after),
+                never(p.sleep_after_on_usb)
+            )?;
+        }
+        for (name, needs, age) in &self.holds {
+            writeln!(f, "hold  {name}: {needs}, for {}s", age.as_secs())?;
+        }
+        for (name, due, wakes) in &self.timers {
+            writeln!(f, "timer {name}: in {}s{}", due.as_secs(), if *wakes { ", wakes" } else { "" })?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
