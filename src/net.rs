@@ -87,6 +87,66 @@ pub fn configure(name: &str, addr: Ipv4Addr, mask: Ipv4Addr) -> io::Result<()> {
     result
 }
 
+fn with_socket<T>(f: impl FnOnce(libc::c_int) -> io::Result<T>) -> io::Result<T> {
+    let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let result = f(fd);
+    unsafe { libc::close(fd) };
+    result
+}
+
+/// Brings an interface up or down without touching its address.
+pub fn set_up(name: &str, up: bool) -> io::Result<()> {
+    with_socket(|fd| {
+        let mut req = IfReq::new(name);
+        ioctl(fd, SIOCGIFFLAGS, &mut req)?;
+        let mut flags = i16::from_ne_bytes([req.data[0], req.data[1]]);
+        let bits = (libc::IFF_UP | libc::IFF_RUNNING) as i16;
+        flags = if up { flags | bits } else { flags & !bits };
+        req.data[..2].copy_from_slice(&flags.to_ne_bytes());
+        ioctl(fd, SIOCSIFFLAGS, &mut req)
+    })
+}
+
+/// Removes an interface's IPv4 address, and with it its routes.
+pub fn clear_address(name: &str) -> io::Result<()> {
+    with_socket(|fd| ioctl(fd, SIOCSIFADDR, &mut IfReq::with_addr(name, Ipv4Addr::UNSPECIFIED)))
+}
+
+fn sockaddr(addr: Ipv4Addr) -> libc::sockaddr {
+    let sin = libc::sockaddr_in {
+        sin_family: libc::AF_INET as libc::sa_family_t,
+        sin_port: 0,
+        sin_addr: libc::in_addr { s_addr: u32::from_ne_bytes(addr.octets()) },
+        sin_zero: [0; 8],
+    };
+    unsafe { std::mem::transmute(sin) }
+}
+
+/// Adds a default route through `gateway` on `dev`.
+pub fn add_default_route(dev: &str, gateway: Ipv4Addr) -> io::Result<()> {
+    const SIOCADDRT: libc::c_ulong = 0x890b;
+    let mut name = dev.as_bytes().to_vec();
+    name.push(0);
+    let mut rt: libc::rtentry = unsafe { std::mem::zeroed() };
+    rt.rt_dst = sockaddr(Ipv4Addr::UNSPECIFIED);
+    rt.rt_genmask = sockaddr(Ipv4Addr::UNSPECIFIED);
+    rt.rt_gateway = sockaddr(gateway);
+    rt.rt_flags = libc::RTF_UP | libc::RTF_GATEWAY;
+    rt.rt_dev = name.as_mut_ptr().cast();
+    with_socket(|fd| {
+        match unsafe { libc::ioctl(fd, SIOCADDRT as _, &mut rt as *mut libc::rtentry) } {
+            0 => Ok(()),
+            _ => match io::Error::last_os_error() {
+                e if e.raw_os_error() == Some(libc::EEXIST) => Ok(()),
+                e => Err(e),
+            },
+        }
+    })
+}
+
 fn load_gadget(modules: &Path) {
     for (file, name) in GADGET_MODULES {
         let params = if *name == "g_ether" {

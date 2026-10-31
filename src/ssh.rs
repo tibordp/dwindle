@@ -158,7 +158,9 @@ async fn follow(mut channel: Channel<Msg>) {
 
 impl Client {
     fn finish_exec(&self, channel: ChannelId, command: &str, stdin: &[u8], session: &mut Session) -> Result<(), russh::Error> {
-        let out = shell::run(command, stdin);
+        // Commands block (a Wi-Fi scan takes seconds); let the runtime
+        // move other tasks off this worker meanwhile.
+        let out = tokio::task::block_in_place(|| shell::run(command, stdin));
         session.data(channel, out.text.into_bytes())?;
         session.exit_status_request(channel, out.status)?;
         session.eof(channel)?;

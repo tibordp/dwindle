@@ -6,7 +6,7 @@ use std::time::Duration;
 use crate::display::{Canvas, Rect};
 use crate::text::Font;
 use crate::ui::{App, Refresh, Ui};
-use crate::{backlight, clock, log, net, power};
+use crate::{backlight, clock, log, net, power, wifi};
 
 const MARGIN: i32 = 64;
 const TITLE_PX: u32 = 96;
@@ -52,6 +52,7 @@ fn lines() -> Vec<String> {
     });
     let link = if net::usb_connected() { "connected" } else { "not connected" };
     lines.push(format!("usb {} {link}", net::KINDLE_IP));
+    lines.push(format!("wifi {}", wifi::status()));
     if let Ok(usb) = power::usb_power() {
         lines.push(if usb { "on usb power".into() } else { "on battery".into() });
     }

@@ -1,0 +1,649 @@
+//! Wi-Fi as a station on WPA2-Personal networks. One thread owns the radio:
+//! it loads the ath6kl driver, keeps the remembered network joined (scan,
+//! connect, 4-way handshake, DHCP) and joins it again when the link drops.
+//! The shell talks to it through [`scan`], [`join`], [`forget`] and
+//! [`info`]; the passphrase itself is never stored, only the key derived
+//! from it.
+
+pub mod dhcp;
+pub mod nl80211;
+pub mod wpa;
+
+use std::fmt;
+use std::fs;
+use std::io::{self, Write};
+use std::net::Ipv4Addr;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use self::dhcp::Lease;
+use self::nl80211::{Bss, CIPHER_CCMP, Event, Events, Nl80211, mac};
+use self::wpa::{Handshake, Rsn, Step};
+use crate::{log, net, rng, sys};
+
+pub const IFNAME: &str = "wlan0";
+const CONFIG: &str = "/var/local/dwindle/wifi";
+const ETH_P_PAE: u16 = 0x888e;
+
+/// Driver modules in load order, with the parameters stock passes; the
+/// calibration file is the one for Wi-Fi-only boards.
+const MODULES: &[(&str, &str)] = &[
+    ("kernel/compat-wireless/net/wireless/cfg80211.ko", ""),
+    (
+        "kernel/compat-wireless/drivers/net/wireless/ath/ath6kl/ath6kl_sdio.ko",
+        "recovery_enable=1 suspend_mode=1 board_data_file=/opt/ar6k/target/AR6003/hw2.1.1/bin/AR6003_wfo_calfile.bin",
+    ),
+];
+
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
+const MIN_BACKOFF: Duration = Duration::from_secs(2);
+const MAX_BACKOFF: Duration = Duration::from_secs(60);
+
+#[derive(Clone)]
+pub enum Status {
+    Off,
+    Failed(String),
+    /// No network remembered.
+    Idle,
+    Searching(String),
+    Connecting(String),
+    Connected { ssid: String, ip: Ipv4Addr, signal_dbm: i32 },
+}
+
+impl fmt::Display for Status {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Status::Off => write!(f, "off"),
+            Status::Failed(e) => write!(f, "failed: {e}"),
+            Status::Idle => write!(f, "no network"),
+            Status::Searching(ssid) => write!(f, "looking for {ssid}"),
+            Status::Connecting(ssid) => write!(f, "joining {ssid}"),
+            Status::Connected { ssid, ip, signal_dbm } => write!(f, "{ssid} {ip} ({signal_dbm} dBm)"),
+        }
+    }
+}
+
+static STATUS: Mutex<Status> = Mutex::new(Status::Off);
+static REQUESTS: OnceLock<Sender<Request>> = OnceLock::new();
+
+pub fn status() -> Status {
+    STATUS.lock().unwrap().clone()
+}
+
+fn set_status(s: Status) {
+    *STATUS.lock().unwrap() = s;
+}
+
+#[derive(Clone)]
+struct Network {
+    ssid: Vec<u8>,
+    pmk: [u8; 32],
+}
+
+impl Network {
+    fn name(&self) -> String {
+        String::from_utf8_lossy(&self.ssid).into_owned()
+    }
+
+    fn load() -> Option<Network> {
+        let text = fs::read_to_string(CONFIG).ok()?;
+        let field = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)).and_then(unhex);
+        Some(Network { ssid: field("ssid=")?, pmk: field("pmk=")?.try_into().ok()? })
+    }
+
+    fn save(&self) -> io::Result<()> {
+        let tmp = format!("{CONFIG}.new");
+        let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        write!(f, "ssid={}\npmk={}\n", hex(&self.ssid), hex(&self.pmk))?;
+        f.sync_all()?;
+        fs::rename(&tmp, CONFIG)?;
+        fs::File::open(Path::new(CONFIG).parent().unwrap())?.sync_all()
+    }
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    let s = s.trim();
+    (s.len() % 2 == 0).then_some(())?;
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+}
+
+enum Request {
+    Scan(Sender<io::Result<Vec<Bss>>>),
+    Join(Network),
+    Forget,
+    Info(Sender<String>),
+}
+
+fn send(r: Request) -> io::Result<()> {
+    REQUESTS.get().ok_or_else(|| io::Error::other("wifi is not running"))?.send(r).map_err(|_| io::Error::other("wifi thread is gone"))
+}
+
+/// Scans and returns every network in range.
+pub fn scan() -> io::Result<Vec<Bss>> {
+    let (tx, rx) = mpsc::channel();
+    send(Request::Scan(tx))?;
+    rx.recv_timeout(Duration::from_secs(15)).map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "scan timed out"))?
+}
+
+/// Remembers a network (replacing any other) and joins it.
+pub fn join(ssid: &[u8], passphrase: &[u8]) -> io::Result<()> {
+    if ssid.is_empty() || ssid.len() > 32 {
+        return Err(io::Error::other("an SSID is 1 to 32 bytes"));
+    }
+    if !(8..=63).contains(&passphrase.len()) {
+        return Err(io::Error::other("a WPA2 passphrase is 8 to 63 characters"));
+    }
+    let network = Network { ssid: ssid.to_vec(), pmk: wpa::pmk(passphrase, ssid) };
+    network.save()?;
+    send(Request::Join(network))
+}
+
+pub fn forget() -> io::Result<()> {
+    match fs::remove_file(CONFIG) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    send(Request::Forget)
+}
+
+/// The radio's capabilities and the link, as text.
+pub fn info() -> String {
+    let (tx, rx) = mpsc::channel();
+    match send(Request::Info(tx)) {
+        Ok(()) => rx.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|_| "wifi thread busy\n".into()),
+        Err(e) => format!("wifi: {e}; {}\n", status()),
+    }
+}
+
+/// Loads the driver and runs the radio on its own thread.
+pub fn spawn() {
+    let (tx, rx) = mpsc::channel();
+    if REQUESTS.set(tx).is_err() {
+        return;
+    }
+    std::thread::Builder::new()
+        .name("wifi".into())
+        .spawn(move || match Radio::start() {
+            Ok(radio) => radio.run(rx),
+            Err(e) => {
+                log!("wifi: {e}");
+                set_status(Status::Failed(e.to_string()));
+            }
+        })
+        .expect("spawn wifi");
+}
+
+/// EAPOL frames to and from the AP, as Ethernet payloads.
+struct Eapol {
+    fd: libc::c_int,
+    ifindex: u32,
+}
+
+impl Eapol {
+    fn open(ifindex: u32) -> io::Result<Eapol> {
+        let proto = ETH_P_PAE.to_be();
+        let fd = unsafe { libc::socket(libc::AF_PACKET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, proto as i32) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let eapol = Eapol { fd, ifindex };
+        let addr = eapol.addr(None);
+        let ret = unsafe { libc::bind(fd, (&addr as *const libc::sockaddr_ll).cast(), size_of::<libc::sockaddr_ll>() as u32) };
+        if ret != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(eapol)
+    }
+
+    fn addr(&self, dest: Option<&[u8; 6]>) -> libc::sockaddr_ll {
+        let mut addr: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
+        addr.sll_family = libc::AF_PACKET as u16;
+        addr.sll_protocol = ETH_P_PAE.to_be();
+        addr.sll_ifindex = self.ifindex as i32;
+        if let Some(dest) = dest {
+            addr.sll_halen = 6;
+            addr.sll_addr[..6].copy_from_slice(dest);
+        }
+        addr
+    }
+
+    fn recv(&self) -> Option<([u8; 6], Vec<u8>)> {
+        let mut buf = vec![0u8; 2048];
+        let mut addr: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
+        let mut len = size_of::<libc::sockaddr_ll>() as libc::socklen_t;
+        let n = unsafe {
+            libc::recvfrom(self.fd, buf.as_mut_ptr().cast(), buf.len(), 0, (&mut addr as *mut libc::sockaddr_ll).cast(), &mut len)
+        };
+        if n <= 0 {
+            return None;
+        }
+        buf.truncate(n as usize);
+        Some((addr.sll_addr[..6].try_into().unwrap(), buf))
+    }
+
+    fn send(&self, dest: &[u8; 6], frame: &[u8]) -> io::Result<()> {
+        let addr = self.addr(Some(dest));
+        let n = unsafe {
+            libc::sendto(self.fd, frame.as_ptr().cast(), frame.len(), 0, (&addr as *const libc::sockaddr_ll).cast(), size_of::<libc::sockaddr_ll>() as u32)
+        };
+        if n < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    }
+}
+
+impl Drop for Eapol {
+    fn drop(&mut self) {
+        unsafe { libc::close(self.fd) };
+    }
+}
+
+enum Phase {
+    /// Nothing to join.
+    Idle,
+    /// Look again at this time.
+    Waiting(Instant),
+    /// A scan for the network is running.
+    Searching,
+    Associating { bss: Bss, hs: Handshake, since: Instant },
+    Up { bss: Bss, hs: Handshake, lease: Lease, renew: Instant },
+}
+
+struct Radio {
+    nl: Nl80211,
+    events: Events,
+    eapol: Eapol,
+    ifindex: u32,
+    mac: [u8; 6],
+    network: Option<Network>,
+    phase: Phase,
+    scanning: bool,
+    scan_waiters: Vec<Sender<io::Result<Vec<Bss>>>>,
+    backoff: Duration,
+    last_ip: Option<Ipv4Addr>,
+}
+
+fn ifmac(name: &str) -> io::Result<[u8; 6]> {
+    let text = fs::read_to_string(format!("/sys/class/net/{name}/address"))?;
+    let bytes: Vec<u8> = text.trim().split(':').filter_map(|b| u8::from_str_radix(b, 16).ok()).collect();
+    bytes.try_into().map_err(|_| io::Error::other(format!("{name}: bad address {text:?}")))
+}
+
+impl Radio {
+    fn start() -> io::Result<Radio> {
+        let modules = Path::new("/lib/modules").join(sys::uname_release());
+        for (file, params) in MODULES {
+            sys::load_module(&modules.join(file), params).map_err(|e| io::Error::other(format!("module {file}: {e}")))?;
+        }
+        let dev = format!("/sys/class/net/{IFNAME}");
+        let mut waited = 0;
+        while !Path::new(&dev).exists() {
+            if waited >= 100 {
+                return Err(io::Error::other(format!("{IFNAME} did not appear")));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            waited += 1;
+        }
+        net::set_up(IFNAME, true)?;
+        let ifindex = unsafe { libc::if_nametoindex(c"wlan0".as_ptr()) };
+        if ifindex == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut nl = Nl80211::open()?;
+        let events = nl.events(&["scan", "mlme"])?;
+        let eapol = Eapol::open(ifindex)?;
+        // The address reads as zero until the firmware has finished
+        // starting and handed over the one from the board's ID data.
+        let mut mac = ifmac(IFNAME)?;
+        for _ in 0..50 {
+            if mac != [0; 6] {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            mac = ifmac(IFNAME)?;
+        }
+        match nl.wiphy() {
+            Ok(w) => log!("wifi: {} up as {}; {}", w.name, nl80211::mac(&mac), w.wpa3()),
+            Err(e) => log!("wifi: wiphy: {e}"),
+        }
+        Ok(Radio {
+            nl,
+            events,
+            eapol,
+            ifindex,
+            mac,
+            network: None,
+            phase: Phase::Idle,
+            scanning: false,
+            scan_waiters: Vec::new(),
+            backoff: MIN_BACKOFF,
+            last_ip: None,
+        })
+    }
+
+    fn run(mut self, requests: Receiver<Request>) {
+        self.network = Network::load();
+        match &self.network {
+            Some(n) => {
+                log!("wifi: joining {}", n.name());
+                self.search();
+            }
+            None => set_status(Status::Idle),
+        }
+        loop {
+            while let Ok(r) = requests.try_recv() {
+                self.request(r);
+            }
+            self.tick();
+            let mut fds = [
+                libc::pollfd { fd: self.events.fd(), events: libc::POLLIN, revents: 0 },
+                libc::pollfd { fd: self.eapol.fd, events: libc::POLLIN, revents: 0 },
+            ];
+            if unsafe { libc::poll(fds.as_mut_ptr(), 2, 250) } <= 0 {
+                continue;
+            }
+            if fds[0].revents != 0 {
+                match self.events.next(self.ifindex, Duration::ZERO) {
+                    Ok(events) => events.into_iter().for_each(|e| self.event(e)),
+                    Err(e) => log!("wifi: events: {e}"),
+                }
+            }
+            if fds[1].revents != 0 {
+                while let Some((src, frame)) = self.eapol.recv() {
+                    self.eapol_frame(src, &frame);
+                }
+            }
+        }
+    }
+
+    fn ssid(&self) -> String {
+        self.network.as_ref().map(Network::name).unwrap_or_default()
+    }
+
+    fn request(&mut self, r: Request) {
+        match r {
+            Request::Scan(tx) => {
+                self.scan_waiters.push(tx);
+                if !self.scanning {
+                    if let Err(e) = self.trigger(None) {
+                        for tx in self.scan_waiters.drain(..) {
+                            let _ = tx.send(Err(io::Error::new(e.kind(), e.to_string())));
+                        }
+                    }
+                }
+            }
+            Request::Join(network) => {
+                log!("wifi: joining {}", network.name());
+                self.drop_link();
+                self.network = Some(network);
+                self.backoff = MIN_BACKOFF;
+                self.search();
+            }
+            Request::Forget => {
+                log!("wifi: forgetting {}", self.ssid());
+                self.drop_link();
+                self.network = None;
+                self.phase = Phase::Idle;
+                set_status(Status::Idle);
+            }
+            Request::Info(tx) => {
+                let caps = self.nl.wiphy().map(|w| w.wpa3()).unwrap_or_else(|e| format!("wiphy: {e}"));
+                let mut text = format!("{IFNAME} {}: {}\n{caps}\n", mac(&self.mac), status());
+                if let Phase::Up { bss, lease, .. } = &self.phase {
+                    text += &format!(
+                        "bssid {} on {} MHz, router {}, dns {}, lease {}s\n",
+                        mac(&bss.bssid),
+                        bss.freq,
+                        lease.router.map(|r| r.to_string()).unwrap_or("none".into()),
+                        lease.dns.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(" "),
+                        lease.duration.as_secs()
+                    );
+                }
+                let _ = tx.send(text);
+            }
+        }
+    }
+
+    fn trigger(&mut self, ssid: Option<&[u8]>) -> io::Result<()> {
+        self.nl.trigger_scan(self.ifindex, ssid)?;
+        self.scanning = true;
+        Ok(())
+    }
+
+    /// Scans for the remembered network.
+    fn search(&mut self) {
+        let Some(network) = self.network.clone() else { return };
+        set_status(Status::Searching(network.name()));
+        match self.trigger(Some(&network.ssid)) {
+            Ok(()) => self.phase = Phase::Searching,
+            // Busy: a scan is already running (one the shell asked for);
+            // its results will do.
+            Err(e) if e.raw_os_error() == Some(libc::EBUSY) => self.phase = Phase::Searching,
+            Err(e) => {
+                log!("wifi: scan: {e}");
+                self.retry_later();
+            }
+        }
+    }
+
+    fn retry_later(&mut self) {
+        self.phase = Phase::Waiting(Instant::now() + self.backoff);
+        self.backoff = (self.backoff * 2).min(MAX_BACKOFF);
+        if self.network.is_some() {
+            set_status(Status::Searching(self.ssid()));
+        }
+    }
+
+    /// Leaves the current network, if any, and forgets its address.
+    fn drop_link(&mut self) {
+        if matches!(self.phase, Phase::Associating { .. } | Phase::Up { .. }) {
+            let _ = self.nl.disconnect(self.ifindex, 3); // deauth: leaving
+            if let Err(e) = net::clear_address(IFNAME) {
+                log!("wifi: clearing address: {e}");
+            }
+        }
+    }
+
+    fn tick(&mut self) {
+        let now = Instant::now();
+        match &self.phase {
+            Phase::Waiting(at) if now >= *at => self.search(),
+            Phase::Associating { since, .. } if now - *since > HANDSHAKE_TIMEOUT => {
+                log!("wifi: no handshake within {}s", HANDSHAKE_TIMEOUT.as_secs());
+                self.drop_link();
+                self.retry_later();
+            }
+            Phase::Up { renew, .. } if now >= *renew => self.renew(),
+            _ => {}
+        }
+    }
+
+    fn event(&mut self, event: Event) {
+        match event {
+            Event::ScanDone | Event::ScanAborted => {
+                self.scanning = false;
+                let results = match event {
+                    Event::ScanDone => self.nl.scan_results(self.ifindex),
+                    _ => Err(io::Error::other("scan aborted")),
+                };
+                for tx in self.scan_waiters.drain(..) {
+                    let _ = tx.send(results.as_ref().map(Clone::clone).map_err(|e| io::Error::new(e.kind(), e.to_string())));
+                }
+                if matches!(self.phase, Phase::Searching) {
+                    match results {
+                        Ok(found) => self.choose(found),
+                        Err(e) => {
+                            log!("wifi: {e}");
+                            self.retry_later();
+                        }
+                    }
+                }
+            }
+            Event::Connect { status, bssid, timed_out } => {
+                if status == 0 {
+                    log!("wifi: associated with {}", bssid.as_ref().map(mac).unwrap_or_default());
+                } else if matches!(self.phase, Phase::Associating { .. }) {
+                    log!("wifi: association refused (status {status}{})", if timed_out { ", timed out" } else { "" });
+                    self.phase = Phase::Idle;
+                    self.retry_later();
+                }
+            }
+            Event::Disconnect { reason, by_ap } => {
+                if matches!(self.phase, Phase::Associating { .. } | Phase::Up { .. }) {
+                    log!("wifi: disconnected (reason {reason}{})", if by_ap { ", by the AP" } else { "" });
+                    let _ = net::clear_address(IFNAME);
+                    self.backoff = MIN_BACKOFF;
+                    self.retry_later();
+                }
+            }
+            Event::Other(_) => {}
+        }
+    }
+
+    /// Picks the strongest AP of the remembered network that dwindle can
+    /// join, and connects.
+    fn choose(&mut self, found: Vec<Bss>) {
+        let Some(network) = self.network.clone() else { return };
+        let candidates: Vec<&Bss> = found.iter().filter(|b| b.ssid() == network.ssid).collect();
+        let usable = candidates
+            .iter()
+            .filter(|b| b.ie(48).and_then(Rsn::parse).is_some_and(|r| r.supported()))
+            .max_by_key(|b| b.signal_dbm);
+        let Some(bss) = usable.map(|b| (*b).clone()) else {
+            if candidates.is_empty() {
+                log!("wifi: {} not in range", network.name());
+            } else {
+                log!("wifi: {} found, but not as WPA2-PSK with CCMP (WPA3-only or open?)", network.name());
+            }
+            self.retry_later();
+            return;
+        };
+        let ap_rsn = Rsn::parse(bss.ie(48).unwrap()).unwrap();
+        let our_ie = Rsn::station_element(ap_rsn.group);
+        let mut snonce = [0u8; 32];
+        if let Err(e) = rng::read_urandom(&mut snonce) {
+            log!("wifi: nonce: {e}");
+            self.retry_later();
+            return;
+        }
+        let group = ap_rsn.group;
+        let hs = Handshake::new(network.pmk, bss.bssid, self.mac, our_ie.clone(), ap_rsn, snonce);
+        log!("wifi: connecting to {} ({}, {} MHz, {} dBm)", network.name(), mac(&bss.bssid), bss.freq, bss.signal_dbm);
+        set_status(Status::Connecting(network.name()));
+        match self.nl.connect(self.ifindex, &bss, CIPHER_CCMP, group, &our_ie) {
+            Ok(()) => self.phase = Phase::Associating { bss, hs, since: Instant::now() },
+            Err(e) => {
+                log!("wifi: connect: {e}");
+                self.retry_later();
+            }
+        }
+    }
+
+    fn eapol_frame(&mut self, src: [u8; 6], frame: &[u8]) {
+        let (bss, hs) = match &mut self.phase {
+            Phase::Associating { bss, hs, .. } | Phase::Up { bss, hs, .. } if bss.bssid == src => (bss.clone(), hs),
+            _ => return,
+        };
+        let group = Rsn::parse(bss.ie(48).unwrap_or_default()).map(|r| r.group).unwrap_or(CIPHER_CCMP);
+        match hs.handle(frame) {
+            Step::Reply(reply) => {
+                if let Err(e) = self.eapol.send(&src, &reply) {
+                    log!("wifi: eapol send: {e}");
+                }
+            }
+            Step::Complete { reply, tk, gtk } => {
+                if let Err(e) = self.eapol.send(&src, &reply) {
+                    log!("wifi: eapol send: {e}");
+                }
+                let installed = self
+                    .nl
+                    .new_key(self.ifindex, Some(&src), 0, CIPHER_CCMP, &tk, None)
+                    .and_then(|()| self.nl.new_key(self.ifindex, None, gtk.idx, group, &gtk.key, Some(&gtk.rsc)));
+                if let Err(e) = installed {
+                    log!("wifi: installing keys: {e}");
+                    self.drop_link();
+                    self.retry_later();
+                    return;
+                }
+                log!("wifi: handshake done, keys installed");
+                self.address(bss);
+            }
+            Step::Rekey { reply, gtk } => {
+                if let Err(e) = self.eapol.send(&src, &reply) {
+                    log!("wifi: eapol send: {e}");
+                }
+                match self.nl.new_key(self.ifindex, None, gtk.idx, group, &gtk.key, Some(&gtk.rsc)) {
+                    Ok(()) => log!("wifi: group key {} renewed", gtk.idx),
+                    Err(e) => log!("wifi: group key: {e}"),
+                }
+            }
+            Step::Ignore(why) => log!("wifi: eapol: {why}"),
+        }
+    }
+
+    /// Gets an address once the link is secured.
+    fn address(&mut self, bss: Bss) {
+        let Phase::Associating { hs, .. } = std::mem::replace(&mut self.phase, Phase::Idle) else { return };
+        match dhcp::acquire(IFNAME, &self.mac, self.last_ip) {
+            Ok(lease) => {
+                if let Err(e) = self.apply(&lease) {
+                    log!("wifi: configuring {}: {e}", lease.ip);
+                }
+                log!(
+                    "wifi: up at {}/{} via {} for {}s",
+                    lease.ip,
+                    lease.mask,
+                    lease.router.map(|r| r.to_string()).unwrap_or("nothing".into()),
+                    lease.duration.as_secs()
+                );
+                set_status(Status::Connected { ssid: self.ssid(), ip: lease.ip, signal_dbm: bss.signal_dbm });
+                self.backoff = MIN_BACKOFF;
+                self.last_ip = Some(lease.ip);
+                let renew = Instant::now() + lease.renew_after();
+                self.phase = Phase::Up { bss, hs, lease, renew };
+            }
+            Err(e) => {
+                log!("wifi: dhcp: {e}");
+                self.phase = Phase::Associating { bss, hs, since: Instant::now() };
+                self.drop_link();
+                self.retry_later();
+            }
+        }
+    }
+
+    fn apply(&self, lease: &Lease) -> io::Result<()> {
+        net::configure(IFNAME, lease.ip, lease.mask)?;
+        if let Some(router) = lease.router {
+            net::add_default_route(IFNAME, router)?;
+        }
+        Ok(())
+    }
+
+    fn renew(&mut self) {
+        let Phase::Up { lease, renew, .. } = &mut self.phase else { return };
+        match dhcp::acquire(IFNAME, &self.mac, Some(lease.ip)) {
+            Ok(new) if new.ip == lease.ip => {
+                *renew = Instant::now() + new.renew_after();
+                *lease = new;
+            }
+            Ok(new) => {
+                log!("wifi: address changed from {} to {}", lease.ip, new.ip);
+                *renew = Instant::now() + new.renew_after();
+                *lease = new.clone();
+                let _ = net::clear_address(IFNAME);
+                if let Err(e) = self.apply(&new) {
+                    log!("wifi: configuring {}: {e}", new.ip);
+                }
+            }
+            Err(e) => {
+                log!("wifi: renewing: {e}; trying again in a minute");
+                *renew = Instant::now() + Duration::from_secs(60);
+            }
+        }
+    }
+}

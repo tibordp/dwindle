@@ -7,11 +7,12 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use crate::{backlight, clock, control, log, power, sys, udc, ui};
+use crate::{backlight, clock, control, log, power, sys, udc, ui, wifi};
 
 const BINARY: &str = "/sbin/dwindle";
 const ARM_FILE: &str = "/etc/dwindle.arm";
@@ -61,6 +62,13 @@ commands:
   dmesg               kernel log
   udc                 USB controller registers and queues
   write PATH VALUE    write VALUE to a file, as `echo -n VALUE > PATH`
+  wifi                Wi-Fi status and radio capabilities
+  wifi scan           networks in range
+  wifi join SSID      remember SSID and join it; the passphrase comes on
+                      stdin (read -s p; echo \"$p\" | ssh kindle wifi join SSID)
+  wifi forget         leave and forget the network
+  insmod PATH [ARG..] load a module; PATH is relative to /lib/modules/<release>
+  rmmod NAME          unload a module
   ls [PATH]           list a directory
   cat PATH            print a file
   ps                  processes
@@ -167,7 +175,12 @@ impl Interactive {
 
 /// Whether a command reads stdin until EOF before it runs.
 pub fn wants_stdin(line: &str) -> bool {
-    line.split_whitespace().next() == Some("install")
+    let mut words = line.split_whitespace();
+    match words.next() {
+        Some("install") => true,
+        Some("wifi") => words.next() == Some("join"),
+        _ => false,
+    }
 }
 
 /// Whether a command streams the log instead of producing one output.
@@ -224,6 +237,18 @@ pub fn run(line: &str, stdin: &[u8]) -> Output {
         "write" => match args.as_slice() {
             [path, value @ ..] if !value.is_empty() => fs::write(path, value.join(" ")).map(|()| Output::ok(String::new())),
             _ => Ok(Output::err("usage: write PATH VALUE\n".into())),
+        },
+        "wifi" => Ok(wifi_command(&args, stdin)),
+        "insmod" => match args.split_first() {
+            Some((path, params)) => {
+                let path = Path::new("/lib/modules").join(sys::uname_release()).join(path);
+                sys::load_module(&path, &params.join(" ")).map(|()| Output::ok(format!("loaded {}\n", path.display())))
+            }
+            None => Ok(Output::err("usage: insmod PATH [ARG...]\n".into())),
+        },
+        "rmmod" => match args.first() {
+            Some(name) => sys::unload_module(name).map(|()| Output::ok(String::new())),
+            None => Ok(Output::err("usage: rmmod NAME\n".into())),
         },
         "install" => Ok(install(stdin)),
         "arm" => sys::with_writable_root(|| fs::write(ARM_FILE, "")).map(|()| {
@@ -375,6 +400,53 @@ fn is_running(path: &str) -> bool {
     match (fs::metadata(path), fs::metadata("/proc/self/exe")) {
         (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
         _ => false,
+    }
+}
+
+fn wifi_command(args: &[&str], stdin: &[u8]) -> Output {
+    let result = match args {
+        [] => Ok(wifi::info()),
+        ["scan"] => wifi::scan().map(|found| {
+            let mut found = found;
+            found.sort_by_key(|b| -b.signal_dbm);
+            let mut out = String::new();
+            for b in &found {
+                let security = match b.ie(48).and_then(wifi::wpa::Rsn::parse) {
+                    Some(r) if r.supported() => "wpa2",
+                    Some(_) => "rsn (unsupported)",
+                    None if b.wpa1() => "wpa1 (unsupported)",
+                    None if b.privacy() => "wep (unsupported)",
+                    None => "open",
+                };
+                let ssid = String::from_utf8_lossy(&b.ssid()).into_owned();
+                let _ = writeln!(
+                    out,
+                    "{:>4} dBm {:>4} MHz {} {:<18} {}{}",
+                    b.signal_dbm,
+                    b.freq,
+                    wifi::nl80211::mac(&b.bssid),
+                    security,
+                    if ssid.is_empty() { "(hidden)" } else { &ssid },
+                    if b.associated { " *" } else { "" }
+                );
+            }
+            out
+        }),
+        ["join", ssid @ ..] if !ssid.is_empty() => {
+            let passphrase = String::from_utf8_lossy(stdin);
+            let passphrase = passphrase.trim_end_matches(['\r', '\n']);
+            if passphrase.is_empty() {
+                return Output::err("wifi join: pipe the passphrase on stdin (read -s p; echo \"$p\" | ssh kindle wifi join SSID)\n".into());
+            }
+            let ssid = ssid.join(" ");
+            wifi::join(ssid.as_bytes(), passphrase.as_bytes()).map(|()| format!("joining {ssid}; watch with: log -f\n"))
+        }
+        ["forget"] => wifi::forget().map(|()| "forgotten\n".into()),
+        _ => return Output::err("usage: wifi [scan | join SSID | forget]\n".into()),
+    };
+    match result {
+        Ok(text) => Output::ok(text),
+        Err(e) => Output::err(format!("wifi: {e}\n")),
     }
 }
 

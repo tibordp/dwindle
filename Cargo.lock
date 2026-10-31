@@ -419,11 +419,14 @@ dependencies = [
 name = "dwindle"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "epaint_default_fonts",
  "fontdue",
+ "hmac",
  "libc",
  "russh",
  "russh-sftp",
+ "sha1",
  "sha2",
  "socket2",
  "tokio",
