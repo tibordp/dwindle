@@ -1,6 +1,6 @@
 //! SSH server. Public-key auth against /var/local/dwindle/authorized_keys
-//! (re-read on every attempt); sessions talk to the built-in console, and
-//! the `sftp` subsystem serves the filesystem.
+//! (re-read on every attempt). This is only the transport: sessions talk to
+//! the [`crate::shell`], and the `sftp` subsystem serves the filesystem.
 
 use std::collections::HashMap;
 use std::io;
@@ -16,14 +16,12 @@ use russh::server::{Auth, ChannelOpenHandle, Msg, PublicKeyOffer, Server as _, S
 use russh::{Channel, ChannelId};
 use tokio::net::TcpListener;
 
-use crate::console::{self, After};
 use crate::control::{self, Mode};
-use crate::{log, rng, sftp};
+use crate::shell::{self, After};
+use crate::{log, rng, sftp, system};
 
 const HOST_KEY: &str = "/var/local/dwindle/ssh_host_ed25519_key";
 const AUTHORIZED_KEYS: &str = "/var/local/dwindle/authorized_keys";
-const PROMPT: &[u8] = b"dwindle> ";
-const MAX_LINE: usize = 1024;
 const MAX_STDIN: usize = 40 << 20;
 
 fn host_key() -> io::Result<PrivateKey> {
@@ -87,7 +85,7 @@ impl russh::server::Server for Server {
 
 enum Chan {
     Idle,
-    Shell { line: Vec<u8>, escape: u8 },
+    Shell(shell::Interactive),
     Exec { command: String, stdin: Vec<u8> },
 }
 
@@ -98,10 +96,6 @@ struct Client {
     /// theirs over; everything else drops it, since russh queues every
     /// packet for a live `Channel` and an unread one stalls the session.
     unclaimed: HashMap<ChannelId, Channel<Msg>>,
-}
-
-fn crlf(text: &str) -> Vec<u8> {
-    text.replace('\n', "\r\n").into_bytes()
 }
 
 fn after(mode: Mode, what: After) {
@@ -117,7 +111,7 @@ fn after(mode: Mode, what: After) {
             tokio::spawn(async move {
                 // Let the reply reach the client before the link goes down.
                 tokio::time::sleep(Duration::from_millis(500)).await;
-                let _ = tokio::task::spawn_blocking(move || console::sleep(wake)).await;
+                let _ = tokio::task::spawn_blocking(move || system::sleep(wake)).await;
             });
         }
     }
@@ -158,7 +152,7 @@ async fn follow(mut channel: Channel<Msg>) {
 
 impl Client {
     fn finish_exec(&self, channel: ChannelId, command: &str, stdin: &[u8], session: &mut Session) -> Result<(), russh::Error> {
-        let out = console::run(command, stdin);
+        let out = shell::run(command, stdin);
         session.data(channel, out.text.into_bytes())?;
         session.exit_status_request(channel, out.status)?;
         session.eof(channel)?;
@@ -166,81 +160,6 @@ impl Client {
         after(self.mode, out.after);
         Ok(())
     }
-}
-
-/// Feeds terminal input to a line editor; returns false once the session
-/// should close.
-fn shell_input(
-    mode: Mode,
-    line: &mut Vec<u8>,
-    escape: &mut u8,
-    data: &[u8],
-    channel: ChannelId,
-    session: &mut Session,
-) -> Result<bool, russh::Error> {
-    let mut echo = Vec::new();
-    for &b in data {
-        // Swallow escape sequences (arrow keys and friends).
-        match (*escape, b) {
-            (0, 0x1b) => {
-                *escape = 1;
-                continue;
-            }
-            (1, b'[' | b'O') => {
-                *escape = 2;
-                continue;
-            }
-            (1, _) => {
-                *escape = 0;
-                continue;
-            }
-            (2, 0x40..=0x7e) => {
-                *escape = 0;
-                continue;
-            }
-            (2, _) => continue,
-            _ => {}
-        }
-        match b {
-            b'\r' | b'\n' => {
-                echo.extend_from_slice(b"\r\n");
-                let command = String::from_utf8_lossy(&std::mem::take(line)).trim().to_owned();
-                if command == "exit" || command == "logout" {
-                    session.data(channel, echo)?;
-                    return Ok(false);
-                }
-                if console::wants_stdin(&command) {
-                    echo.extend(crlf("this command reads stdin; run it as `ssh kindle install < FILE`\n"));
-                } else {
-                    let out = console::run(&command, &[]);
-                    echo.extend(crlf(&out.text));
-                    after(mode, out.after);
-                }
-                echo.extend_from_slice(PROMPT);
-            }
-            0x7f | 0x08 => {
-                if line.pop().is_some() {
-                    echo.extend_from_slice(b"\x08 \x08");
-                }
-            }
-            0x03 => {
-                line.clear();
-                echo.extend_from_slice(b"^C\r\n");
-                echo.extend_from_slice(PROMPT);
-            }
-            0x04 if line.is_empty() => {
-                session.data(channel, echo)?;
-                return Ok(false);
-            }
-            0x20..=0x7e if line.len() < MAX_LINE => {
-                line.push(b);
-                echo.push(b);
-            }
-            _ => {}
-        }
-    }
-    session.data(channel, echo)?;
-    Ok(true)
 }
 
 impl russh::server::Handler for Client {
@@ -289,30 +208,23 @@ impl russh::server::Handler for Client {
     async fn shell_request(&mut self, channel: ChannelId, session: &mut Session) -> Result<(), Self::Error> {
         self.unclaimed.remove(&channel);
         session.channel_success(channel)?;
-        self.channels.insert(channel, Chan::Shell { line: Vec::new(), escape: 0 });
-        let deadman = match control::deadman_remaining() {
-            Some(d) => format!("dead-man timer: reboot in {}s; `stay` to keep running\n", d.as_secs()),
-            None => String::new(),
-        };
-        let mut banner = crlf(&format!(
-            "dwindle {}: no shell here, type `help`\n{deadman}",
-            env!("CARGO_PKG_VERSION")
-        ));
-        banner.extend_from_slice(PROMPT);
-        session.data(channel, banner)
+        let term = shell::Interactive::default();
+        let greeting = term.greeting();
+        self.channels.insert(channel, Chan::Shell(term));
+        session.data(channel, greeting)
     }
 
     async fn exec_request(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
         let command = String::from_utf8_lossy(data).into_owned();
         let handle = self.unclaimed.remove(&channel);
         session.channel_success(channel)?;
-        if console::wants_follow(&command) {
+        if shell::wants_follow(&command) {
             self.channels.remove(&channel);
             if let Some(handle) = handle {
                 tokio::spawn(follow(handle));
             }
             Ok(())
-        } else if console::wants_stdin(&command) {
+        } else if shell::wants_stdin(&command) {
             self.channels.insert(channel, Chan::Exec { command, stdin: Vec::new() });
             Ok(())
         } else {
@@ -333,8 +245,13 @@ impl russh::server::Handler for Client {
                     stdin.extend_from_slice(data);
                 }
             }
-            Some(Chan::Shell { line, escape }) => {
-                if !shell_input(mode, line, escape, data, channel, session)? {
+            Some(Chan::Shell(term)) => {
+                let reply = term.feed(data);
+                session.data(channel, reply.output)?;
+                for what in reply.after {
+                    after(mode, what);
+                }
+                if reply.done {
                     self.channels.remove(&channel);
                     session.exit_status_request(channel, 0)?;
                     session.eof(channel)?;

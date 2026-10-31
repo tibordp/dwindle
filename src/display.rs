@@ -292,22 +292,6 @@ impl Drop for Framebuffer {
     }
 }
 
-/// Clears the screen to white and draws a black ring in the middle.
-pub fn draw_ring(fb: &mut Framebuffer) {
-    let (w, h, stride) = (fb.width() as i64, fb.height() as i64, fb.stride());
-    let (cx, cy) = (w / 2, h / 2);
-    let outer = w.min(h) / 3;
-    let inner = outer - 24;
-    let pixels = fb.visible();
-    for y in 0..h {
-        let row = &mut pixels[y as usize * stride..][..w as usize];
-        for x in 0..w {
-            let d2 = (x - cx).pow(2) + (y - cy).pow(2);
-            row[x as usize] = if d2 <= outer * outer && d2 >= inner * inner { 0x00 } else { 0xFF };
-        }
-    }
-}
-
 /// Writes the visible page as a binary PGM, for checking a drawing without
 /// looking at the panel.
 pub fn dump_pgm(fb: &mut Framebuffer, path: &str) -> io::Result<()> {

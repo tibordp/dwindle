@@ -1,12 +1,19 @@
 //! dwindle: a single-process userland for the Kindle Paperwhite 3.
 //!
 //! The binary (`src/main.rs`) is PID 1; this library is everything it is
-//! built from, usable on its own: the E Ink panel, text and touch, battery,
-//! frontlight, clock, suspend, USB networking and the SSH console.
+//! built from, usable on its own.
+//!
+//! - Services: the E Ink panel (`display`, `text`), input (`input`,
+//!   `touch`), `power`, `backlight`, `clock`, USB networking (`net`,
+//!   `dhcp`), `log`, and the boot plumbing (`sys`, `devices`, `uevent`,
+//!   `rng`, `control`).
+//! - `ui`: the framework screen apps run in; `apps`: the apps.
+//! - `shell`: the command interpreter, carried by `ssh` (with `sftp`).
+//! - `system`: sequences spanning several services, such as sleep.
 
+pub mod apps;
 pub mod backlight;
 pub mod clock;
-pub mod console;
 pub mod control;
 pub mod devices;
 pub mod dhcp;
@@ -16,10 +23,12 @@ pub mod log;
 pub mod net;
 pub mod power;
 pub mod rng;
-pub mod screen;
 pub mod sftp;
+pub mod shell;
 pub mod ssh;
 pub mod sys;
+pub mod system;
 pub mod text;
 pub mod touch;
+pub mod ui;
 pub mod uevent;

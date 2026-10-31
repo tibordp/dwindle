@@ -1,6 +1,7 @@
-//! The built-in console. There is no shell; an SSH session runs these
-//! commands inside PID 1, either one per `ssh kindle <command>` or
-//! interactively.
+//! The shell: dwindle's command interpreter, running inside PID 1. It does
+//! not know how it is reached; `ssh.rs` carries it, one command per
+//! `ssh kindle <command>` ([`run`]) or interactively ([`Interactive`]).
+//! It reaches the screen apps only through [`crate::ui`], by name.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -10,12 +11,14 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use crate::{backlight, clock, control, log, net, power, screen, sys};
+use crate::{backlight, clock, control, log, power, sys, ui};
 
 const BINARY: &str = "/sbin/dwindle";
 const ARM_FILE: &str = "/etc/dwindle.arm";
 const BOOT_LOG: &str = "/var/local/dwindle/boot.log";
 const MAX_INSTALL: usize = 32 << 20;
+const PROMPT: &str = "dwindle> ";
+const MAX_LINE: usize = 1024;
 
 pub enum After {
     Nothing,
@@ -50,8 +53,8 @@ commands:
   cpu [GOVERNOR]      CPU frequency and governor (ondemand, powersave, ...)
   suspend [SECS]      sleep until the power button, or SECS seconds
                       (USB goes down while asleep; this session ends)
-  screen [dump PATH]  redraw the status screen, or save it as a PGM
-  sketch              blank the screen and draw on it with your fingers
+  app [NAME]          list the screen apps, or bring NAME to the front
+  screen [dump PATH]  redraw the front app, or save the screen as a PGM
   stay [SECS]         disarm the dead-man timer, or arm it to reboot in SECS
   log [N]             last N lines of this boot's log (default 40)
   log -f              follow the log (ssh kindle log -f)
@@ -67,6 +70,100 @@ commands:
   help                this text
 ";
 
+fn crlf(text: &str) -> Vec<u8> {
+    text.replace('\n', "\r\n").into_bytes()
+}
+
+/// What feeding terminal input to an [`Interactive`] session produced.
+pub struct Reply {
+    /// To send back to the terminal.
+    pub output: Vec<u8>,
+    /// For the transport to carry out once `output` is on its way.
+    pub after: Vec<After>,
+    /// The user logged out.
+    pub done: bool,
+}
+
+/// An interactive session: a line editor in front of [`run`].
+#[derive(Default)]
+pub struct Interactive {
+    line: Vec<u8>,
+    /// Progress through an escape sequence (arrow keys and friends), which
+    /// is swallowed: 0 outside one, 1 after ESC, 2 inside CSI.
+    escape: u8,
+}
+
+impl Interactive {
+    /// The banner and the first prompt.
+    pub fn greeting(&self) -> Vec<u8> {
+        let deadman = match control::deadman_remaining() {
+            Some(d) => format!("dead-man timer: reboot in {}s; `stay` to keep running\n", d.as_secs()),
+            None => String::new(),
+        };
+        crlf(&format!("dwindle {}: no shell here, type `help`\n{deadman}{PROMPT}", env!("CARGO_PKG_VERSION")))
+    }
+
+    pub fn feed(&mut self, data: &[u8]) -> Reply {
+        let mut reply = Reply { output: Vec::new(), after: Vec::new(), done: false };
+        for &b in data {
+            match (self.escape, b) {
+                (0, 0x1b) => {
+                    self.escape = 1;
+                    continue;
+                }
+                (1, b'[' | b'O') => {
+                    self.escape = 2;
+                    continue;
+                }
+                (1, _) | (2, 0x40..=0x7e) => {
+                    self.escape = 0;
+                    continue;
+                }
+                (2, _) => continue,
+                _ => {}
+            }
+            match b {
+                b'\r' | b'\n' => {
+                    reply.output.extend_from_slice(b"\r\n");
+                    let command = String::from_utf8_lossy(&std::mem::take(&mut self.line)).trim().to_owned();
+                    if command == "exit" || command == "logout" {
+                        reply.done = true;
+                        return reply;
+                    }
+                    if wants_stdin(&command) || wants_follow(&command) {
+                        reply.output.extend(crlf(&format!("run this one as `ssh kindle {command}`\n")));
+                    } else {
+                        let out = run(&command, &[]);
+                        reply.output.extend(crlf(&out.text));
+                        reply.after.push(out.after);
+                    }
+                    reply.output.extend_from_slice(PROMPT.as_bytes());
+                }
+                0x7f | 0x08 => {
+                    if self.line.pop().is_some() {
+                        reply.output.extend_from_slice(b"\x08 \x08");
+                    }
+                }
+                0x03 => {
+                    self.line.clear();
+                    reply.output.extend_from_slice(b"^C\r\n");
+                    reply.output.extend_from_slice(PROMPT.as_bytes());
+                }
+                0x04 if self.line.is_empty() => {
+                    reply.done = true;
+                    return reply;
+                }
+                0x20..=0x7e if self.line.len() < MAX_LINE => {
+                    self.line.push(b);
+                    reply.output.push(b);
+                }
+                _ => {}
+            }
+        }
+        reply
+    }
+}
+
 /// Whether a command reads stdin until EOF before it runs.
 pub fn wants_stdin(line: &str) -> bool {
     line.split_whitespace().next() == Some("install")
@@ -78,43 +175,11 @@ pub fn wants_follow(line: &str) -> bool {
     words == ["log", "-f"]
 }
 
-/// Shows that the device is asleep, suspends, and redraws on waking.
-///
-/// The kernel refuses to suspend while the USB stack is attached to a host,
-/// so with USB power present the stack is unloaded for the duration: the
-/// host sees the Kindle unplugged until it wakes.
-pub fn sleep(wake: Option<Duration>) {
-    let since = clock::Civil::from_unix(clock::now());
-    let note = format!("asleep since {:02}:{:02} UTC; press power to wake", since.hour, since.minute);
-    if let Err(e) = screen::refresh(Some(&note)) {
-        log!("suspend: screen: {e}");
-    }
-    log!("suspend: going to sleep{}", wake.map_or(String::new(), |d| format!(" for {}s", d.as_secs())));
-    let usb = power::usb_power().unwrap_or(true);
-    if usb {
-        net::usb_down();
-    }
-    match power::suspend(wake) {
-        Ok(slept) => log!(
-            "suspend: woke after {:.1}s ({})",
-            slept.duration.as_secs_f32(),
-            if slept.by_alarm { "alarm" } else { "not the alarm" }
-        ),
-        Err(e) => log!("suspend: {e}"),
-    }
-    if usb {
-        net::usb_up();
-    }
-    if let Err(e) = screen::refresh(None) {
-        log!("suspend: screen: {e}");
-    }
-}
-
 pub fn run(line: &str, stdin: &[u8]) -> Output {
     let mut words = line.split_whitespace();
     let Some(cmd) = words.next() else { return Output::ok(String::new()) };
     let args: Vec<&str> = words.collect();
-    log!("console: {line}");
+    log!("shell: {line}");
     let result = match cmd {
         "help" | "?" => Ok(Output::ok(HELP.to_owned())),
         "status" => Ok(Output::ok(status())),
@@ -131,10 +196,18 @@ pub fn run(line: &str, stdin: &[u8]) -> Output {
             }),
             Some(Err(_)) => Ok(Output::err("usage: suspend [SECS]\n".into())),
         },
-        "sketch" => screen::sketch().map(|()| Output::ok("sketching; `screen` to go back\n".into())),
+        "app" => match args.as_slice() {
+            [] => ui::apps().map(|(names, front)| {
+                let list: Vec<String> =
+                    names.iter().map(|n| if *n == front { format!("{n} (front)") } else { n.to_string() }).collect();
+                Output::ok(format!("{}\n", list.join("\n")))
+            }),
+            [name] => ui::switch(name).map(|()| Output::ok(String::new())),
+            _ => Ok(Output::err("usage: app [NAME]\n".into())),
+        },
         "screen" => match args.as_slice() {
-            [] => screen::refresh(None).map(|()| Output::ok("redrawn\n".into())),
-            ["dump", path] => screen::dump(path).map(|()| Output::ok(format!("saved {path}\n"))),
+            [] => ui::redraw().map(|()| Output::ok(String::new())),
+            ["dump", path] => ui::dump(path).map(|()| Output::ok(format!("saved {path}\n"))),
             _ => Ok(Output::err("usage: screen [dump PATH]\n".into())),
         },
         "stay" => Ok(stay(args.first().copied())),
