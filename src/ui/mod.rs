@@ -344,19 +344,15 @@ struct Keyboard {
     area: Rect,
     input: tmpsc::UnboundedSender<Input<Typed>>,
     shown: watch::Sender<bool>,
-    /// What it's laid out for, while it's wanted.
+    /// What it's laid out for, while it's up.
     purpose: Option<Purpose>,
-    /// Waiting for the app in front to repaint uncovered before it goes.
-    going: bool,
 }
 
-/// A layer of the system's over the apps: the sheet, or the power menu. It
-/// comes up once it has painted.
+/// A layer of the system's over the apps: the sheet, or the power menu.
 struct Overlay {
     id: LayerId,
     input: tmpsc::UnboundedSender<Input<Action>>,
     shown: watch::Sender<bool>,
-    open: bool,
 }
 
 impl Overlay {
@@ -365,7 +361,7 @@ impl Overlay {
         let (input, rx) = tmpsc::unbounded_channel();
         let (shown, shown_rx) = watch::channel(false);
         runtime.spawn(ui_task(who, root, surface, rx, shown_rx, tx.clone(), |a| Some(Msg::System(a))));
-        Overlay { id, input, shown, open: false }
+        Overlay { id, input, shown }
     }
 }
 
@@ -374,8 +370,6 @@ struct Host {
     mode: Mode,
     apps: Vec<Layer>,
     front: usize,
-    /// Coming to the front once it has presented a frame.
-    coming: Option<usize>,
     zzz: (LayerId, SharedSurface),
     keyboard: Keyboard,
     sheet: Overlay,
@@ -424,15 +418,17 @@ pub fn run(fb_path: &str, touch_path: &'static str, apps: Vec<App>, runtime: tok
     let (input, keys) = tmpsc::unbounded_channel();
     let (shown, shown_rx) = watch::channel(false);
     runtime.spawn(ui_task(Who::Keyboard, keyboard::keyboard(Purpose::Text), surface, keys, shown_rx, tx.clone(), |t| Some(Msg::Typed(t))));
-    let keyboard = Keyboard { id, area, input, shown, purpose: None, going: false };
+    let keyboard = Keyboard { id, area, input, shown, purpose: None };
     let sheet = Overlay::start(&mut c, &runtime, Who::Sheet, sheet::root(0), Rect::new(0, 0, w, sheet::HEIGHT), &tx);
     let (pw, ph) = (sheet::POWER_WIDTH, sheet::POWER_HEIGHT);
     let power = Overlay::start(&mut c, &runtime, Who::Power, sheet::power_menu(), Rect::new((w - pw) / 2, (h - ph) / 2, pw, ph), &tx);
     let zzz = c.add_layer(ZZZ, 100);
     let edge = TopEdge::default();
-    let mut host = Host { c, mode, apps: layers, front: 0, coming: Some(0), zzz, keyboard, sheet, opened: 0, power, edge, fingers: Vec::new() };
-    if let Some(first) = host.apps.first() {
-        host.c.focus(Some(first.id));
+    let mut host = Host { c, mode, apps: layers, front: 0, zzz, keyboard, sheet, opened: 0, power, edge, fingers: Vec::new() };
+    if let Some(first) = host.apps.first().map(|a| a.id) {
+        host.c.set_visible(first, true, Kind::Full);
+        host.c.wait_for(&[first], clock::since_boot());
+        host.c.focus(Some(first));
     }
     host.run(rx);
 }
@@ -453,6 +449,11 @@ impl Host {
                 },
             };
             self.handle(msg, clock::since_boot());
+            // All that's waiting, so what it changes goes out together.
+            while let Ok(msg) = rx.try_recv() {
+                self.handle(msg, clock::since_boot());
+            }
+            self.c.commit(clock::since_boot());
         }
     }
 
@@ -463,83 +464,30 @@ impl Host {
                     self.touch(t, now);
                 }
             }
-            Msg::Present { who: who @ (Who::Sheet | Who::Power), damage, .. } => {
-                let o = if who == Who::Sheet { &self.sheet } else { &self.power };
-                let (id, open) = (o.id, o.open);
-                if !open {
-                    return;
-                }
-                if self.c.is_visible(id) {
-                    self.present(id, &damage, now);
-                } else {
-                    self.c.set_visible(id, true, Kind::Full, now);
-                }
-            }
-            Msg::Present { who: Who::Keyboard, damage, .. } => {
-                let k = &self.keyboard;
-                if k.purpose.is_none() {
-                    return;
-                }
-                if !self.c.is_visible(k.id) {
-                    // Laid out for the field: up it comes, and the app
-                    // makes room.
-                    self.c.set_visible(k.id, true, Kind::Content, now);
-                    let _ = self.apps[self.front].input.send(Input::Insets(k.area.h));
-                    return;
-                }
-                let id = k.id;
-                self.present(id, &damage, now);
-            }
-            Msg::Present { who: Who::App(app), damage, purpose } => {
-                if self.coming == Some(app) {
-                    // Its first frame since being asked to the front:
-                    // shown whole, with a flash.
-                    self.coming = None;
-                    let new = self.apps[app].id;
-                    // Held while the layers change, so it's one flash.
-                    self.c.hold();
-                    if app != self.front {
-                        let old = &self.apps[self.front];
-                        let _ = old.shown.send(false);
-                        let _ = old.input.send(Input::Insets(0));
-                        let old = old.id;
-                        self.front = app;
-                        self.c.set_visible(old, false, Kind::Full, now);
-                        // The keyboard was the other app's.
-                        let k = &mut self.keyboard;
-                        k.purpose = None;
-                        k.going = false;
-                        let _ = k.shown.send(false);
-                        let id = k.id;
-                        self.c.set_visible(id, false, Kind::Full, now);
+            Msg::Present { who, damage, purpose } => {
+                let id = match who {
+                    Who::App(app) => self.apps[app].id,
+                    Who::Keyboard => self.keyboard.id,
+                    Who::Sheet => self.sheet.id,
+                    Who::Power => self.power.id,
+                };
+                self.c.arrived(id);
+                for kind in [Kind::Content, Kind::Full, Kind::Feedback, Kind::Motion] {
+                    let rects: Vec<Rect> = damage.iter().filter(|(_, k)| *k == kind).map(|(r, _)| *r).collect();
+                    if !rects.is_empty() {
+                        self.c.present(id, &rects, kind);
                     }
-                    self.c.set_visible(new, true, Kind::Full, now);
-                    self.c.release(now);
-                    self.c.focus(Some(new));
-                    self.keyboard_for(purpose);
-                    return;
                 }
-                if app != self.front {
-                    return;
+                if who == Who::App(self.front) {
+                    self.keyboard_for(purpose, now);
                 }
-                let k = &mut self.keyboard;
-                if std::mem::take(&mut k.going) {
-                    // The app has repainted uncovered: what was under the
-                    // keyboard shows as the keyboard goes.
-                    let _ = k.shown.send(false);
-                    let id = k.id;
-                    self.c.set_visible(id, false, Kind::Content, now);
-                }
-                let id = self.apps[app].id;
-                self.present(id, &damage, now);
-                self.keyboard_for(purpose);
             }
             Msg::System(action) => self.system(action, now),
             Msg::ToggleSheet(reply) => {
-                if self.sheet.open {
-                    self.close_sheet(now);
+                if self.c.is_visible(self.sheet.id) {
+                    self.close_sheet();
                 } else {
-                    self.open_sheet();
+                    self.open_sheet(now);
                 }
                 let _ = reply.send(Ok(()));
             }
@@ -562,7 +510,7 @@ impl Host {
                 let _ = reply.send(result);
             }
             Msg::Redraw(reply) => {
-                self.c.full_refresh(now);
+                self.c.full_refresh();
                 let _ = reply.send(Ok(()));
             }
             Msg::Apps(reply) => {
@@ -571,6 +519,7 @@ impl Host {
                 let _ = reply.send(Ok((names, front)));
             }
             Msg::Dump(path, reply) => {
+                self.c.commit(now);
                 let _ = reply.send(dump_pgm(&self.c.panel().screen, &path));
             }
             Msg::Suspend(done) => {
@@ -578,51 +527,48 @@ impl Host {
                 let _ = done.send(());
             }
             Msg::Resume => {
-                let id = self.zzz.0;
-                self.c.set_visible(id, false, Kind::Content, now);
+                self.c.set_visible(self.zzz.0, false, Kind::Content);
                 self.c.release(now);
             }
         }
     }
 
-    fn open_sheet(&mut self) {
+    fn open_sheet(&mut self, now: Duration) {
         self.opened += 1;
-        self.sheet.open = true;
         let _ = self.sheet.input.send(Input::Root(sheet::root(self.opened)));
         let _ = self.sheet.shown.send(true);
+        self.c.set_visible(self.sheet.id, true, Kind::Full);
+        self.c.wait_for(&[self.sheet.id], now);
     }
 
-    fn close_sheet(&mut self, now: Duration) {
-        self.close_power(now);
-        self.sheet.open = false;
+    fn close_sheet(&mut self) {
+        self.close_power();
         let _ = self.sheet.shown.send(false);
-        self.c.set_visible(self.sheet.id, false, Kind::Full, now);
+        self.c.set_visible(self.sheet.id, false, Kind::Full);
     }
 
-    fn close_power(&mut self, now: Duration) {
-        self.power.open = false;
+    fn open_power(&mut self, now: Duration) {
+        let _ = self.power.input.send(Input::Root(sheet::power_menu()));
+        let _ = self.power.shown.send(true);
+        self.c.set_visible(self.power.id, true, Kind::Full);
+        self.c.wait_for(&[self.power.id], now);
+    }
+
+    fn close_power(&mut self) {
         let _ = self.power.shown.send(false);
-        self.c.set_visible(self.power.id, false, Kind::Full, now);
+        self.c.set_visible(self.power.id, false, Kind::Full);
     }
 
     fn system(&mut self, action: Action, now: Duration) {
         match action {
             Action::Home => {
-                // Going to another app refreshes the whole screen once it
-                // has painted, which covers the sheet going too. The panel
-                // waits for that, so it's one refresh, not two.
+                self.close_sheet();
                 if self.front != 0 {
-                    self.c.hold();
                     self.show(0, now);
                 }
-                self.close_sheet(now);
             }
-            Action::PowerMenu => {
-                self.power.open = true;
-                let _ = self.power.input.send(Input::Root(sheet::power_menu()));
-                let _ = self.power.shown.send(true);
-            }
-            Action::CancelPower => self.close_power(now),
+            Action::PowerMenu => self.open_power(now),
+            Action::CancelPower => self.close_power(),
             Action::Reboot => self.leave("Restarting", true, |mode| control::bail(mode, "reboot from the system sheet"), now),
             Action::PowerOff => self.leave("Powered off", true, |mode| control::power_off(mode, "power off from the system sheet"), now),
             Action::Recovery => self.leave("Restarting into stock", false, |mode| control::bail(mode, "recovery from the system sheet"), now),
@@ -638,63 +584,65 @@ impl Host {
             && let Err(e) = sys::arm()
         {
             log!("ui: arming: {e}");
-            return self.close_power(now);
+            return self.close_power();
         }
         let screen = self.c.screen();
         let (id, surface) = self.c.add_layer(screen, 200);
         paint_message(&mut surface.lock().unwrap(), message);
-        self.c.set_visible(id, true, Kind::Full, now);
+        self.c.set_visible(id, true, Kind::Full);
+        self.c.flush(now);
         self.c.panel().wait_idle();
         then(self.mode)
     }
 
-    fn present(&mut self, id: LayerId, damage: &[(Rect, Kind)], now: Duration) {
-        for kind in [Kind::Content, Kind::Full, Kind::Feedback, Kind::Motion] {
-            let rects: Vec<Rect> = damage.iter().filter(|(_, k)| *k == kind).map(|(r, _)| *r).collect();
-            if !rects.is_empty() {
-                self.c.present(id, &rects, kind, now);
-            }
-        }
-    }
-
     /// The app in front has a field focused for `purpose`, or none: the
-    /// keyboard is laid out for it and comes up, or goes once the app has
-    /// repainted uncovered.
-    fn keyboard_for(&mut self, purpose: Option<Purpose>) {
-        let k = &mut self.keyboard;
-        if purpose == k.purpose {
+    /// keyboard is laid out for it and comes up as the app makes room for it,
+    /// or goes as the app takes the room back.
+    fn keyboard_for(&mut self, purpose: Option<Purpose>, now: Duration) {
+        if purpose == self.keyboard.purpose {
             return;
         }
-        k.purpose = purpose;
-        match purpose {
-            Some(p) => {
-                k.going = false;
-                let _ = k.input.send(Input::Root(keyboard::keyboard(p)));
-                let _ = k.shown.send(true);
-                if self.c.is_visible(k.id) {
-                    // Still up: the app stays covered.
-                    let _ = self.apps[self.front].input.send(Input::Insets(k.area.h));
-                }
-            }
-            None => {
-                if self.c.is_visible(k.id) {
-                    k.going = true;
-                    let _ = self.apps[self.front].input.send(Input::Insets(0));
-                } else {
-                    let _ = k.shown.send(false);
-                }
-            }
+        self.keyboard.purpose = purpose;
+        let (id, height, app) = (self.keyboard.id, self.keyboard.area.h, self.apps[self.front].id);
+        if let Some(p) = purpose {
+            let _ = self.keyboard.input.send(Input::Root(keyboard::keyboard(p)));
+            let _ = self.keyboard.shown.send(true);
+        } else {
+            let _ = self.keyboard.shown.send(false);
+        }
+        if purpose.is_some() == self.c.is_visible(id) {
+            return;
+        }
+        self.c.set_visible(id, purpose.is_some(), Kind::Content);
+        let _ = self.apps[self.front].input.send(Input::Insets(if purpose.is_some() { height } else { 0 }));
+        if purpose.is_some() {
+            self.c.wait_for(&[id, app], now);
+        } else {
+            self.c.wait_for(&[app], now);
         }
     }
 
-    /// Brings app `i` to the front, with a flash, once it has painted.
+    /// Brings app `i` to the front, as one flash once it has painted.
     fn show(&mut self, i: usize, now: Duration) {
         if i == self.front {
-            self.c.full_refresh(now);
+            self.c.full_refresh();
             return;
         }
-        self.coming = Some(i);
+        let old = &self.apps[self.front];
+        let _ = old.shown.send(false);
+        let _ = old.input.send(Input::Insets(0));
+        let old = old.id;
+        self.c.set_visible(old, false, Kind::Full);
+        // The keyboard was the other app's.
+        self.keyboard.purpose = None;
+        let _ = self.keyboard.shown.send(false);
+        self.c.set_visible(self.keyboard.id, false, Kind::Full);
+        self.front = i;
+        let new = self.apps[i].id;
         let _ = self.apps[i].shown.send(true);
+        self.c.set_visible(new, true, Kind::Full);
+        self.c.wait_for(&[new], now);
+        self.c.focus(Some(new));
     }
 
     fn touch(&mut self, t: touch::Touch, now: Duration) {
@@ -704,29 +652,30 @@ impl Host {
             touch::Phase::Up => TouchPhase::Up,
         };
         let touch = Touch { finger: t.finger as u32, at: Point::new(t.x, t.y), phase };
-        if self.sheet.open {
-            return self.deliver(touch, now);
+        if self.c.is_visible(self.sheet.id) {
+            return self.deliver(touch);
         }
         match self.edge.touch(touch) {
-            Verdict::Pass => self.deliver(touch, now),
+            Verdict::Pass => self.deliver(touch),
             Verdict::Hold => {}
-            Verdict::Open => self.open_sheet(),
-            Verdict::Replay(touches) => touches.into_iter().for_each(|t| self.deliver(t, now)),
+            Verdict::Open => self.open_sheet(now),
+            Verdict::Replay(touches) => touches.into_iter().for_each(|t| self.deliver(t)),
         }
     }
 
     /// Hands a touch to the layer under the finger.
-    fn deliver(&mut self, t: Touch, now: Duration) {
+    fn deliver(&mut self, t: Touch) {
         let at = t.at;
         let (layer, origin) = match t.phase {
             TouchPhase::Down => {
                 let Some((layer, local)) = self.c.route(at) else { return };
                 // What's over the rest takes all of the screen's attention.
-                if self.power.open && layer != self.power.id {
+                let power = self.c.is_visible(self.power.id);
+                if power && layer != self.power.id {
                     return;
                 }
-                if self.sheet.open && !self.power.open && layer != self.sheet.id {
-                    return self.close_sheet(now);
+                if !power && self.c.is_visible(self.sheet.id) && layer != self.sheet.id {
+                    return self.close_sheet();
                 }
                 let origin = Point::new(at.x - local.x, at.y - local.y);
                 self.fingers.retain(|(f, ..)| *f != t.finger);
@@ -757,15 +706,13 @@ impl Host {
     /// app asked for it, the panel finished, and then left alone until the
     /// wake, which shows everything again with a flash.
     fn suspend(&mut self, now: Duration) {
-        if self.sheet.open {
-            self.close_sheet(now);
-        }
-        self.c.flush();
+        self.close_sheet();
         if self.apps.get(self.front).is_some_and(|a| a.zzz) {
             let (id, surface) = self.zzz.clone();
             paint_zzz(&mut surface.lock().unwrap());
-            self.c.set_visible(id, true, Kind::Content, now);
+            self.c.set_visible(id, true, Kind::Content);
         }
+        self.c.flush(now);
         self.c.panel().wait_idle();
         // Whatever apps paint from here on waits for the wake.
         self.c.hold();

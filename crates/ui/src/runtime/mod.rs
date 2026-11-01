@@ -316,12 +316,10 @@ impl<O: 'static> Ui<O> {
         self.spare = std::mem::replace(&mut self.shown, frame);
         self.whole = false;
         if let Some(area) = refresh {
-            // A dialog coming or going changes everything in its box, and
-            // a press may be under way in it: all of that goes out as one
-            // refresh, which also leaves no ghost of what was there.
-            let area = out_to_tiles(area).intersect(&self.shown.bounds());
-            damage = damage.iter().flat_map(|&(r, k)| r.subtract(&area).into_iter().map(move |p| (p, k))).collect();
-            damage.push((area, Kind::Full));
+            // A dialog coming or going is a full refresh of its box, which
+            // takes in everything else that changed there and leaves no
+            // ghost of what was there.
+            damage.push((out_to_tiles(area).intersect(&self.shown.bounds()), Kind::Full));
         }
         damage
     }

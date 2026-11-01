@@ -50,7 +50,7 @@ impl<O: 'static> Shown<O> {
     }
 
     /// Renders what changed into the layer and presents it.
-    fn present(&mut self, c: &mut Compositor<SimPanel>, now: Duration) {
+    fn present(&mut self, c: &mut Compositor<SimPanel>) {
         let damage = self.ui.render();
         let mut surface = self.surface.lock().unwrap();
         for (r, _) in &damage {
@@ -60,7 +60,7 @@ impl<O: 'static> Shown<O> {
         for kind in [Kind::Content, Kind::Full, Kind::Feedback, Kind::Motion] {
             let rects: Vec<Rect> = damage.iter().filter(|(_, k)| *k == kind).map(|(r, _)| *r).collect();
             if !rects.is_empty() {
-                c.present(self.layer, &rects, kind, now);
+                c.present(self.layer, &rects, kind);
             }
         }
     }
@@ -86,33 +86,15 @@ impl Screen {
         let mut app = Shown::new(&mut c, demo::app(), screen, 0);
         let area = Rect::new(0, HEIGHT - keyboard::HEIGHT, WIDTH, keyboard::HEIGHT);
         let keyboard = Shown::new(&mut c, keyboard::keyboard(Purpose::Text), area, 50);
-        app.present(&mut c, Duration::ZERO);
-        c.set_visible(app.layer, true, Kind::Full, Duration::ZERO);
+        app.present(&mut c);
+        c.set_visible(app.layer, true, Kind::Full);
+        c.commit(Duration::ZERO);
         Screen { c, app, keyboard, purpose: None, hardware: false, on_keyboard: false }
     }
 
     /// Runs timers and tasks, shows what changed, and moves the panel on.
     fn step(&mut self, now: Duration) {
         self.app.ui.tick(now);
-        self.app.present(&mut self.c, now);
-        let wants = if self.hardware { None } else { self.app.ui.purpose() };
-        if wants != self.purpose {
-            self.purpose = wants;
-            match wants {
-                Some(p) => {
-                    self.keyboard.ui.set_root(keyboard::keyboard(p));
-                    self.keyboard.present(&mut self.c, now);
-                    self.c.set_visible(self.keyboard.layer, true, Kind::Content, now);
-                    self.app.ui.set_insets(keyboard::HEIGHT);
-                }
-                None => {
-                    self.app.ui.set_insets(0);
-                    self.app.present(&mut self.c, now);
-                    self.c.set_visible(self.keyboard.layer, false, Kind::Content, now);
-                }
-            }
-            self.app.present(&mut self.c, now);
-        }
         self.keyboard.ui.tick(now);
         for typed in self.keyboard.ui.output() {
             match typed {
@@ -120,8 +102,19 @@ impl Screen {
                 Typed::Hide => self.app.ui.blur(now),
             }
         }
-        self.keyboard.present(&mut self.c, now);
+        let wants = if self.hardware { None } else { self.app.ui.purpose() };
+        if wants != self.purpose {
+            self.purpose = wants;
+            self.c.set_visible(self.keyboard.layer, wants.is_some(), Kind::Content);
+            self.app.ui.set_insets(if wants.is_some() { keyboard::HEIGHT } else { 0 });
+            if let Some(p) = wants {
+                self.keyboard.ui.set_root(keyboard::keyboard(p));
+            }
+        }
+        self.app.present(&mut self.c);
+        self.keyboard.present(&mut self.c);
         self.c.tick(now);
+        self.c.commit(now);
         self.c.panel().advance(now);
     }
 

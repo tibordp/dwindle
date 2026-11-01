@@ -562,13 +562,21 @@ impl Component for Asking {
     }
 }
 
+/// The one full refresh of a dialog's box, which holds all else that changed.
+fn dialog_area(damage: &[(Rect, Kind)]) -> Rect {
+    let full: Vec<Rect> = damage.iter().filter(|(_, k)| *k == Kind::Full).map(|(r, _)| *r).collect();
+    assert_eq!(full.len(), 1, "{damage:?}");
+    assert!(damage.iter().all(|(r, _)| full[0].covers(r)), "{damage:?}");
+    full[0]
+}
+
 #[test]
 fn a_dialog_answers_with_its_buttons_and_nothing_behind_it_does() {
     let (mut ui, mut s) = start(component(Asking));
     let (open, behind) = (centre(&ui, 1), centre(&ui, 2));
     tap(&mut ui, open, ms(0));
     let shown = render(&mut ui, &mut s);
-    assert!(matches!(shown[..], [(_, Kind::Full)]), "one refresh: {shown:?}");
+    let area = dialog_area(&shown);
     let (no, yes) = (centre(&ui, 0), centre(&ui, 1));
     assert!(no.x < yes.x && no.y == yes.y, "side by side: {no:?} {yes:?}");
     tap(&mut ui, behind, ms(10));
@@ -577,7 +585,7 @@ fn a_dialog_answers_with_its_buttons_and_nothing_behind_it_does() {
     tap(&mut ui, yes, ms(20));
     assert_eq!(live::<Asking>(&ui.tree).unwrap().answer, Some("yes"));
     let gone = render(&mut ui, &mut s);
-    assert_eq!(gone, shown, "the same refresh, with the press under it gone too");
+    assert_eq!(dialog_area(&gone), area, "the same refresh going");
     // Closed, and everything answers again.
     tap(&mut ui, behind, ms(30));
     assert_eq!(live::<Asking>(&ui.tree).unwrap().behind, 1);

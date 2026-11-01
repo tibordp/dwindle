@@ -65,8 +65,19 @@ the hardware is behind a trait.
   above it. All layers are **opaque**; translucency on e-ink is just grey
   mud and complicates damage.
 - An app paints into its buffer, then **presents a list of damaged
-  rectangles with an update kind**. The compositor composes what's visible
-  of them and queues the panel updates, each with its pixels.
+  rectangles with an update kind**. That only records the change.
+- **Commits decide what goes to the panel.** Presenting, showing and hiding
+  layers send nothing. Once the compositor has handled all the messages
+  waiting, it looks at everything that changed and composes as few updates as
+  it takes. Where they overlap, the strongest takes the area: Full, then
+  Content, then the fast kinds. Nobody has to know what else is about to
+  happen, and pixels are read at the commit, so nothing goes out stale.
+- **A change that depends on a layer still painting waits for it**, and it all
+  goes out as one: an app coming to the front, the keyboard and the app making
+  room for it, the app taking the room back as the keyboard goes, the sheet and
+  the power menu. A layer shows from the moment it's asked to, for touches, and
+  the commit waits until it has presented, for at most a second, so a stuck app
+  can't freeze the screen.
 - **A panel thread sends updates to the controller.** Sending blocks while
   the controller is busy; whatever queues up meanwhile goes out together,
   with rectangles of one waveform merged where their union wastes little
@@ -74,8 +85,8 @@ the hardware is behind a trait.
   overlap at their joints, and their union is the whole stroke, slow to
   process and in every later update's way.
 - **Apps in the background keep their tasks and buffers but don't paint.**
-  Switching to one asks it to paint, and shows it with one full refresh
-  once it has.
+  Switching to one asks it to paint, and the commit waits for it, so it's one
+  full refresh.
 - **Landscape is per app**, opted into by the app (for signage and the
   like). Its buffer is 1448×1072; the compositor rotates damaged rectangles
   as it copies them, and rotates touches back. The shell and every system
@@ -107,7 +118,7 @@ waveform.
 - **Ghosting is counted per tile** (64 px square). When a tile has had too
   many quality updates, the next content update covering it is promoted to
   a flash, widened to whole tiles so that it clears every one it touched.
-  A frame counts once, however many pieces it goes out in. Fast updates
+  A commit counts once, however many pieces it goes out in. Fast updates
   don't count; their cleanup does, once. Switching apps flashes the whole
   screen anyway.
 - **Nothing redraws by itself.** No blinking cursors, spinners or
@@ -146,9 +157,8 @@ what they painted to stay up, through suspend too.
   allowed to finish, since e-ink keeps its last picture with no power. If
   arming fails, it stays up rather than coming back in stock.
 - **Apps are switched in the launcher**, a full-screen app that's in front at
-  boot and lists the others; the sheet's home button comes back to it.
-  Going home is one refresh of the whole screen, once the launcher has painted;
-  the sheet closing is part of it.
+  boot and lists the others; the sheet's home button comes back to it, as one
+  refresh of the whole screen once the launcher has painted.
 - **A kiosk app can claim the top edge too.** The way out is then SSH,
   which fits the shell being the admin interface.
 - The power button always suspends immediately, whatever is on screen;
