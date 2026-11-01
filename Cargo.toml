@@ -21,6 +21,18 @@ sha2 = "0.11"
 socket2 = { version = "0.6", features = ["all"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros", "fs"] }
 
+# What the main build has beyond recovery, which is the build without them:
+# scripts/kindle.sh recovery, docs/recovery.md.
+[features]
+default = ["apps", "persistence", "sleep"]
+# Everything kept on /var/local: settings, log files, the entropy seed, the SSH
+# host key and authorized_keys.
+persistence = []
+# The apps besides the status page, and the launcher to choose among them.
+apps = []
+# Suspending, whether asked for or when idle.
+sleep = []
+
 [profile.release]
 panic = "abort"
 opt-level = 3

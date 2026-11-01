@@ -8,7 +8,6 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use russh::keys::ssh_key::LineEnding;
 use russh::keys::ssh_key::private::Ed25519Keypair;
 use russh::keys::{HashAlg, PrivateKey, PublicKey};
 use russh::server::{Auth, ChannelOpenHandle, Msg, PublicKeyOffer, Server as _, Session, VerifiedPublicKey};
@@ -21,39 +20,101 @@ use crate::power::{self, Needs};
 use crate::sys::control::{self, Mode};
 use crate::{log, sys::rng};
 
-const HOST_KEY: &str = "/var/local/dwindle/ssh_host_ed25519_key";
-const AUTHORIZED_KEYS: &str = "/var/local/dwindle/authorized_keys";
 const MAX_STDIN: usize = 40 << 20;
 
-fn host_key() -> io::Result<PrivateKey> {
-    if let Ok(key) = PrivateKey::read_openssh_file(HOST_KEY) {
-        return Ok(key);
+/// Who the server is and who may log in, as kept on /var/local.
+#[cfg(feature = "persistence")]
+mod identity {
+    use russh::keys::ssh_key::LineEnding;
+
+    use super::*;
+
+    const HOST_KEY: &str = "/var/local/dwindle/ssh_host_ed25519_key";
+    const AUTHORIZED_KEYS: &str = "/var/local/dwindle/authorized_keys";
+
+    pub const METHODS: &[russh::MethodKind] = &[russh::MethodKind::PublicKey];
+
+    pub fn host_key() -> io::Result<PrivateKey> {
+        if let Ok(key) = PrivateKey::read_openssh_file(HOST_KEY) {
+            return Ok(key);
+        }
+        let key = new_host_key()?;
+        let pem = key.to_openssh(LineEnding::LF).map_err(io::Error::other)?;
+        crate::sys::write_atomic(std::path::Path::new(HOST_KEY), pem.as_bytes(), 0o600)?;
+        log!("ssh: generated host key {}", key.public_key().fingerprint(HashAlg::Sha256));
+        Ok(key)
     }
-    let mut seed = [0u8; 32];
-    rng::read_urandom(&mut seed)?;
-    let key = PrivateKey::from(Ed25519Keypair::from_seed(&seed));
-    let pem = key.to_openssh(LineEnding::LF).map_err(io::Error::other)?;
-    crate::sys::write_atomic(std::path::Path::new(HOST_KEY), pem.as_bytes(), 0o600)?;
-    log!("ssh: generated host key {}", key.public_key().fingerprint(HashAlg::Sha256));
-    Ok(key)
+
+    pub fn authorized(key: &PublicKey) -> bool {
+        let Ok(text) = std::fs::read_to_string(AUTHORIZED_KEYS) else {
+            log!("ssh: {AUTHORIZED_KEYS} unreadable; nobody can log in");
+            return false;
+        };
+        text.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .filter_map(|l| PublicKey::from_openssh(l).ok())
+            .any(|k| k.key_data() == key.key_data())
+    }
+
+    pub fn password_ok(_: &str) -> bool {
+        false
+    }
 }
 
-fn authorized(key: &PublicKey) -> bool {
-    let Ok(text) = std::fs::read_to_string(AUTHORIZED_KEYS) else {
-        log!("ssh: {AUTHORIZED_KEYS} unreadable; nobody can log in");
-        return false;
-    };
-    text.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .filter_map(|l| PublicKey::from_openssh(l).ok())
-        .any(|k| k.key_data() == key.key_data())
+/// Who the server is and who may log in, with nothing kept anywhere: a host
+/// key for this boot, and a password for this boot that the panel shows, so
+/// knowing it means being there.
+#[cfg(not(feature = "persistence"))]
+mod identity {
+    use std::sync::LazyLock;
+
+    use super::*;
+
+    pub const METHODS: &[russh::MethodKind] = &[russh::MethodKind::Password];
+
+    /// Easy to read off a screen and type: no 0, O, 1, l or I.
+    const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+
+    static PASSWORD: LazyLock<String> = LazyLock::new(|| {
+        let mut bytes = [0u8; 10];
+        if let Err(e) = rng::read_urandom(&mut bytes) {
+            log!("ssh: no randomness for a password: {e}");
+        }
+        bytes.iter().map(|b| ALPHABET[*b as usize % ALPHABET.len()] as char).collect()
+    });
+
+    pub fn password() -> &'static str {
+        &PASSWORD
+    }
+
+    pub fn host_key() -> io::Result<PrivateKey> {
+        new_host_key()
+    }
+
+    pub fn authorized(_: &PublicKey) -> bool {
+        false
+    }
+
+    pub fn password_ok(given: &str) -> bool {
+        let want = password().as_bytes();
+        given.len() == want.len() && given.bytes().zip(want).fold(0, |acc, (a, b)| acc | (a ^ b)) == 0
+    }
+}
+
+#[cfg(not(feature = "persistence"))]
+pub use identity::password;
+
+fn new_host_key() -> io::Result<PrivateKey> {
+    let mut seed = [0u8; 32];
+    rng::read_urandom(&mut seed)?;
+    Ok(PrivateKey::from(Ed25519Keypair::from_seed(&seed)))
 }
 
 pub async fn serve(mode: Mode, port: u16) -> io::Result<()> {
     let config = Arc::new(russh::server::Config {
-        keys: vec![host_key()?],
-        methods: russh::MethodSet::from(&[russh::MethodKind::PublicKey][..]),
+        keys: vec![identity::host_key()?],
+        methods: russh::MethodSet::from(identity::METHODS),
         inactivity_timeout: Some(Duration::from_secs(3600)),
         auth_rejection_time: Duration::from_secs(1),
         auth_rejection_time_initial: Some(Duration::ZERO),
@@ -204,12 +265,21 @@ impl russh::server::Handler for Client {
     type Error = russh::Error;
 
     async fn auth_publickey_offered(&mut self, _user: &str, offer: PublicKeyOffer<'_>) -> Result<Auth, Self::Error> {
-        Ok(if authorized(offer.public_key) { Auth::Accept } else { Auth::reject() })
+        Ok(if identity::authorized(offer.public_key) { Auth::Accept } else { Auth::reject() })
     }
 
     async fn auth_publickey(&mut self, user: &str, key: VerifiedPublicKey<'_>) -> Result<Auth, Self::Error> {
-        if authorized(key.public_key) {
+        if identity::authorized(key.public_key) {
             log!("ssh: {user} logged in with {}", key.public_key.fingerprint(HashAlg::Sha256));
+            Ok(Auth::Accept)
+        } else {
+            Ok(Auth::reject())
+        }
+    }
+
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        if identity::password_ok(password) {
+            log!("ssh: {user} logged in with the password");
             Ok(Auth::Accept)
         } else {
             Ok(Auth::reject())

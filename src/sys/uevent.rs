@@ -14,6 +14,7 @@ use crate::{log, power, sys::devices};
 /// Waveform for the display controller, served for any firmware request
 /// from the EPDC. The first path that exists wins.
 const WAVEFORM_PATHS: &[&str] = &["/lib/firmware/dwindle/epdc.wrf.gz"];
+#[cfg(feature = "persistence")]
 const WAVEFORM_DIR: &str = "/var/local/eink/waveforms";
 
 struct Socket(libc::c_int);
@@ -127,6 +128,9 @@ fn handle(msg: &[u8]) {
 fn resolve_firmware(devpath: &str, name: &str) -> Option<PathBuf> {
     if devpath.contains("epdc") {
         let fixed = WAVEFORM_PATHS.iter().map(PathBuf::from).find(|p| p.exists());
+        #[cfg(not(feature = "persistence"))]
+        return fixed;
+        #[cfg(feature = "persistence")]
         return fixed.or_else(|| {
             let mut found: Vec<PathBuf> = fs::read_dir(WAVEFORM_DIR)
                 .ok()?

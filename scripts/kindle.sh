@@ -1,11 +1,17 @@
 #!/bin/sh
 # Build dwindle and run it on the Kindle over SSH.
 #
-#   scripts/kindle.sh build            cross-compile (needs cargo-zigbuild)
+#   scripts/kindle.sh build            cross-compile both builds (needs cargo-zigbuild)
 #
 # Through dwindle, while it is running:
 #   scripts/kindle.sh update           build, install, arm, reboot into it and wait for it
 #   scripts/kindle.sh shell [cmd]      dwindle's shell
+#   scripts/kindle.sh recovery         build recovery, install it in the main slot, reboot into it
+#
+# Through recovery, with KINDLE_PASSWORD set to what its screen shows, over USB
+# unless RECOVERY_HOST says otherwise:
+#   scripts/kindle.sh recovery-shell [cmd]   recovery's shell
+#   scripts/kindle.sh recovery-leave         build, install the main build, reboot into it
 #
 # Through stock:
 #   scripts/kindle.sh hosted [args]    build, copy to /tmp on the Kindle, run with --hosted
@@ -16,11 +22,20 @@
 #   scripts/kindle.sh uninstall        restore Amazon's /sbin/init
 set -eu
 
+# As ssh's askpass, for recovery's password.
+if [ -n "${KINDLE_ASKPASS:-}" ]; then
+    printf '%s\n' "$KINDLE_PASSWORD"
+    exit 0
+fi
+
 KINDLE_HOST=${KINDLE_HOST:-192.168.0.64}
 KINDLE_PORT=${KINDLE_PORT:-2222}
 DWINDLE_PORT=${DWINDLE_PORT:-22}
+RECOVERY_HOST=${RECOVERY_HOST:-192.168.15.244}
 TARGET=armv7-unknown-linux-musleabihf
 BIN=target/$TARGET/release/dwindle
+RECOVERY_TARGET=target/recovery
+RECOVERY_BIN=$RECOVERY_TARGET/$TARGET/release/dwindle
 
 cd "$(dirname "$0")/.."
 
@@ -33,37 +48,78 @@ d() {
     ssh -p "$DWINDLE_PORT" -o BatchMode=yes -o ConnectTimeout=8 "root@$KINDLE_HOST" "$@"
 }
 
+# Recovery's shell: a new host key each boot, and a password each boot.
+r() {
+    KINDLE_ASKPASS=1 SSH_ASKPASS="$0" SSH_ASKPASS_REQUIRE=force ssh -p "$DWINDLE_PORT" \
+        -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+        -o PreferredAuthentications=password -o ConnectTimeout=8 "root@$RECOVERY_HOST" "$@"
+}
+
 build() {
     cargo zigbuild --release --target "$TARGET"
+}
+
+# Fails if the recovery build reaches for what it must do without.
+build_recovery() {
+    CARGO_TARGET_DIR=$RECOVERY_TARGET cargo zigbuild --release --no-default-features --target "$TARGET"
+    if LC_ALL=C strings "$RECOVERY_BIN" | grep -E '/var/local|authorized_keys'; then
+        echo "recovery must not depend on /var/local: see docs/recovery.md" >&2
+        exit 1
+    fi
+    echo "main $(wc -c < "$BIN" 2>/dev/null || echo '?') bytes, recovery $(wc -c < "$RECOVERY_BIN") bytes"
+}
+
+# Waits for the main build to answer after a reboot.
+wait_for_dwindle() {
+    echo "waiting for dwindle to come back..."
+    sleep 10
+    for _ in $(seq 60); do
+        if d status 2>/dev/null; then
+            return 0
+        fi
+        # Stock answering means the new build didn't come up.
+        if k true 2>/dev/null; then
+            echo "came up in stock; scripts/kindle.sh log for what happened" >&2
+            exit 1
+        fi
+        sleep 3
+    done
+    echo "no answer from the Kindle" >&2
+    exit 1
 }
 
 cmd=${1:-}
 [ $# -gt 0 ] && shift
 case "$cmd" in
-    build) build ;;
+    build)
+        build
+        build_recovery
+        ;;
     update)
         d status >/dev/null
         build
         d install < "$BIN"
         d arm
         d reboot || true
-        echo "waiting for dwindle to come back..."
-        sleep 10
-        for _ in $(seq 60); do
-            if d status 2>/dev/null; then
-                exit 0
-            fi
-            # Stock answering means the new build didn't come up.
-            if k true 2>/dev/null; then
-                echo "came up in stock; scripts/kindle.sh log for what happened" >&2
-                exit 1
-            fi
-            sleep 3
-        done
-        echo "no answer from the Kindle" >&2
-        exit 1
+        wait_for_dwindle
         ;;
     shell) d "$@" ;;
+    recovery)
+        d status >/dev/null
+        build_recovery
+        d install < "$RECOVERY_BIN"
+        d arm
+        d reboot || true
+        echo "rebooting into recovery; its password is on the panel"
+        ;;
+    recovery-shell) r "$@" ;;
+    recovery-leave)
+        build
+        r install < "$BIN"
+        r arm
+        r reboot || true
+        wait_for_dwindle
+        ;;
     hosted)
         build
         k 'cat > /tmp/dwindle && chmod +x /tmp/dwindle' < "$BIN"
@@ -103,7 +159,7 @@ case "$cmd" in
             md5sum /sbin/init'
         ;;
     *)
-        sed -n '2,16p' "$0"
+        sed -n '2,22p' "$0"
         exit 2
         ;;
 esac

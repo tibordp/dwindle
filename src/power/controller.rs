@@ -135,12 +135,12 @@ pub(crate) struct Controller<B: Backend> {
 }
 
 impl<B: Backend> Controller<B> {
-    /// `owner` is false when running hosted: no sleeping, and the light
-    /// is only set when asked to.
-    pub fn new(backend: B, clock: Arc<dyn Fn() -> Duration + Send + Sync>, policy: Policy, owner: bool) -> (Controller<B>, Handle) {
+    /// `owner` is false when running hosted: the light is only set when
+    /// asked to. `can_sleep` is whether the system may suspend at all.
+    pub fn new(backend: B, clock: Arc<dyn Fn() -> Duration + Send + Sync>, policy: Policy, owner: bool, can_sleep: bool) -> (Controller<B>, Handle) {
         let (tx, rx) = mpsc::channel();
         let handle = Handle { tx: Some(tx), clock, ids: Arc::default(), shared: Arc::default() };
-        let core = Core::new(backend.now(), policy, owner);
+        let core = Core::new(backend.now(), policy, can_sleep);
         let preference = backend.light_preference();
         let controller = Controller {
             core,

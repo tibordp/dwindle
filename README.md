@@ -101,6 +101,12 @@ for dwindle to come back; `scripts/kindle.sh shell` opens its shell.
 with SSH on port 2022; `scripts/kindle.sh hosted` builds it and runs it
 like that.
 
+## Recovery
+
+`scripts/kindle.sh recovery` builds the same code without the features in
+`docs/recovery.md`: a binary that needs nothing but itself, for when
+everything else has gone wrong. Both builds are built and tested every time.
+
 ## Layout
 
 - `src/sys`: the kernel and the boot plumbing.

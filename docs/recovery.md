@@ -1,0 +1,91 @@
+# The recovery build
+
+A second build of dwindle, for when everything else has gone wrong: a fixed,
+known-good userspace to fall back on, once stock is gone. It's the same code
+built with `--no-default-features`, so it needs nothing but its own binary.
+
+The slots and the small init that chooses between them aren't built yet. For
+now, recovery can only be tried by installing it in the main slot, and stock
+is still the way back.
+
+## Everything is decided at build time
+
+Each thing the main build has beyond recovery is a Cargo feature, named after
+the facility, and recovery is the build without them. Code that takes a facility
+for granted doesn't compile in recovery. `scripts/test.sh` and `scripts/kindle.sh
+build` do both builds, so that shows up at once.
+
+**Adding a feature, decide whether recovery has it.** If not, put it behind a
+feature, new or existing. If so, it has to manage without whatever's left out.
+
+| Feature | Without it |
+|---|---|
+| `persistence` | `/var/local` isn't mounted. Settings live in memory, at their defaults. The log is memory and the kernel's. No entropy seed, and no `authorized_keys`. |
+| `apps` | Only the status page. No launcher, Sketch or showcase. |
+| `sleep` | It never suspends. |
+
+As a backstop, `scripts/kindle.sh build` fails if the recovery binary mentions
+`/var/local` or `authorized_keys`.
+
+## What it depends on
+
+| Needs | From | If it's not there |
+|---|---|---|
+| The binary | the root filesystem | nothing runs |
+| USB and panel modules | `/lib/modules` on the root filesystem | loaded optimistically: logged, and it carries on without |
+| Wi-Fi modules and firmware | the root filesystem, `/opt/ar6k` | no Wi-Fi |
+| The waveform | nothing of ours: see below | |
+
+## The waveform, and what runs before us
+
+The panel needs nothing from dwindle. The kernel image has an initramfs linked
+into it, so it doesn't show on the command line. Its `/init` is Amazon's
+`bin/recovery-util`, which runs on every boot, before the root filesystem is
+mounted. On a normal boot it does the following in "auto-pilot mode", then hands
+over to `kinit` to mount the root; the menu and diags are other modes, seemingly
+chosen through `/proc/bootmode`:
+
+- It mounts a FAT32 filesystem from the raw area before p1 (at `0x1c41000`, with
+  no partition of its own) on `/mnt/wfm`, feeds the waveform in it to the panel
+  driver, and loads the panel's modules from its own `/lib/modules`. So
+  `/proc/eink/waveform/source` reads `stored`, and no firmware request reaches
+  us. Recovery has shown this working with `/var/local` not mounted.
+- It checks the partition table on every boot, and has code to rewrite it and
+  format the userstore (`check_and_create_partitions`, "Reinitializing partition
+  table", "Formatting userstore"). When it does that hasn't been tested, so
+  repartitioning has to find out first.
+- It looks for `update*.bin` on p4 and checks its signature.
+- It has a recovery menu on the serial console, a diags mode, and can export p4
+  over USB mass storage with its own `g_file_storage.ko`.
+
+U-Boot, in `mmcblk0boot0`, chooses between them: `bootcmd` boots the main kernel,
+`bootcmd_diags` a second one at `0xe41000` from 2016, and it has fastboot and
+factory modes too, with overrides for each. The diags kernel's root is p2, but
+that no longer holds a root filesystem: stock mounts it at `/usr/share/nh`, and
+reformats it if that fails. So diags can't be counted on to boot.
+
+So there's a recovery of Amazon's below ours, which doesn't depend on anything of
+ours. This is from its strings and the boot log, not from reading the code.
+
+## Getting in
+
+There's nothing to authenticate against, and the binary could be handed to
+anyone, so it can't carry anyone's key.
+
+- **The host key** is made at each boot, so clients have to skip checking it.
+- **The password** is random, made at each boot, and shown on the panel. Knowing
+  it means being there. If the panel itself is what's broken, this doesn't help.
+- **Entropy** comes from crediting the pool as it is at boot, since this kernel
+  has no `getrandom` and crypto would otherwise wait minutes on `/dev/random`.
+  That's weak, and accepted: it's a throwaway host key on a 3.0 kernel with no
+  secure boot.
+
+Wi-Fi is there, but knows no networks; joining is for the settings UI, once
+there is one.
+
+## Open
+
+- **Mass storage**, as a way to drop in a replacement binary: `g_file_storage.ko`
+  is there and `vfat` is in the kernel, though only one gadget runs at a time,
+  so it can't sit alongside USB networking.
+- **Smaller fonts**, by font class, as the design has planned.

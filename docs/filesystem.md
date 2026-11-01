@@ -6,18 +6,37 @@ undecided, is to merge p3 and p4 into one ext partition), so it matters
 most which partition each thing is on and who writes it. Keep it up to
 date with every change that adds, moves or drops a path.
 
+The recovery build doesn't use any of what's on `/var/local`: see
+[recovery.md](recovery.md).
+
 ## Partitions (eMMC, `mmcblk0`)
 
 | Partition | Size | What it is | dwindle |
 |---|---|---|---|
-| `mmcblk0boot0`, `boot1` | 2 MiB each | eMMC boot areas (bootloader) | untouched |
+| `mmcblk0boot0` | 2 MiB | eMMC boot area: U-Boot, built 2023 | untouched |
+| `mmcblk0boot1` | 2 MiB | eMMC boot area, empty | untouched |
 | `mmcblk0p1` | 450 MiB | root filesystem, ext3, shared with stock | mounted by the kernel (`root=/dev/mmcblk0p1 ro`); remounted rw only to write the files marked *rw* below |
-| `mmcblk0p2` | 64 MiB | stock's (not used by dwindle; diagnostics, unverified) | untouched |
+| `mmcblk0p2` | 64 MiB | the diags partition by name, but stock mounts it at `/usr/share/nh`, for what isn't known; ext3, with almost nothing on it | untouched |
 | `mmcblk0p3` | 64 MiB | `/var/local`, ext3 | mounted at `/var/local` (`MS_NOATIME`); all of dwindle's state |
 | `mmcblk0p4` | 3.0 GiB | stock's user store (books, documents) | untouched, not mounted |
 
-The kernel image is not on a partition dwindle knows about; dwindle never
-touches it.
+Before p1, in the raw area dwindle never touches:
+
+| Offset | Size | What it is |
+|---|---|---|
+| `0x0` | 64 KiB | MBR |
+| `0x41000` | 3.7 MiB | the kernel (`bootcmd`), built 2023, with an initramfs linked in; root p1 |
+| `0xe41000` | 2.6 MiB | the diags kernel (`bootcmd_diags`), built 2016, with its own initramfs; its root is p2, which no longer holds a root filesystem |
+| `0x1c41000` | 3.7 MiB, up to p1 | a FAT32 filesystem with no partition, mounted at `/mnt/wfm` by the initramfs: `waveform_to_use/*.wrf.gz` and `images/*.raw.gz` |
+
+**All of this must survive anything we ever do to the disk.** The panel's waveform
+comes from that FAT filesystem on every boot, so everything before p1 stays as it
+is, whatever happens to the partitions. A panel with no waveform can't show
+anything, including how to fix it.
+
+The initramfs runs first and its `/init` is Amazon's `bin/recovery-util`: see
+[recovery.md](recovery.md). It checks the partition table on every boot and can
+rewrite it, so repartitioning has to reckon with it.
 
 Mounted at boot besides: `proc` on `/proc`, `sysfs` on `/sys`, a `tmpfs`
 on `/dev` (mode 755), populated by dwindle (there is no devtmpfs).

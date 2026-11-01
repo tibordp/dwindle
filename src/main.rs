@@ -9,13 +9,17 @@ use std::path::Path;
 use std::time::Duration;
 
 use dwindle::sys::control::{self, Mode};
-use dwindle::{admin::ssh, apps, log, net::{self, dhcp, wifi}, power, settings, sys::{self, clock, devices, rng, uevent}, ui};
+#[cfg(feature = "persistence")]
+use dwindle::settings;
+use dwindle::{admin::ssh, apps, log, net::{self, dhcp, wifi}, power, sys::{self, clock, devices, rng, uevent}, ui};
 
 const POWER_BUTTON: &str = "/dev/input/event0";
 const TOUCHSCREEN: &str = "/dev/input/event1";
 const FRAMEBUFFER: &str = "/dev/fb0";
 const POWER_HOLD: Duration = Duration::from_secs(1);
+#[cfg(feature = "persistence")]
 const LOG_DIR: &str = "/var/local/dwindle";
+#[cfg(feature = "persistence")]
 const SETTINGS: &str = "/var/local/dwindle/settings";
 const SSH_PORT: u16 = 22;
 const HOSTED_SSH_PORT: u16 = 2022;
@@ -70,6 +74,7 @@ fn main() {
     if pid1 {
         boot();
     } else {
+        #[cfg(feature = "persistence")]
         settings::load(Path::new(SETTINGS));
         power::start(false);
         if Path::new(&format!("/sys/class/net/{}", net::USB_IF)).exists() {
@@ -139,6 +144,7 @@ fn boot() {
     sys::log::attach_kmsg();
     control::spawn_reaper();
 
+    #[cfg(feature = "persistence")]
     match sys::mount("/dev/mmcblk0p3", "/var/local", "ext3", libc::MS_NOATIME, None) {
         Ok(()) => {
             let _ = std::fs::create_dir_all(LOG_DIR);
@@ -152,6 +158,8 @@ fn boot() {
         }
         Err(e) => log!("mount /var/local: {e}"),
     }
+    #[cfg(not(feature = "persistence"))]
+    rng::seed_without_disk();
     log!("kernel {}, clock {}", sys::uname_release(), clock::format(clock::now()));
 
     if let Err(e) = uevent::spawn() {
@@ -159,7 +167,7 @@ fn boot() {
     }
 
     // Before anything that holds or sets timers. It restores the light, as
-    // the settings have it (all defaults if /var/local didn't mount).
+    // the settings have it (all defaults without /var/local).
     power::start(true);
     power::add_step("screen", ui::Screen);
     power::add_step("usb", net::UsbSleep::default());

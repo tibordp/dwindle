@@ -19,6 +19,9 @@ const SETTLE: Duration = Duration::from_millis(300);
 /// Log lines to look through for what fits under the status.
 const LOG_LINES: usize = 60;
 
+/// Which binary this is, to be told from across the room.
+const TITLE: &str = if cfg!(feature = "persistence") { "dwindle" } else { "RECOVERY" };
+
 struct Status;
 
 #[derive(Default)]
@@ -81,7 +84,7 @@ impl Component for Status {
     fn view(&self, page: &Page) -> Element<()> {
         let log = TextStyle { grey: theme::DARK, ..TextStyle::new(FontClass::Mono, 26.0) };
         column(
-            [text("dwindle").style(theme::title()).into()]
+            [text(TITLE).style(theme::title()).into()]
                 .into_iter()
                 .chain(page.lines.iter().map(|l| text(l.clone()).lines(1).into()))
                 .chain([rule().strong().into(), expand(tail(page.log.clone(), log)).into()]),
@@ -98,6 +101,8 @@ pub fn root() -> Element<()> {
 
 fn lines() -> Vec<String> {
     let mut lines = Vec::new();
+    #[cfg(not(feature = "persistence"))]
+    lines.push(format!("ssh root@{}, password {}", net::KINDLE_IP, crate::admin::ssh::password()));
     let now = clock::Civil::from_unix(clock::now());
     lines.push(format!(
         "{:04}-{:02}-{:02} {:02}:{:02} UTC",

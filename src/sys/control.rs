@@ -14,6 +14,7 @@ pub enum Mode {
     Hosted,
 }
 
+#[cfg(feature = "persistence")]
 const DMESG_LOG: &str = "/var/local/dwindle/dmesg.log";
 
 pub fn bail(mode: Mode, why: &str) -> ! {
@@ -49,6 +50,7 @@ pub fn power_off(mode: Mode, why: &str) -> ! {
 fn before_leaving() {
     crate::settings::flush();
     // The kernel log is gone after this; keep it for the post-mortem.
+    #[cfg(feature = "persistence")]
     if let Ok(text) = crate::sys::kernel_log() {
         let _ = std::fs::write(DMESG_LOG, text);
     }

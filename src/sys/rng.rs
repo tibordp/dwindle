@@ -9,6 +9,7 @@ use std::os::fd::AsRawFd;
 
 use crate::log;
 
+#[cfg(feature = "persistence")]
 pub const SEED: &str = "/var/local/dwindle/random-seed";
 const SEED_LEN: usize = 512;
 
@@ -38,12 +39,27 @@ pub fn read_urandom(buf: &mut [u8]) -> io::Result<()> {
     File::open("/dev/urandom")?.read_exact(buf)
 }
 
+#[cfg(feature = "persistence")]
 fn refresh() -> io::Result<()> {
     let mut seed = [0u8; SEED_LEN];
     read_urandom(&mut seed)?;
     crate::sys::write_atomic(std::path::Path::new(SEED), &seed, 0o600)
 }
 
+/// With no seed to read, credits what the pool has anyway, so that nothing
+/// waits minutes on /dev/random. This is weak early in a boot; what it protects
+/// here is a host key that's thrown away at the next one.
+#[cfg(not(feature = "persistence"))]
+pub fn seed_without_disk() {
+    let before = entropy_avail();
+    let mut seed = [0u8; SEED_LEN];
+    match read_urandom(&mut seed).and_then(|()| credit(&seed)) {
+        Ok(()) => log!("rng: no seed; credited the pool as it is (entropy {before} -> {})", entropy_avail()),
+        Err(e) => log!("rng: crediting: {e}"),
+    }
+}
+
+#[cfg(feature = "persistence")]
 pub fn seed() {
     let before = entropy_avail();
     match fs::read(SEED) {

@@ -14,6 +14,7 @@ use crate::{log, net};
 
 /// The OTG core's registers; `g_ether` runs on this port.
 const BASE: u32 = 0x0218_4000;
+#[cfg(feature = "persistence")]
 const STALL_DUMP: &str = "/var/local/dwindle/udc-stall.txt";
 
 const REGS: &[(&str, u32)] = &[
@@ -247,17 +248,22 @@ pub fn spawn_watch() {
                     continue;
                 }
                 dumped = true;
-                log!("udc: nothing sent for {frozen}s with data waiting; dumping to {STALL_DUMP}");
+                log!("udc: nothing sent for {frozen}s with data waiting; dumping");
                 let mut text = format!("stall at {:.3}\n{}", super::log::uptime(), dump());
                 text.push_str(&nak_test());
                 std::thread::sleep(Duration::from_secs(4));
                 let _ = write!(text, "\n5s later, at {:.3}\n{}", super::log::uptime(), dump());
-                let written = fs::File::create(STALL_DUMP).and_then(|mut f| {
-                    io::Write::write_all(&mut f, text.as_bytes())?;
-                    f.sync_all()
-                });
-                if let Err(e) = written {
-                    log!("udc: {STALL_DUMP}: {e}");
+                #[cfg(not(feature = "persistence"))]
+                log!("udc: {text}");
+                #[cfg(feature = "persistence")]
+                {
+                    let written = fs::File::create(STALL_DUMP).and_then(|mut f| {
+                        io::Write::write_all(&mut f, text.as_bytes())?;
+                        f.sync_all()
+                    });
+                    if let Err(e) = written {
+                        log!("udc: {STALL_DUMP}: {e}");
+                    }
                 }
             }
         })

@@ -45,9 +45,10 @@ fn global() -> Handle {
 }
 
 /// Starts the controller. `owner` is false when something else owns the
-/// hardware (hosted under stock): then nothing sleeps or dims.
+/// hardware (hosted under stock): then nothing sleeps or dims. Without the
+/// `sleep` feature nothing ever sleeps.
 pub fn start(owner: bool) {
-    let (controller, handle) = Controller::new(System, std::sync::Arc::new(crate::sys::clock::since_boot), System::policy(), owner);
+    let (controller, handle) = Controller::new(System, std::sync::Arc::new(crate::sys::clock::since_boot), System::policy(), owner, owner && cfg!(feature = "sleep"));
     if GLOBAL.set(handle).is_err() {
         return;
     }

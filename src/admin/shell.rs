@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use crate::{log, net::wifi, power::{self, backlight}, settings, sys::{self, clock, control, udc}, ui};
 
 const BINARY: &str = "/sbin/dwindle";
+#[cfg(feature = "persistence")]
 const BOOT_LOG: &str = "/var/local/dwindle/boot.log";
 const MAX_INSTALL: usize = 32 << 20;
 
@@ -314,7 +315,14 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
             _ => Ok(Output::err("usage: screen [dump PATH | sheet]\n".into())),
         },
         "stay" => Ok(stay(args.first().copied())),
-        "log" => tail(BOOT_LOG, args.first().and_then(|n| n.parse().ok()).unwrap_or(40)),
+        "log" => {
+            let n = args.first().and_then(|n| n.parse().ok()).unwrap_or(40);
+            #[cfg(feature = "persistence")]
+            let lines = tail(BOOT_LOG, n);
+            #[cfg(not(feature = "persistence"))]
+            let lines = Ok(Output::ok(crate::sys::log::recent(n).join("\n") + "\n"));
+            lines
+        }
         "dmesg" => sys::kernel_log().map(Output::ok),
         "udc" => blocking(|| Ok(udc::dump())).await.map(Output::ok),
         "ls" => {
@@ -523,6 +531,7 @@ fn stay(arg: Option<&str>) -> Output {
     }
 }
 
+#[cfg(feature = "persistence")]
 fn tail(path: &str, n: usize) -> std::io::Result<Output> {
     let text = fs::read_to_string(path)?;
     let lines: Vec<&str> = text.lines().collect();
