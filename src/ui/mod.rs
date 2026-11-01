@@ -6,6 +6,11 @@
 //! compositor or the others. Touches go to the layer under the finger,
 //! keys to the app in front.
 //!
+//! The on-screen keyboard is a task with a layer of its own, along the
+//! bottom. It shows while the app in front has a field focused that takes
+//! text, laid out for the field's purpose; the app is told it's covered
+//! and brings the field into view. What's typed goes to the app.
+//!
 //! Everything else talks to the compositor through the functions at the
 //! bottom ([`switch`], [`redraw`], [`apps`], [`dump`]), and the power
 //! controller through [`Screen`], the suspend sequence.
@@ -21,7 +26,8 @@ use std::time::Duration;
 
 use dwindle_ui::compositor::{Compositor, Kind, LayerId, Panel, PanelUpdate, SharedSurface, Waveform, merge};
 use dwindle_ui::geom::{Point, Rect};
-use dwindle_ui::input::{Touch, TouchPhase};
+use dwindle_ui::input::{KeyEvent, Purpose, Touch, TouchPhase};
+use dwindle_ui::keyboard::{self, Typed};
 use dwindle_ui::runtime::Ui;
 use dwindle_ui::surface::Surface;
 use dwindle_ui::text::{FontClass, Fonts, Span, TextStyle};
@@ -173,9 +179,18 @@ fn panel_thread(mut fb: Framebuffer, outbox: SharedOutbox) {
 
 type Reply<T> = oneshot::Sender<io::Result<T>>;
 
+/// Who presented a frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Who {
+    App(usize),
+    Keyboard,
+}
+
 enum Msg {
     Touch(Vec<touch::Touch>),
-    Present { app: usize, damage: Vec<(Rect, Kind)> },
+    /// A frame, and what its focused widget wants from a keyboard.
+    Present { who: Who, damage: Vec<(Rect, Kind)>, purpose: Option<Purpose> },
+    Typed(Typed),
     Switch(String, Reply<()>),
     Redraw(Reply<()>),
     Apps(Reply<(Vec<&'static str>, &'static str)>),
@@ -197,28 +212,50 @@ impl Wake for Woken {
     }
 }
 
-/// Runs one app: its component tree, painted into its layer and presented
-/// to the compositor whenever it changes. Hidden, it keeps running but
-/// doesn't paint; shown again, it paints and presents, even if nothing
-/// changed, so the compositor knows it's ready.
-async fn app_task(
-    index: usize,
-    app: App,
+/// What a tree's task is told.
+enum Input<O: 'static> {
+    Touch(Touch),
+    Key(KeyEvent),
+    /// Drop focus: the keyboard was put away.
+    Blur,
+    /// How much of the bottom of the screen is covered.
+    Insets(i32),
+    /// New props for the root: the keyboard for another purpose.
+    Root(Element<O>),
+}
+
+/// Runs one tree, an app's or the keyboard's: painted into its layer and
+/// presented to the compositor whenever it changes, with what it
+/// publishes passed on through `output`. Hidden, it keeps running but
+/// doesn't paint; shown again, or told something the compositor waits on,
+/// it paints and presents even if nothing changed, so the compositor knows
+/// it's ready.
+#[allow(clippy::too_many_arguments)]
+async fn ui_task<O: Send + 'static>(
+    who: Who,
+    root: Element<O>,
     surface: SharedSurface,
-    mut touches: tmpsc::UnboundedReceiver<Touch>,
+    mut input: tmpsc::UnboundedReceiver<Input<O>>,
     mut shown: watch::Receiver<bool>,
     tx: Sender<Msg>,
+    output: fn(O) -> Option<Msg>,
 ) {
     let (width, height) = {
         let s = surface.lock().unwrap();
         (s.width, s.height)
     };
-    let mut ui = Ui::new((app.root)(), width, height);
+    let mut ui = Ui::new(root, width, height);
     let woken = Arc::new(Woken(Notify::new()));
     ui.set_waker(Waker::from(woken.clone()));
     let mut announce = false;
+    let mut purpose = None;
     loop {
         let next = ui.tick(clock::since_boot());
+        for msg in ui.output().into_iter().filter_map(output) {
+            if tx.send(msg).is_err() {
+                return;
+            }
+        }
         if *shown.borrow_and_update() {
             // Painting a frame takes a moment; let the runtime move other
             // tasks off this worker meanwhile.
@@ -229,7 +266,11 @@ async fn app_task(
                     s.copy_from(ui.frame(), *r);
                 }
             }
-            if (!damage.is_empty() || std::mem::take(&mut announce)) && tx.send(Msg::Present { app: index, damage }).is_err() {
+            let wants = ui.purpose();
+            let changed = std::mem::replace(&mut purpose, wants) != wants;
+            if (!damage.is_empty() || changed || std::mem::take(&mut announce))
+                && tx.send(Msg::Present { who, damage, purpose: wants }).is_err()
+            {
                 return;
             }
         }
@@ -240,8 +281,8 @@ async fn app_task(
             }
         };
         tokio::select! {
-            touch = touches.recv() => match touch {
-                Some(t) => ui.touch(t, clock::since_boot()),
+            got = input.recv() => match got {
+                Some(i) => announce |= take(&mut ui, i),
                 None => return,
             },
             changed = shown.changed() => {
@@ -254,17 +295,48 @@ async fn app_task(
             () = timer => {}
         }
         // Everything else waiting, before painting again.
-        while let Ok(t) = touches.try_recv() {
-            ui.touch(t, clock::since_boot());
+        while let Ok(i) = input.try_recv() {
+            announce |= take(&mut ui, i);
         }
     }
 }
 
+/// Hands `input` to the tree; returns whether the compositor waits to
+/// hear back.
+fn take<O: 'static>(ui: &mut Ui<O>, input: Input<O>) -> bool {
+    let now = clock::since_boot();
+    match input {
+        Input::Touch(t) => ui.touch(t, now),
+        Input::Key(k) => ui.key(k, now),
+        Input::Blur => ui.blur(now),
+        Input::Insets(covered) => {
+            ui.set_insets(covered);
+            return true;
+        }
+        Input::Root(root) => {
+            ui.set_root(root);
+            return true;
+        }
+    }
+    false
+}
+
 struct Layer {
     id: LayerId,
-    touches: tmpsc::UnboundedSender<Touch>,
+    input: tmpsc::UnboundedSender<Input<()>>,
     shown: watch::Sender<bool>,
     zzz: bool,
+}
+
+struct Keyboard {
+    id: LayerId,
+    area: Rect,
+    input: tmpsc::UnboundedSender<Input<Typed>>,
+    shown: watch::Sender<bool>,
+    /// What it's laid out for, while it's wanted.
+    purpose: Option<Purpose>,
+    /// Waiting for the app in front to repaint uncovered before it goes.
+    going: bool,
 }
 
 struct Host {
@@ -274,8 +346,9 @@ struct Host {
     /// Coming to the front once it has presented a frame.
     coming: Option<usize>,
     zzz: (LayerId, SharedSurface),
-    /// The layer each finger went down on.
-    fingers: Vec<(usize, LayerId)>,
+    keyboard: Keyboard,
+    /// The layer each finger went down on, and where that layer is.
+    fingers: Vec<(usize, LayerId, Point)>,
 }
 
 /// Runs the screen on the calling thread: opens the panel and the
@@ -305,14 +378,19 @@ pub fn run(fb_path: &str, touch_path: &'static str, apps: Vec<App>, runtime: tok
     let mut layers = Vec::new();
     for (index, app) in apps.into_iter().enumerate() {
         let (id, surface) = c.add_layer(screen, 0);
-        let (touches, rx) = tmpsc::unbounded_channel();
+        let (input, rx) = tmpsc::unbounded_channel();
         let (shown, shown_rx) = watch::channel(index == 0);
-        let zzz = app.zzz;
-        runtime.spawn(app_task(index, app, surface, rx, shown_rx, tx.clone()));
-        layers.push(Layer { id, touches, shown, zzz });
+        runtime.spawn(ui_task(Who::App(index), (app.root)(), surface, rx, shown_rx, tx.clone(), |()| None));
+        layers.push(Layer { id, input, shown, zzz: app.zzz });
     }
+    let area = Rect::new(0, h - keyboard::HEIGHT, w, keyboard::HEIGHT);
+    let (id, surface) = c.add_layer(area, 50);
+    let (input, keys) = tmpsc::unbounded_channel();
+    let (shown, shown_rx) = watch::channel(false);
+    runtime.spawn(ui_task(Who::Keyboard, keyboard::keyboard(Purpose::Text), surface, keys, shown_rx, tx.clone(), |t| Some(Msg::Typed(t))));
+    let keyboard = Keyboard { id, area, input, shown, purpose: None, going: false };
     let zzz = c.add_layer(ZZZ, 100);
-    let mut host = Host { c, apps: layers, front: 0, coming: Some(0), zzz, fingers: Vec::new() };
+    let mut host = Host { c, apps: layers, front: 0, coming: Some(0), zzz, keyboard, fingers: Vec::new() };
     if let Some(first) = host.apps.first() {
         host.c.focus(Some(first.id));
     }
@@ -345,7 +423,22 @@ impl Host {
                     self.touch(t);
                 }
             }
-            Msg::Present { app, damage } => {
+            Msg::Present { who: Who::Keyboard, damage, .. } => {
+                let k = &self.keyboard;
+                if k.purpose.is_none() {
+                    return;
+                }
+                if !self.c.is_visible(k.id) {
+                    // Laid out for the field: up it comes, and the app
+                    // makes room.
+                    self.c.set_visible(k.id, true, Kind::Content, now);
+                    let _ = self.apps[self.front].input.send(Input::Insets(k.area.h));
+                    return;
+                }
+                let id = k.id;
+                self.present(id, &damage, now);
+            }
+            Msg::Present { who: Who::App(app), damage, purpose } => {
                 if self.coming == Some(app) {
                     // Its first frame since being asked to the front:
                     // shown whole, with a flash.
@@ -354,26 +447,47 @@ impl Host {
                     // Held while the layers change, so it's one flash.
                     self.c.hold();
                     if app != self.front {
-                        let old = self.apps[self.front].id;
-                        let _ = self.apps[self.front].shown.send(false);
+                        let old = &self.apps[self.front];
+                        let _ = old.shown.send(false);
+                        let _ = old.input.send(Input::Insets(0));
+                        let old = old.id;
                         self.front = app;
                         self.c.set_visible(old, false, Kind::Full, now);
+                        // The keyboard was the other app's.
+                        let k = &mut self.keyboard;
+                        k.purpose = None;
+                        k.going = false;
+                        let _ = k.shown.send(false);
+                        let id = k.id;
+                        self.c.set_visible(id, false, Kind::Full, now);
                     }
                     self.c.set_visible(new, true, Kind::Full, now);
                     self.c.release(now);
                     self.c.focus(Some(new));
+                    self.keyboard_for(purpose);
                     return;
                 }
                 if app != self.front {
                     return;
                 }
-                let id = self.apps[app].id;
-                for kind in [Kind::Content, Kind::Feedback, Kind::Motion] {
-                    let rects: Vec<Rect> = damage.iter().filter(|(_, k)| *k == kind).map(|(r, _)| *r).collect();
-                    if !rects.is_empty() {
-                        self.c.present(id, &rects, kind, now);
-                    }
+                let k = &mut self.keyboard;
+                if std::mem::take(&mut k.going) {
+                    // The app has repainted uncovered: what was under the
+                    // keyboard shows as the keyboard goes.
+                    let _ = k.shown.send(false);
+                    let id = k.id;
+                    self.c.set_visible(id, false, Kind::Content, now);
                 }
+                let id = self.apps[app].id;
+                self.present(id, &damage, now);
+                self.keyboard_for(purpose);
+            }
+            Msg::Typed(typed) => {
+                let input = match typed {
+                    Typed::Key(k) => Input::Key(k),
+                    Typed::Hide => Input::Blur,
+                };
+                let _ = self.apps[self.front].input.send(input);
             }
             Msg::Switch(name, reply) => {
                 let names = NAMES.get().map(Vec::as_slice).unwrap_or(&[]);
@@ -410,6 +524,45 @@ impl Host {
         }
     }
 
+    fn present(&mut self, id: LayerId, damage: &[(Rect, Kind)], now: Duration) {
+        for kind in [Kind::Content, Kind::Feedback, Kind::Motion] {
+            let rects: Vec<Rect> = damage.iter().filter(|(_, k)| *k == kind).map(|(r, _)| *r).collect();
+            if !rects.is_empty() {
+                self.c.present(id, &rects, kind, now);
+            }
+        }
+    }
+
+    /// The app in front has a field focused for `purpose`, or none: the
+    /// keyboard is laid out for it and comes up, or goes once the app has
+    /// repainted uncovered.
+    fn keyboard_for(&mut self, purpose: Option<Purpose>) {
+        let k = &mut self.keyboard;
+        if purpose == k.purpose {
+            return;
+        }
+        k.purpose = purpose;
+        match purpose {
+            Some(p) => {
+                k.going = false;
+                let _ = k.input.send(Input::Root(keyboard::keyboard(p)));
+                let _ = k.shown.send(true);
+                if self.c.is_visible(k.id) {
+                    // Still up: the app stays covered.
+                    let _ = self.apps[self.front].input.send(Input::Insets(k.area.h));
+                }
+            }
+            None => {
+                if self.c.is_visible(k.id) {
+                    k.going = true;
+                    let _ = self.apps[self.front].input.send(Input::Insets(0));
+                } else {
+                    let _ = k.shown.send(false);
+                }
+            }
+        }
+    }
+
     /// Brings app `i` to the front, with a flash, once it has painted.
     fn show(&mut self, i: usize, now: Duration) {
         if i == self.front {
@@ -427,24 +580,27 @@ impl Host {
             touch::Phase::Move => TouchPhase::Move,
             touch::Phase::Up => TouchPhase::Up,
         };
-        let layer = match phase {
+        let (layer, origin) = match phase {
             TouchPhase::Down => {
-                let Some((layer, _)) = self.c.route(at) else { return };
-                self.fingers.retain(|(f, _)| *f != t.finger);
-                self.fingers.push((t.finger, layer));
-                layer
+                let Some((layer, local)) = self.c.route(at) else { return };
+                let origin = Point::new(at.x - local.x, at.y - local.y);
+                self.fingers.retain(|(f, ..)| *f != t.finger);
+                self.fingers.push((t.finger, layer, origin));
+                (layer, origin)
             }
-            _ => match self.fingers.iter().find(|(f, _)| *f == t.finger) {
-                Some((_, layer)) => *layer,
+            _ => match self.fingers.iter().find(|(f, ..)| *f == t.finger) {
+                Some(&(_, layer, origin)) => (layer, origin),
                 None => return,
             },
         };
         if phase == TouchPhase::Up {
-            self.fingers.retain(|(f, _)| *f != t.finger);
+            self.fingers.retain(|(f, ..)| *f != t.finger);
         }
-        // App layers cover the screen, so screen and layer coordinates agree.
-        if let Some(app) = self.apps.iter().find(|a| a.id == layer) {
-            let _ = app.touches.send(Touch { finger: t.finger as u32, at, phase });
+        let touch = Touch { finger: t.finger as u32, at: Point::new(at.x - origin.x, at.y - origin.y), phase };
+        if layer == self.keyboard.id {
+            let _ = self.keyboard.input.send(Input::Touch(touch));
+        } else if let Some(app) = self.apps.iter().find(|a| a.id == layer) {
+            let _ = app.input.send(Input::Touch(touch));
         }
     }
 

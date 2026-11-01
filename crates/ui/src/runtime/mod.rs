@@ -6,6 +6,11 @@
 //! what changed is the damage, so it is exactly as small as the change,
 //! whatever caused it. Changes inside areas that widgets marked as
 //! feedback or motion go out as such; everything else is content.
+//!
+//! When something covers the bottom of the screen (the on-screen
+//! keyboard), the app is told how much (its insets). A focused widget that
+//! would be under it is scrolled into view, or else the whole app shifts
+//! up: a translation of the frame and of the touches, not a relayout.
 
 use std::task::{Context, Waker};
 use std::time::Duration;
@@ -28,8 +33,11 @@ const _: () = {
     send::<Ui>();
 };
 
-pub struct Ui {
-    root: Element<()>,
+/// Runs a tree whose root publishes `O`: nothing for an app, what was
+/// typed for the keyboard. What it publishes comes out of [`Self::output`].
+pub struct Ui<O: 'static = ()> {
+    root: Element<O>,
+    output: Vec<O>,
     tree: Tree,
     fonts: Fonts,
     size: Size,
@@ -39,6 +47,10 @@ pub struct Ui {
     reveal: bool,
     timers: Vec<(NodeId, Duration)>,
     hints: Vec<(Rect, Kind)>,
+    /// How much of the bottom of the screen is covered.
+    covered: i32,
+    /// How far the app is shifted up, so the focused widget shows.
+    shift: i32,
     dirty: bool,
     /// Something changed beyond the marked areas: paint the whole frame.
     whole: bool,
@@ -49,12 +61,13 @@ pub struct Ui {
     waker: Waker,
 }
 
-impl Ui {
+impl<O: 'static> Ui<O> {
     /// `root` is usually `component(app)`.
-    pub fn new(root: Element<()>, width: i32, height: i32) -> Ui {
+    pub fn new(root: Element<O>, width: i32, height: i32) -> Ui<O> {
         let tree = Tree::new(&root);
         Ui {
             root,
+            output: Vec::new(),
             tree,
             fonts: Fonts::new(),
             size: Size::new(width, height),
@@ -64,6 +77,8 @@ impl Ui {
             reveal: false,
             timers: Vec::new(),
             hints: Vec::new(),
+            covered: 0,
+            shift: 0,
             dirty: true,
             whole: true,
             // Nothing shown yet: the first frame is all damage.
@@ -71,6 +86,40 @@ impl Ui {
             spare: Surface::new(width, height, theme::PAPER),
             waker: Waker::noop().clone(),
         }
+    }
+
+    /// A new root: its props changed. State is kept where the tree still
+    /// matches, as in any render.
+    pub fn set_root(&mut self, root: Element<O>) {
+        self.tree.diff(&root);
+        self.root = root;
+        self.dirty = true;
+        self.whole = true;
+    }
+
+    /// What the root published since the last call.
+    pub fn output(&mut self) -> Vec<O> {
+        std::mem::take(&mut self.output)
+    }
+
+    /// The bottom `covered` pixels of the screen are hidden: the focused
+    /// widget is brought into view above them.
+    pub fn set_insets(&mut self, covered: i32) {
+        if covered == self.covered {
+            return;
+        }
+        self.covered = covered;
+        if covered == 0 {
+            self.shift = 0;
+        }
+        self.reveal = true;
+        self.dirty = true;
+        self.whole = true;
+    }
+
+    /// Drops focus, as tapping empty space does.
+    pub fn blur(&mut self, now: Duration) {
+        self.set_focus(None, false, now);
     }
 
     /// Woken when a task can make progress; then call [`Self::tick`].
@@ -100,13 +149,15 @@ impl Ui {
                 shell: &mut shell,
                 fonts: &mut self.fonts,
                 out: &mut out,
-                origin: Point::default(),
+                // Marked areas come out on screen, where the app is shifted.
+                origin: Point::new(0, -self.shift),
                 target,
                 node: self.tree.id,
                 in_scroll: false,
             };
             self.root.widget().event(&mut self.tree, &mut cx, event)
         };
+        self.output.append(&mut out);
         self.captures = shell.captures;
         self.timers.extend(shell.timers);
         self.hints.extend(shell.hints);
@@ -137,6 +188,7 @@ impl Ui {
     }
 
     pub fn touch(&mut self, touch: Touch, now: Duration) {
+        let touch = Touch { at: Point::new(touch.at.x, touch.at.y + self.shift), ..touch };
         match touch.phase {
             TouchPhase::Down => {
                 let before = self.focus;
@@ -200,8 +252,7 @@ impl Ui {
         for _ in 0..8 {
             let mut changed = false;
             let mut task = Context::from_waker(&self.waker);
-            let mut out = Vec::new();
-            let mut cx = PollCx { task: &mut task, out: &mut out, changed: &mut changed };
+            let mut cx = PollCx { task: &mut task, out: &mut self.output, changed: &mut changed };
             self.root.widget().poll(&mut self.tree, &mut cx);
             if !changed {
                 break;
@@ -226,8 +277,8 @@ impl Ui {
         let c = Constraints::tight(self.size);
         let size = self.root.widget().layout(&mut self.tree, &mut LayoutCx { fonts: &mut self.fonts }, c);
         self.tree.size = size;
-        if std::mem::take(&mut self.reveal) && let Some(f) = self.focus {
-            reveal(&mut self.tree, f);
+        if std::mem::take(&mut self.reveal) {
+            self.bring_into_view();
         }
         let hints = std::mem::take(&mut self.hints);
         if !std::mem::take(&mut self.whole) && !hints.is_empty() {
@@ -242,6 +293,7 @@ impl Ui {
         {
             let mut p = frame.painter();
             p.fill(theme::PAPER);
+            let mut p = p.child(Rect::new(0, -self.shift, self.size.w, self.size.h));
             let mut cx = PaintCx { fonts: &mut self.fonts, focus: self.focus, focus_visible: self.focus_visible };
             self.root.widget().paint(&self.tree, &mut cx, &mut p);
         }
@@ -251,7 +303,23 @@ impl Ui {
     }
 }
 
-impl Ui {
+impl<O: 'static> Ui<O> {
+    /// Scrolls the focused widget into the part of the screen that shows,
+    /// and shifts the app up as far as scrolling falls short.
+    fn bring_into_view(&mut self) {
+        let Some(f) = self.focus else {
+            if self.covered == 0 {
+                self.shift = 0;
+            }
+            return;
+        };
+        // Clear of the cover by a little, when there is one.
+        let room = if self.covered > 0 { theme::SPACE_M } else { 0 };
+        let shows = Rect::new(0, 0, self.size.w, self.size.h - self.covered - room);
+        let Some(at) = reveal(&mut self.tree, f, shows) else { return };
+        self.shift = (at.bottom() - shows.bottom()).clamp(0, self.covered);
+    }
+
     /// Paints only the marked areas again, in the last frame, and returns
     /// what changed in them: for changes that are nothing but feedback or
     /// motion, a stroke or a press, where painting and comparing the whole
@@ -268,6 +336,7 @@ impl Ui {
                     let mut p = self.shown.painter();
                     let mut p = p.clipped(area);
                     p.fill_rect(area, theme::PAPER);
+                    let mut p = p.child(Rect::new(0, -self.shift, self.size.w, self.size.h));
                     let mut cx = PaintCx { fonts: &mut self.fonts, focus: self.focus, focus_visible: self.focus_visible };
                     self.root.widget().paint(&self.tree, &mut cx, &mut p);
                 }

@@ -4,7 +4,7 @@ use std::future::{pending, ready};
 use super::*;
 use crate::component::{Component, Task, Update, component};
 use crate::widget::Keyed;
-use crate::widgets::{button, checkbox, column, list_item, scroll, text, text_input};
+use crate::widgets::{button, checkbox, column, list_item, scroll, space, text, text_input};
 
 const W: i32 = 600;
 const H: i32 = 800;
@@ -456,4 +456,60 @@ fn a_message_paints_the_whole_frame() {
     tap(&mut ui, add, ms(0));
     assert!(ui.whole, "the count changed, outside any marked area");
     render(&mut ui, &mut s);
+}
+
+/// A field 600 px down, 80 px tall or so, in a column or in a scroll
+/// container.
+fn low_field(scrolls: bool) -> Element<()> {
+    let col = column([space(10, 600).into(), text_input("").into(), space(10, 600).into()]);
+    if scrolls { scroll(col).into() } else { col.into() }
+}
+
+#[test]
+fn a_covered_field_shifts_the_app_up_and_back() {
+    let (mut ui, mut s) = start(low_field(false));
+    let field = centre(&ui, 0);
+    tap(&mut ui, field, ms(0));
+    render(&mut ui, &mut s);
+    ui.set_insets(300);
+    let damage = render(&mut ui, &mut s);
+    assert!(!damage.is_empty());
+    let id = ui.focused().unwrap();
+    let bottom = ui.tree.position(id).unwrap().y + ui.tree.find(id).unwrap().size.h;
+    assert!(ui.shift > 0 && bottom - ui.shift <= H - 300 - theme::SPACE_M, "shifted {} with the field ending at {bottom}", ui.shift);
+    // The frame moved: the field's border is where it shows now.
+    let border = |s: &Surface, y: i32| (0..W).any(|x| s.get(x, y) == 0);
+    assert!(border(&s, bottom - 1 - ui.shift) && !border(&s, bottom - 1));
+    // Touches go where things show: tapping the field there keeps it.
+    let shown = Point::new(field.x, field.y - ui.shift);
+    tap(&mut ui, shown, ms(10));
+    assert_eq!(ui.focused(), Some(id));
+    ui.set_insets(0);
+    render(&mut ui, &mut s);
+    assert_eq!(ui.shift, 0);
+    assert!(border(&s, bottom - 1));
+}
+
+#[test]
+fn a_covered_field_in_a_scroll_container_scrolls_instead() {
+    let (mut ui, mut s) = start(low_field(true));
+    let field = centre(&ui, 0);
+    tap(&mut ui, field, ms(0));
+    ui.set_insets(300);
+    render(&mut ui, &mut s);
+    assert_eq!(ui.shift, 0);
+    let id = ui.focused().unwrap();
+    let bottom = ui.tree.position(id).unwrap().y + ui.tree.find(id).unwrap().size.h;
+    assert_eq!(bottom, H - 300 - theme::SPACE_M);
+}
+
+#[test]
+fn a_field_that_shows_moves_nothing() {
+    let (mut ui, mut s) = start(column([text_input("").into()]).into());
+    let field = centre(&ui, 0);
+    tap(&mut ui, field, ms(0));
+    render(&mut ui, &mut s);
+    ui.set_insets(300);
+    assert_eq!(render(&mut ui, &mut s), vec![]);
+    assert_eq!(ui.shift, 0);
 }

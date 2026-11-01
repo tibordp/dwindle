@@ -8,6 +8,7 @@
 //!   components that keep their own state, and the runtime that runs one
 //!   as an app.
 //! - `theme`, `input`: the look, and what input looks like.
+//! - `keyboard`: the on-screen keyboard.
 //!
 //! See `docs/ui.md` for the design.
 
@@ -15,6 +16,7 @@ pub mod component;
 pub mod compositor;
 pub mod geom;
 pub mod input;
+pub mod keyboard;
 pub mod runtime;
 pub mod surface;
 pub mod text;

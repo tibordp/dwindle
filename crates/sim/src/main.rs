@@ -1,7 +1,8 @@
 //! A window on the Mac that behaves like the Kindle's panel, at half size,
-//! running a demo app. The mouse is a finger and the keyboard is a
-//! hardware keyboard; D toggles outlines of each update, coloured by
-//! waveform (DU red, A2 orange, GL16 green, GC16 blue).
+//! running a demo app. The mouse is a finger, and the Mac's keyboard types
+//! too. Ctrl-K says whether a hardware keyboard is attached: while it is,
+//! the on-screen one stays away. Ctrl-D toggles outlines of each update,
+//! coloured by waveform (DU red, A2 orange, GL16 green, GC16 blue).
 //!
 //! `dwindle-sim --script DIR` runs a fixed sequence of input on a fake
 //! clock instead, saving what the panel shows at a few moments as PGM
@@ -16,7 +17,8 @@ use std::time::{Duration, Instant};
 
 use dwindle_ui::compositor::{Compositor, Kind, LayerId, SharedSurface};
 use dwindle_ui::geom::{Point, Rect};
-use dwindle_ui::input::{Key as UiKey, KeyEvent, Modifiers, Touch, TouchPhase};
+use dwindle_ui::input::{Key as UiKey, KeyEvent, Modifiers, Purpose, Touch, TouchPhase};
+use dwindle_ui::keyboard::{self, Typed};
 use dwindle_ui::runtime::Ui;
 use minifb::{InputCallback, Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
 
@@ -33,28 +35,22 @@ fn main() {
     }
 }
 
-/// The app on its layer, showing what it renders.
-struct Screen {
-    c: Compositor<SimPanel>,
-    ui: Ui,
+/// A tree on its layer, showing what it renders.
+struct Shown<O: 'static> {
+    ui: Ui<O>,
     layer: LayerId,
+    area: Rect,
     surface: SharedSurface,
 }
 
-impl Screen {
-    fn new() -> Screen {
-        let mut c = Compositor::new(SimPanel::new(WIDTH, HEIGHT));
-        let (layer, surface) = c.add_layer(c.screen(), 0);
-        let mut ui = Ui::new(demo::app(), WIDTH, HEIGHT);
-        ui.render();
-        surface.lock().unwrap().copy_from(ui.frame(), Rect::new(0, 0, WIDTH, HEIGHT));
-        c.set_visible(layer, true, Kind::Full, Duration::ZERO);
-        Screen { c, ui, layer, surface }
+impl<O: 'static> Shown<O> {
+    fn new(c: &mut Compositor<SimPanel>, root: dwindle_ui::widget::Element<O>, area: Rect, z: i32) -> Shown<O> {
+        let (layer, surface) = c.add_layer(area, z);
+        Shown { ui: Ui::new(root, area.w, area.h), layer, area, surface }
     }
 
-    /// Runs timers and tasks, shows what changed, and moves the panel on.
-    fn step(&mut self, now: Duration) {
-        self.ui.tick(now);
+    /// Renders what changed into the layer and presents it.
+    fn present(&mut self, c: &mut Compositor<SimPanel>, now: Duration) {
         let damage = self.ui.render();
         let mut surface = self.surface.lock().unwrap();
         for (r, _) in &damage {
@@ -64,22 +60,88 @@ impl Screen {
         for kind in [Kind::Content, Kind::Feedback, Kind::Motion] {
             let rects: Vec<Rect> = damage.iter().filter(|(_, k)| *k == kind).map(|(r, _)| *r).collect();
             if !rects.is_empty() {
-                self.c.present(self.layer, &rects, kind, now);
+                c.present(self.layer, &rects, kind, now);
             }
         }
+    }
+}
+
+/// The app, and the on-screen keyboard over it while a field wants one.
+struct Screen {
+    c: Compositor<SimPanel>,
+    app: Shown<()>,
+    keyboard: Shown<Typed>,
+    /// What the keyboard is up for.
+    purpose: Option<Purpose>,
+    /// A hardware keyboard is attached: no on-screen one.
+    hardware: bool,
+    /// The keyboard has the finger.
+    on_keyboard: bool,
+}
+
+impl Screen {
+    fn new() -> Screen {
+        let mut c = Compositor::new(SimPanel::new(WIDTH, HEIGHT));
+        let screen = c.screen();
+        let mut app = Shown::new(&mut c, demo::app(), screen, 0);
+        let area = Rect::new(0, HEIGHT - keyboard::HEIGHT, WIDTH, keyboard::HEIGHT);
+        let keyboard = Shown::new(&mut c, keyboard::keyboard(Purpose::Text), area, 50);
+        app.present(&mut c, Duration::ZERO);
+        c.set_visible(app.layer, true, Kind::Full, Duration::ZERO);
+        Screen { c, app, keyboard, purpose: None, hardware: false, on_keyboard: false }
+    }
+
+    /// Runs timers and tasks, shows what changed, and moves the panel on.
+    fn step(&mut self, now: Duration) {
+        self.app.ui.tick(now);
+        self.app.present(&mut self.c, now);
+        let wants = if self.hardware { None } else { self.app.ui.purpose() };
+        if wants != self.purpose {
+            self.purpose = wants;
+            match wants {
+                Some(p) => {
+                    self.keyboard.ui.set_root(keyboard::keyboard(p));
+                    self.keyboard.present(&mut self.c, now);
+                    self.c.set_visible(self.keyboard.layer, true, Kind::Content, now);
+                    self.app.ui.set_insets(keyboard::HEIGHT);
+                }
+                None => {
+                    self.app.ui.set_insets(0);
+                    self.app.present(&mut self.c, now);
+                    self.c.set_visible(self.keyboard.layer, false, Kind::Content, now);
+                }
+            }
+            self.app.present(&mut self.c, now);
+        }
+        self.keyboard.ui.tick(now);
+        for typed in self.keyboard.ui.output() {
+            match typed {
+                Typed::Key(k) => self.app.ui.key(k, now),
+                Typed::Hide => self.app.ui.blur(now),
+            }
+        }
+        self.keyboard.present(&mut self.c, now);
         self.c.tick(now);
         self.c.panel().advance(now);
     }
 
     fn touch(&mut self, phase: TouchPhase, at: Point, now: Duration) {
-        self.ui.touch(Touch { finger: 0, at, phase }, now);
+        if phase == TouchPhase::Down {
+            self.on_keyboard = self.c.route(at).is_some_and(|(l, _)| l == self.keyboard.layer);
+        }
+        if self.on_keyboard {
+            let a = self.keyboard.area;
+            self.keyboard.ui.touch(Touch { finger: 0, at: Point::new(at.x - a.x, at.y - a.y), phase }, now);
+        } else {
+            self.app.ui.touch(Touch { finger: 0, at, phase }, now);
+        }
     }
 }
 
 /// Characters typed, from the window's text input.
-struct Typed(Rc<RefCell<Vec<char>>>);
+struct Chars(Rc<RefCell<Vec<char>>>);
 
-impl InputCallback for Typed {
+impl InputCallback for Chars {
     fn add_char(&mut self, c: u32) {
         if let Some(c) = char::from_u32(c).filter(|c| !c.is_control()) {
             self.0.borrow_mut().push(c);
@@ -109,7 +171,7 @@ fn window() {
     let mut window = Window::new("dwindle", w, h, WindowOptions::default()).expect("window");
     window.set_target_fps(60);
     let typed = Rc::new(RefCell::new(Vec::new()));
-    window.set_input_callback(Box::new(Typed(typed.clone())));
+    window.set_input_callback(Box::new(Chars(typed.clone())));
     let start = Instant::now();
     let mut screen = Screen::new();
     let mut buffer = vec![0u32; w * h];
@@ -121,16 +183,19 @@ fn window() {
         let shift = window.is_key_down(Key::LeftShift) || window.is_key_down(Key::RightShift);
         let alt = window.is_key_down(Key::LeftAlt) || window.is_key_down(Key::RightAlt);
         for key in window.get_keys_pressed(KeyRepeat::Yes) {
-            if key == Key::D && window.is_key_down(Key::LeftCtrl) {
+            let ctrl = window.is_key_down(Key::LeftCtrl);
+            if key == Key::D && ctrl {
                 outlines = !outlines;
+            } else if key == Key::K && ctrl {
+                screen.hardware = !screen.hardware;
             } else if let Some(k) = special(key) {
                 let mut e = KeyEvent::press(k);
                 e.modifiers = Modifiers { shift, alt, ..Modifiers::default() };
-                screen.ui.key(e, now);
+                screen.app.ui.key(e, now);
             }
         }
         for c in typed.borrow_mut().drain(..) {
-            screen.ui.key(KeyEvent::char(c), now);
+            screen.app.ui.key(KeyEvent::char(c), now);
         }
         let pressed = window.get_mouse_down(MouseButton::Left);
         if let Some((x, y)) = window.get_mouse_pos(MouseMode::Clamp) {
@@ -184,6 +249,8 @@ fn outline(out: &mut [u32], w: usize, h: usize, r: Rect, c: u32) {
 enum Input {
     Touch(TouchPhase, Point),
     Type(&'static str),
+    /// Whether a hardware keyboard is attached.
+    Hardware(bool),
 }
 
 /// Input on a fake clock, saving the panel at moments worth seeing.
@@ -193,7 +260,10 @@ fn script(dir: &str) {
     let press = Point::new(180, 356);
     let field = Point::new(500, 636);
     let list = Point::new(500, 1300);
+    // On the keyboard: h, i, and the key that puts it away.
+    let (h, i, hide) = (Point::new(642, 1184), Point::new(802, 1080), Point::new(216, 1392));
     let events: Vec<(u64, Input)> = vec![
+        (0, Input::Hardware(true)),
         (500, Input::Touch(TouchPhase::Down, press)),
         (700, Input::Touch(TouchPhase::Up, press)),
         (1500, Input::Touch(TouchPhase::Down, field)),
@@ -203,15 +273,36 @@ fn script(dir: &str) {
         (2550, Input::Touch(TouchPhase::Move, Point::new(500, 1150))),
         (2600, Input::Touch(TouchPhase::Move, Point::new(500, 1000))),
         (2650, Input::Touch(TouchPhase::Up, Point::new(500, 1000))),
+        (3700, Input::Hardware(false)),
+        (3700, Input::Touch(TouchPhase::Down, field)),
+        (3700, Input::Touch(TouchPhase::Up, field)),
+        (4400, Input::Touch(TouchPhase::Down, h)),
+        (4450, Input::Touch(TouchPhase::Up, h)),
+        (4500, Input::Touch(TouchPhase::Down, i)),
+        (4550, Input::Touch(TouchPhase::Up, i)),
+        (5300, Input::Touch(TouchPhase::Down, hide)),
+        (5300, Input::Touch(TouchPhase::Up, hide)),
     ];
-    let saves = [(490, "1-start"), (650, "2-pressed"), (1400, "3-clean"), (1750, "4-typed-rough"), (2620, "5-dragging"), (3600, "6-paged")];
+    let saves = [
+        (490, "1-start"),
+        (650, "2-pressed"),
+        (1400, "3-clean"),
+        (1750, "4-typed-rough"),
+        (2620, "5-dragging"),
+        (3600, "6-paged"),
+        (4300, "7-keyboard"),
+        (4420, "8-key-pressed"),
+        (5200, "9-typed"),
+        (6000, "10-hidden"),
+    ];
     let mut events = events.into_iter().peekable();
-    for t in (0..=3600).step_by(10) {
+    for t in (0..=6000).step_by(10) {
         let now = ms(t);
         while let Some((_, e)) = events.next_if(|(at, _)| *at <= t) {
             match e {
                 Input::Touch(phase, at) => screen.touch(phase, at, now),
-                Input::Type(s) => s.chars().for_each(|c| screen.ui.key(KeyEvent::char(c), now)),
+                Input::Type(s) => s.chars().for_each(|c| screen.app.ui.key(KeyEvent::char(c), now)),
+                Input::Hardware(attached) => screen.hardware = attached,
             }
         }
         // Let the scan's thread finish before the list is dragged.

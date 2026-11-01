@@ -163,9 +163,25 @@ part of the screen is covered (its **insets**).
    scrolling. It's a translation, not a relayout.
 3. When the keyboard goes, the app shifts back.
 
-The shift and the keyboard's appearance go out as one refresh. A field that
-isn't covered costs nothing beyond drawing the keyboard. Resizing would
-relayout and repaint every app every time, even when nothing was covered.
+A field that isn't covered costs nothing beyond drawing the keyboard.
+Resizing would relayout and repaint every app every time, even when nothing
+was covered.
+
+How it runs:
+
+- Every frame an app presents says what its focused widget wants from a
+  keyboard (its purpose), if anything. When that changes, the compositor
+  hands the keyboard's task a keyboard for the new purpose.
+- Once the keyboard has painted, its layer is shown and the app is sent its
+  insets. The app scrolls or shifts and presents that as a frame of its
+  own. The two updates don't overlap, so the panel runs them side by side.
+- When the field loses focus (a tap elsewhere, or the keyboard's hide key),
+  the app is sent zero insets first. The keyboard's layer goes once the app
+  has presented, so what shows under it is the app as it now is.
+- The scroll containers bring the field to `SPACE_M` above the keyboard.
+  Whatever they can't, the shift does, up to the keyboard's height.
+- What the keyboard types goes to the app in front as key events; the
+  hide key makes the app drop focus.
 
 ## Input
 
@@ -173,6 +189,13 @@ relayout and repaint every app every time, even when nothing was covered.
 
 - The compositor delivers **raw touches per finger** (down, move, up, with
   positions and timestamps) to the topmost layer under them.
+- The touchscreen's reader corrects two habits of its controller. When one
+  of two fingers lifts, it often reports the other twice for a few dozen
+  milliseconds, a pixel or two apart: a new contact that close to a finger
+  already down is that finger. At times it reports only one contact, so a
+  finger landing as another lifts shows as the first jumping there: a
+  nearly still contact jumping more than 120 px in one report is one finger
+  lifting and another landing. Fast typing on the keyboard depends on both.
 - The toolkit recognizes **tap**, **long-press** (about 500 ms without
   moving), **drag** (past about 35 px, 3 mm) and **fling** (turning pages
   in paged scroll containers). Widgets that want every finger themselves,
@@ -453,21 +476,34 @@ The look will be judged once it can be seen, and is easy to change.
 
 ## The on-screen keyboard
 
-- Full width, five rows of about 100 px. QWERTY to start.
-- Shift capitalizes the next character; a double tap is caps lock. `?123`
-  switches to numbers and symbols.
-- **Layouts follow the purpose hint:** a 3×4 keypad for numbers and PINs;
-  `@` and `.` for email; `/` and `.` for URLs; passwords never capitalize.
-  A **terminal** variant adds Ctrl, Alt, Esc, Tab, arrows, PgUp/PgDn,
-  Home/End and F-keys, with latching modifiers (a double tap locks them);
-  normal fields never get it.
-- **Long-press for accents:** variants appear over the neighbouring keys,
-  inside the keyboard's own area; slide onto one and release.
+- Full width, five rows of 96 px with 8 px gaps (528 px). QWERTY under a
+  row of digits, so passphrases need no page switch.
+- Shift capitalizes the next letter; a double tap (within 400 ms) is caps
+  lock. `?123` switches to a page with every other ASCII symbol.
+- **Layouts follow the purpose hint:** a keypad four keys wide for numbers
+  (with `-`, `.` and `,`) and for PINs (digits only); `@` beside the space
+  bar for email, `/` for URLs; passwords never capitalize.
+  **(planned)** A **terminal** variant adds Ctrl, Alt, Esc, Tab, arrows,
+  PgUp/PgDn, Home/End and F-keys, with latching modifiers (a double tap
+  locks them); normal fields never get it. For now a terminal gets the
+  text layout.
+- **(planned)** **Long-press for accents:** variants appear over the
+  neighbouring keys, inside the keyboard's own area; slide onto one and
+  release.
 - Keys invert with a Feedback update while held and send on release, so
-  sliding off cancels. Backspace repeats when held.
+  sliding off cancels. The gaps between keys count toward the nearest key.
+  Backspace repeats while held: after 500 ms, then every 80 ms.
+- A hide key puts the keyboard away; the field loses focus.
 - A generic keyboard: no automatic capitals, autocorrect or suggestions.
+- It's one widget, laying out and painting its own keys: a press changes one
+  key's rectangle and nothing else, and the keyboard tracks each finger.
+  It runs in a `Ui` whose root publishes what was typed, and gets a new
+  root when the purpose changes.
 - It appears when a widget with a purpose hint gets focus and no hardware
-  keyboard is attached.
+  keyboard is attached. **(planned)** Telling whether one is; on the device
+  there's never one yet.
+- Typed characters show in the field with a Feedback update, like every
+  change the field marks, and are cleaned up once typing pauses.
 - **(open)** The keyboard in a landscape app; for now, landscape apps get no
   on-screen keyboard.
 
@@ -475,7 +511,8 @@ The look will be judged once it can be seen, and is easy to change.
 
 - **The simulator** is a Mac window showing the 1072×1448 screen, scaled.
   The mouse is one finger, and a modifier key adds a second. The Mac's
-  keyboard is a hardware keyboard, with a toggle to pretend there's none.
+  keyboard types too; Ctrl-K says whether it counts as a hardware keyboard,
+  which keeps the on-screen one away.
 - **It behaves like the panel:**
   - each waveform's latency (about 120 ms for DU, 300 ms for GL16, 450 ms
     for GC16);
@@ -505,7 +542,9 @@ The look will be judged once it can be seen, and is easy to change.
 4. ~~The compositor on the device: the EPDC backend, layers, the suspend
    sequence. The existing status and sketch apps ported onto it.~~ Not
    yet: apps opting into a `Suspending` event.
-5. The on-screen keyboard and the app shift.
+5. ~~The on-screen keyboard and the app shift.~~ Not yet: long-press
+   accents, the terminal variant, telling whether a hardware keyboard is
+   attached.
 6. The system sheet.
 7. The first real app: Wi-Fi settings (list networks, enter a passphrase on
    the on-screen keyboard, join).

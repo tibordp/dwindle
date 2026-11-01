@@ -434,38 +434,46 @@ impl<M: 'static> Widget<M> for Scroll<M> {
     }
 }
 
-/// Scrolls the containers above `target` so that it shows: for a focused
-/// field.
-pub fn reveal(tree: &mut Tree, target: crate::widget::NodeId) {
-    fn go(tree: &mut Tree, target: crate::widget::NodeId) -> Option<Rect> {
+/// Scrolls the containers above `target` so that it shows within `shows`
+/// (in `tree`'s coordinates: the part of the screen not covered), the
+/// nearest container first. Returns where it ends up, which may still be
+/// outside `shows` if scrolling couldn't bring it in.
+pub fn reveal(tree: &mut Tree, target: crate::widget::NodeId, shows: Rect) -> Option<Rect> {
+    /// `origin` is `tree`'s top-left corner in the coordinates of `shows`.
+    fn go(tree: &mut Tree, target: crate::widget::NodeId, origin: Point, shows: Rect) -> Option<Rect> {
         let idx = tree.children.iter().position(|c| c.contains(target));
         let rect = match idx {
             None => return (tree.id == target).then(|| Rect::new(0, 0, tree.size.w, tree.size.h)),
             Some(i) => {
                 let c = &mut tree.children[i];
                 let off = c.offset;
-                go(c, target)?.offset(off.x, off.y)
+                go(c, target, Point::new(origin.x + off.x, origin.y + off.y), shows)?.offset(off.x, off.y)
             }
         };
         if let Some(s) = tree.state.downcast_mut::<ScrollState>() {
             let view = tree.size.h;
+            // The part of its view that shows; all of it, if none does.
+            let (mut top, mut bottom) = ((shows.y - origin.y).max(0), (shows.bottom() - origin.y).min(view));
+            if top >= bottom {
+                (top, bottom) = (0, view);
+            }
             let content = &mut tree.children[0];
-            let (top, bottom) = (rect.y, rect.bottom());
             let mut offset = s.offset;
-            if top < 0 {
-                offset += top;
-            } else if bottom > view {
-                offset += bottom - view;
+            if rect.y < top || rect.h > bottom - top {
+                offset += rect.y - top;
+            } else if rect.bottom() > bottom {
+                offset += rect.bottom() - bottom;
             }
             offset = offset.clamp(0, (content.size.h - view).max(0));
             let delta = offset - s.offset;
             s.offset = offset;
+            s.page = offset;
             content.offset = Point::new(0, -offset);
             return Some(rect.offset(0, -delta));
         }
         Some(rect)
     }
-    let _ = go(tree, target);
+    go(tree, target, Point::default(), shows)
 }
 
 #[cfg(test)]
