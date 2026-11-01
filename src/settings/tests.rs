@@ -164,3 +164,19 @@ fn a_hostname_is_one_dns_label() {
         assert!(Hostname::parse(bad).is_err(), "{bad:?}");
     }
 }
+
+#[test]
+fn name_servers_are_addresses_and_auto_is_none() {
+    assert_eq!(Addresses::parse("1.1.1.1 9.9.9.9").unwrap().format(), "1.1.1.1 9.9.9.9");
+    assert_eq!(Addresses::parse("1.1.1.1,2606:4700:4700::1111").unwrap().0.len(), 2);
+    assert_eq!(Addresses::parse("auto").unwrap(), Addresses(Vec::new()));
+    assert_eq!(Addresses(Vec::new()).format(), "auto");
+    assert!(Addresses::parse("dns.example").is_err());
+}
+
+#[cfg(feature = "timezones")]
+#[test]
+fn a_zone_has_to_be_one() {
+    assert_eq!(Zone::parse("Europe/Ljubljana").unwrap().format(), "Europe/Ljubljana");
+    assert!(Zone::parse("Mars/Olympus").is_err());
+}

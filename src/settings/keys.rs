@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use std::borrow::Cow;
 
-use super::{Entry, Hostname, Key};
+#[cfg(feature = "timezones")]
+use super::Zone;
+use super::{Addresses, Entry, Hostname, Key, Text};
 
 pub const LIGHT: Key<u32> = Key::new("/light/level", 1024, "frontlight level when on, 0-4095; it dims to a quarter when idle");
 
@@ -27,6 +29,26 @@ pub const WIFI_PMK: Key<Option<[u8; 32]>> =
 pub const HOSTNAME: Key<Hostname> =
     Key::new("/system/hostname", Hostname(Cow::Borrowed("dwindle")), "what it's called on the network, as NAME.local, and on the screen");
 
+pub const NAMESERVERS: Key<Addresses> =
+    Key::new("/net/nameservers", Addresses(Vec::new()), "name servers to use instead of what Wi-Fi offers, or auto; musl reads the first three");
+
+pub const TIME_SERVER: Key<Text> = Key::new("/time/server", Text(Cow::Borrowed("pool.ntp.org")), "the NTP server to set the clock from, or off");
+
+#[cfg(feature = "timezones")]
+pub const TIME_ZONE: Key<Zone> = Key::new("/time/zone", Zone(Cow::Borrowed("UTC")), "a zone like Europe/Ljubljana, or a TZ string like CET-1CEST,M3.5.0,M10.5.0/3");
+
 pub const WIFI_ENABLED: Key<bool> = Key::new("/wifi/enabled", true, "whether the Wi-Fi radio is on");
 
-pub(super) static ALL: &[&dyn Entry] = &[&HOSTNAME, &LIGHT, &DIM, &SLEEP, &USB_SLEEP, &WIFI_ENABLED, &WIFI_PMK];
+pub(super) static ALL: &[&dyn Entry] = &[
+    &HOSTNAME,
+    &NAMESERVERS,
+    &TIME_SERVER,
+    #[cfg(feature = "timezones")]
+    &TIME_ZONE,
+    &LIGHT,
+    &DIM,
+    &SLEEP,
+    &USB_SLEEP,
+    &WIFI_ENABLED,
+    &WIFI_PMK,
+];

@@ -141,7 +141,7 @@ what they painted to stay up, through suspend too.
   layer. A tap anywhere else closes it and goes no further; so does sleeping,
   so a wake shows the app.
 - It holds, top to bottom:
-  - a status bar: the hostname, the clock (in UTC), a battery bar and
+  - a status bar: the hostname, the clock, a battery bar and
     percentage;
   - the frontlight's brightness, 12 segments to tap or drag along, off at the
     left end, with the light following as the finger moves;

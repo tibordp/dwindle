@@ -7,6 +7,8 @@ pub mod input;
 pub mod log;
 pub mod rng;
 pub mod udc;
+#[cfg(feature = "timezones")]
+pub mod timezone;
 pub mod uevent;
 
 use std::ffi::CString;

@@ -374,7 +374,7 @@ fn status() -> String {
     let read = |p: &str| fs::read_to_string(p).unwrap_or_default();
     let mut out = String::new();
     let _ = writeln!(out, "dwindle {} (pid {})", env!("CARGO_PKG_VERSION"), std::process::id());
-    let _ = writeln!(out, "clock {}", clock::format(clock::now()));
+    let _ = writeln!(out, "clock {}", clock::format_local(clock::now()));
     let up = clock::since_boot().as_secs_f64();
     let _ = writeln!(out, "uptime {up:.1}s ({:.1}s asleep)", (up - sys::log::uptime()).max(0.0));
     if let Ok(b) = power::battery() {
@@ -405,7 +405,10 @@ fn battery() -> std::io::Result<String> {
 
 fn date(arg: Option<&str>) -> std::io::Result<Output> {
     match arg.map(str::parse::<i64>) {
-        None => Ok(Output::ok(format!("{}\n", clock::format(clock::now())))),
+        None => {
+            let now = clock::now();
+            Ok(Output::ok(format!("{}\n{}\n", clock::format_local(now), clock::format(now))))
+        }
         Some(Ok(t)) => {
             let before = clock::now();
             clock::set(t)?;

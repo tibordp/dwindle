@@ -103,10 +103,10 @@ fn lines() -> Vec<String> {
     let mut lines = Vec::new();
     #[cfg(not(feature = "persistence"))]
     lines.push(format!("ssh root@{}, password {}", net::KINDLE_IP, crate::admin::ssh::password()));
-    let now = clock::Civil::from_unix(clock::now());
+    let now = clock::local(clock::now());
     lines.push(format!(
-        "{:04}-{:02}-{:02} {:02}:{:02} UTC",
-        now.year, now.month, now.day, now.hour, now.minute
+        "{:04}-{:02}-{:02} {:02}:{:02} {}",
+        now.civil.year, now.civil.month, now.civil.day, now.civil.hour, now.civil.minute, now.zone
     ));
     lines.push(match power::battery() {
         Ok(b) => format!("battery {}% {} {:.2} V", b.capacity, b.status.to_lowercase(), b.voltage_mv as f32 / 1000.0),

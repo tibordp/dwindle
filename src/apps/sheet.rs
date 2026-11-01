@@ -65,8 +65,8 @@ struct Page {
 impl Page {
     fn read(&mut self) {
         self.hostname = net::hostname();
-        let now = clock::Civil::from_unix(clock::now());
-        self.time = format!("{:02}:{:02} UTC", now.hour, now.minute);
+        let now = clock::local(clock::now());
+        self.time = format!("{:02}:{:02} {}", now.civil.hour, now.civil.minute, now.zone);
         self.battery = power::battery().ok().map(|b| (b.capacity, b.status == "Charging"));
         self.max_light = backlight::max().unwrap_or(4095);
         self.light = step_of(settings::get(&keys::LIGHT), self.max_light);

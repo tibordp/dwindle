@@ -6,6 +6,8 @@
 pub mod dhcp;
 pub mod mdns;
 pub mod netlink;
+pub mod resolver;
+pub mod sntp;
 pub mod wifi;
 
 use std::io;

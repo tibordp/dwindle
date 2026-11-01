@@ -19,6 +19,7 @@ pub mod keys;
 mod store;
 
 use std::borrow::Cow;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -68,6 +69,58 @@ impl Type for Hostname {
             return Err(format!("{text:?} isn't a host name: up to 63 letters, digits and hyphens, not at either end"));
         }
         Ok(Hostname(Cow::Owned(text.to_owned())))
+    }
+
+    fn format(&self) -> String {
+        self.0.clone().into_owned()
+    }
+}
+
+/// Any text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Text(pub Cow<'static, str>);
+
+impl Type for Text {
+    fn parse(text: &str) -> Result<Text, String> {
+        Ok(Text(Cow::Owned(text.to_owned())))
+    }
+
+    fn format(&self) -> String {
+        self.0.clone().into_owned()
+    }
+}
+
+/// Name servers' addresses, separated by spaces or commas; `auto` for none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Addresses(pub Vec<IpAddr>);
+
+impl Type for Addresses {
+    fn parse(text: &str) -> Result<Addresses, String> {
+        if text == "auto" {
+            return Ok(Addresses(Vec::new()));
+        }
+        let word = |w: &str| w.parse().map_err(|_| format!("{w:?} isn't an IP address"));
+        text.split([' ', ',']).filter(|w| !w.is_empty()).map(word).collect::<Result<_, _>>().map(Addresses)
+    }
+
+    fn format(&self) -> String {
+        if self.0.is_empty() {
+            return "auto".to_owned();
+        }
+        self.0.iter().map(IpAddr::to_string).collect::<Vec<_>>().join(" ")
+    }
+}
+
+/// A time zone: a name in the tz database, or a POSIX TZ string.
+#[cfg(feature = "timezones")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Zone(pub Cow<'static, str>);
+
+#[cfg(feature = "timezones")]
+impl Type for Zone {
+    fn parse(text: &str) -> Result<Zone, String> {
+        crate::sys::timezone::parse(text)?;
+        Ok(Zone(Cow::Owned(text.to_owned())))
     }
 
     fn format(&self) -> String {

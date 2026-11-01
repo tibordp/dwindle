@@ -23,6 +23,7 @@ feature, new or existing. If so, it has to manage without whatever's left out.
 | `persistence` | `/var/local` isn't mounted. Settings live in memory, at their defaults. The log is memory and the kernel's. No entropy seed, and no `authorized_keys`. |
 | `apps` | Only the status page. No launcher, Sketch or showcase. |
 | `sleep` | It never suspends. |
+| `timezones` | Everything's UTC, and the tz database isn't in the binary. |
 
 As a backstop, `scripts/kindle.sh build` fails if the recovery binary mentions
 `/var/local` or `authorized_keys`.
@@ -34,6 +35,7 @@ As a backstop, `scripts/kindle.sh build` fails if the recovery binary mentions
 | The binary | the root filesystem | nothing runs |
 | USB and panel modules | `/lib/modules` on the root filesystem | loaded optimistically: logged, and it carries on without |
 | Wi-Fi modules and firmware | the root filesystem, `/opt/ar6k` | no Wi-Fi |
+| `/etc/resolv.conf`, a symlink into `/var/run` | the root filesystem | no name lookups |
 | The waveform | nothing of ours: see below | |
 
 ## The waveform, and what runs before us

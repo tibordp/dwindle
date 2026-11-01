@@ -1,5 +1,6 @@
 //! Wall-clock time. The kernel sets the system clock from `rtc0` (the PMIC's
-//! RTC) at boot; [`set`] updates both. Everything is UTC.
+//! RTC) at boot; [`set`] updates both. Those and the log are UTC; [`local`] is
+//! what's shown.
 
 use std::fs::File;
 use std::io;
@@ -34,6 +35,11 @@ fn clock(id: libc::clockid_t) -> Duration {
 /// Seconds since the Unix epoch.
 pub fn now() -> i64 {
     clock(libc::CLOCK_REALTIME).as_secs() as i64
+}
+
+/// Time since the Unix epoch, to the nanosecond.
+pub fn now_precise() -> Duration {
+    clock(libc::CLOCK_REALTIME)
 }
 
 /// Time since boot, including time spent suspended (unlike
@@ -85,9 +91,38 @@ pub fn format(t: i64) -> String {
     format!("{} UTC", Civil::from_unix(t))
 }
 
+/// A moment as it's shown here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Local {
+    pub civil: Civil,
+    /// What the time zone is called then: `CET`, `UTC`.
+    pub zone: String,
+}
+
+/// Unix time `t` in the time zone set.
+pub fn local(t: i64) -> Local {
+    #[cfg(feature = "timezones")]
+    let (offset, zone) = super::timezone::at(t);
+    #[cfg(not(feature = "timezones"))]
+    let (offset, zone) = (0, "UTC".to_owned());
+    Local { civil: Civil::from_unix(t + offset as i64), zone }
+}
+
+/// `2026-10-30 23:09:03 CET`.
+pub fn format_local(t: i64) -> String {
+    let l = local(t);
+    format!("{} {}", l.civil, l.zone)
+}
+
 /// Sets the system clock and the RTC to `t` (Unix seconds).
 pub fn set(t: i64) -> io::Result<()> {
-    let ts = libc::timespec { tv_sec: t as _, tv_nsec: 0 };
+    set_precise(Duration::from_secs(t.max(0) as u64))
+}
+
+/// Sets the system clock to `t` since the Unix epoch, and the RTC to the second.
+pub fn set_precise(t: Duration) -> io::Result<()> {
+    let ts = libc::timespec { tv_sec: t.as_secs() as _, tv_nsec: t.subsec_nanos() as _ };
+    let t = t.as_secs() as i64;
     if unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &ts) } < 0 {
         return Err(io::Error::last_os_error());
     }

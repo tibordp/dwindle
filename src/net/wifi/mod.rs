@@ -640,6 +640,7 @@ impl Radio {
     /// No more lease for the link, and no address on it.
     fn link_down(&mut self) {
         LINK.send_replace(None);
+        net::resolver::lease(&[]);
         if let Err(e) = net::clear_address(IFNAME) {
             log!("wifi: clearing address: {e}");
         }
@@ -856,6 +857,7 @@ impl Radio {
 
     fn apply(&self, lease: &Lease) -> io::Result<()> {
         net::configure(IFNAME, lease.ip, lease.mask)?;
+        net::resolver::lease(&lease.dns);
         if let Some(router) = lease.router {
             net::add_default_route(IFNAME, router)?;
         }

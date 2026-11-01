@@ -13,6 +13,7 @@ default-members = ["."]
 aes = "0.9"
 dwindle-ui = { path = "crates/ui" }
 hmac = "0.13"
+jiff-tzdb = { version = "0.1", optional = true }
 libc = "0.2"
 russh = { version = "0.65", default-features = false, features = ["ring"] }
 russh-sftp = "3"
@@ -20,11 +21,12 @@ sha1 = "0.11"
 sha2 = "0.11"
 socket2 = { version = "0.6", features = ["all"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros", "fs"] }
+tz-rs = { version = "0.7", optional = true }
 
 # What the main build has beyond recovery, which is the build without them:
 # scripts/kindle.sh recovery, docs/recovery.md.
 [features]
-default = ["apps", "persistence", "sleep"]
+default = ["apps", "persistence", "sleep", "timezones"]
 # Everything kept on /var/local: settings, log files, the entropy seed, the SSH
 # host key and authorized_keys.
 persistence = []
@@ -32,6 +34,8 @@ persistence = []
 apps = []
 # Suspending, whether asked for or when idle.
 sleep = []
+# Showing local time, with the tz database built in. Without it, everything's UTC.
+timezones = ["dep:jiff-tzdb", "dep:tz-rs"]
 
 [profile.release]
 panic = "abort"

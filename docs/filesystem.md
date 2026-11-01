@@ -39,7 +39,12 @@ The initramfs runs first and its `/init` is Amazon's `bin/recovery-util`: see
 rewrite it, so repartitioning has to reckon with it.
 
 Mounted at boot besides: `proc` on `/proc`, `sysfs` on `/sys`, a `tmpfs`
-on `/dev` (mode 755), populated by dwindle (there is no devtmpfs).
+on `/dev` (mode 755), populated by dwindle (there is no devtmpfs), and a `tmpfs`
+on `/var/run`.
+
+`/var/run/resolv.conf` is written there from the Wi-Fi lease or
+`/net/nameservers`, and `/etc/resolv.conf` on the root is a symlink to it, which
+musl reads for each name lookup, along with `/etc/hosts` and `/etc/services`.
 
 ## Root filesystem (p1)
 
