@@ -9,29 +9,40 @@
 use std::any::Any;
 
 use crate::geom::{Point, Rect};
-use crate::input::{Touch, TouchPhase};
-use crate::surface::{Painter, Surface};
+use crate::input::{Finger, Touch, TouchPhase};
+use crate::surface::{Grey, Painter, Surface};
 use crate::theme;
 use crate::widget::{Constraints, Event, EventCx, LayoutCx, PaintCx, Size, Status, Tree, Widget, for_me};
 
-/// Lines are this thick.
-const PEN: i32 = 8;
-/// The touchscreen tracks this many fingers.
-const FINGERS: usize = 10;
 
-pub struct Sketchpad;
+pub struct Sketchpad {
+    width: i32,
+    grey: Grey,
+}
 
 /// Fills the space it gets with paper to draw on. What's drawn stays as
 /// long as the widget does, and goes when its size changes.
 pub fn sketchpad() -> Sketchpad {
-    Sketchpad
+    Sketchpad { width: 8, grey: theme::INK }
+}
+
+impl Sketchpad {
+    /// Lines from now on are this wide.
+    pub fn pen(self, width: i32) -> Sketchpad {
+        Sketchpad { width, grey: theme::INK }
+    }
+
+    /// Lines from now on take away what's drawn, this wide.
+    pub fn eraser(self, width: i32) -> Sketchpad {
+        Sketchpad { width, grey: theme::PAPER }
+    }
 }
 
 #[derive(Default)]
 struct Pad {
     drawing: Option<Surface>,
     /// Where each finger was at its last report, while it is down.
-    pens: [Option<Point>; FINGERS],
+    pens: Vec<(Finger, Point)>,
 }
 
 impl<M: 'static> Widget<M> for Sketchpad {
@@ -61,24 +72,27 @@ impl<M: 'static> Widget<M> for Sketchpad {
         let pad: &mut Pad = tree.state_mut();
         let Some(drawing) = pad.drawing.as_mut() else { return Status::Ignored };
         match *event {
-            Event::Touch(Touch { finger, at, phase }) if (finger as usize) < FINGERS => {
-                let pen = &mut pad.pens[finger as usize];
-                let from = match (phase, *pen) {
+            Event::Touch(Touch { finger, at, phase }) => {
+                let pen = pad.pens.iter().position(|(f, _)| *f == finger);
+                let from = match (phase, pen) {
                     (TouchPhase::Down, _) => {
                         cx.capture(finger);
                         at
                     }
-                    (_, Some(from)) => from,
+                    (_, Some(i)) => pad.pens[i].1,
                     (_, None) => return Status::Ignored,
                 };
-                *pen = (phase != TouchPhase::Up).then_some(at);
-                drawing.painter().solid_line(from, at, PEN, theme::INK);
-                let r = PEN / 2 + 1;
+                pad.pens.retain(|(f, _)| *f != finger);
+                if phase != TouchPhase::Up {
+                    pad.pens.push((finger, at));
+                }
+                drawing.painter().solid_line(from, at, self.width, self.grey);
+                let r = self.width / 2 + 1;
                 cx.feedback(Rect::from_corners(from.x.min(at.x) - r, from.y.min(at.y) - r, from.x.max(at.x) + r + 1, from.y.max(at.y) + r + 1));
                 Status::Handled
             }
-            Event::Cancel(finger) if (finger as usize) < FINGERS => {
-                pad.pens[finger as usize] = None;
+            Event::Cancel(finger) => {
+                pad.pens.retain(|(f, _)| *f != finger);
                 Status::Handled
             }
             _ => Status::Ignored,

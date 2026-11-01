@@ -160,11 +160,12 @@ pub struct Button<M> {
     label: String,
     on_press: Option<M>,
     primary: bool,
+    small: bool,
     enabled: bool,
 }
 
 pub fn button<M: Clone + Send + 'static>(label: impl Into<String>) -> Button<M> {
-    Button { label: label.into(), on_press: None, primary: false, enabled: true }
+    Button { label: label.into(), on_press: None, primary: false, small: false, enabled: true }
 }
 
 impl<M: Clone + Send + 'static> Button<M> {
@@ -179,6 +180,12 @@ impl<M: Clone + Send + 'static> Button<M> {
         self
     }
 
+    /// Smaller text and margins, for out of the way; as easy to hit.
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
@@ -190,7 +197,8 @@ impl<M: Clone + Send + 'static> Button<M> {
 
     fn style(&self, pressed: bool) -> TextStyle {
         let ink = if !self.live() { theme::MID } else { colours(pressed, self.primary).1 };
-        TextStyle { grey: ink, ..theme::body().bold() }
+        let size = if self.small { theme::small() } else { theme::body() };
+        TextStyle { grey: ink, ..size.bold() }
     }
 }
 
@@ -213,7 +221,8 @@ impl<M: Clone + Send + 'static> Widget<M> for Button<M> {
         let s: &mut ButtonState = tree.state_mut();
         let pressed = s.press.shown;
         let label = cx.fonts.layout(&[Span::new(&self.label, self.style(pressed))], None, Some(1));
-        let size = Size::new(label.width() + 2 * theme::SPACE_L, (label.height() + 2 * theme::SPACE_S).max(theme::TOUCH));
+        let margin = if self.small { theme::SPACE_M } else { theme::SPACE_L };
+        let size = Size::new(label.width() + 2 * margin, (label.height() + 2 * theme::SPACE_S).max(theme::TOUCH));
         s.label = Some((pressed, label));
         c.constrain(size)
     }

@@ -169,9 +169,10 @@ what they painted to stay up, through suspend too.
 By default, an app's last picture simply stays up. The compositor runs the
 suspend sequence as a sleep step:
 
-1. Apps that asked for it get a `Suspending` event and a short deadline
-   (about 500 ms) to paint something of their own. One that misses it is
-   skipped.
+1. An app in front that asked for it (`repaints_for_sleep`) sees `sleeping`
+   turn true, and has 500 ms to paint something of its own; the sequence goes
+   on once it has presented, or at the deadline. The sketch app takes its
+   toolbar away like this, to leave just the drawing, a picture in a frame.
 2. Rough regions are cleaned up, so nothing stays jagged for the hours the
    screen may sit asleep.
 3. If the app opted in (a flag set in advance, not a round trip at suspend
@@ -182,8 +183,9 @@ suspend sequence as a sleep step:
 
 Quiet wakes for timers touch nothing. A full wake hides the zzz and shows
 everything with one full refresh, which also clears whatever the panel
-went through while asleep; then apps get `Resumed`.
-**(planned)** The `Suspending` event and `Resumed`.
+went through while asleep. `sleeping` turns false as it starts, and that
+refresh waits for the app that repainted, so it's back to its usual self in
+the same flash.
 
 ### The keyboard and the app underneath
 
@@ -390,7 +392,7 @@ fn scan(state: &mut State) -> Task<Msg> {
 ### Widgets for the MVP
 
 Text (rich), button, icon button, checkbox, text field (single line), list
-item, slider, meter, row, column, grid, expand, space, rule, scroll container
+item, slider, meter, row, column, grid, corner, expand, space, rule, scroll container
 (paged), modal dialogs, and a sketchpad (fingers drawing). **(planned)** A general canvas (raw touches
 and drawing).
 
@@ -602,8 +604,7 @@ The look will be judged once it can be seen, and is easy to change.
    yet: subscriptions, skipping unchanged props. The canvas is a
    sketchpad for now.
 4. ~~The compositor on the device: the EPDC backend, layers, the suspend
-   sequence. The existing status and sketch apps ported onto it.~~ Not
-   yet: apps opting into a `Suspending` event.
+   sequence. The existing status and sketch apps ported onto it.~~
 5. ~~The on-screen keyboard and the app shift.~~ Not yet: long-press
    accents, the terminal variant, telling whether a hardware keyboard is
    attached.

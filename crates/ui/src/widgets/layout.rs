@@ -176,6 +176,30 @@ impl<M: 'static> Widget<M> for Expand<M> {
     }
 }
 
+/// A widget filling its space, with another over its top right corner.
+pub struct Corner<M> {
+    /// The content, and what's over it.
+    children: [Element<M>; 2],
+}
+
+pub fn corner<M: 'static>(content: impl Into<Element<M>>, over: impl Into<Element<M>>) -> Corner<M> {
+    Corner { children: [content.into(), over.into()] }
+}
+
+impl<M: 'static> Widget<M> for Corner<M> {
+    fn children(&self) -> &[Element<M>] {
+        &self.children
+    }
+
+    fn layout(&self, tree: &mut Tree, cx: &mut LayoutCx, c: Constraints) -> Size {
+        let size = c.constrain(c.max);
+        layout_child(&self.children[0], &mut tree.children[0], cx, Constraints::tight(size));
+        let over = layout_child(&self.children[1], &mut tree.children[1], cx, Constraints::loose(size));
+        tree.children[1].offset = Point::new(size.w - over.w - theme::SPACE_M, theme::SPACE_M);
+        size
+    }
+}
+
 /// Empty space.
 pub struct Space {
     size: Size,

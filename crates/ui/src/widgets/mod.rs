@@ -13,7 +13,7 @@ pub use self::controls::{
 pub use self::dialog::{Dialog, Modal, dialog, modal};
 pub use self::icon::{Icon, IconButton, icon_button};
 pub use self::layout::{
-    Align, Expand, Flex, Grid, Rule, SLOP, Scroll, Space, Track, column, expand, grid, reveal, row, rule, scroll, space,
+    Align, Corner, Expand, Flex, Grid, Rule, SLOP, Scroll, Space, Track, column, corner, expand, grid, reveal, row, rule, scroll, space,
 };
 pub use self::level::{Meter, Slider, meter, slider};
 pub use self::sketchpad::{Sketchpad, sketchpad};
@@ -34,7 +34,7 @@ macro_rules! into_element {
 pub trait Any {}
 impl<T> Any for T {}
 
-into_element!(Any: Text, Space, Rule, Sketchpad, Checkbox<M>, Flex<M>, Expand<M>, Grid<M>, Scroll<M>, Modal<M>, Meter);
+into_element!(Any: Text, Space, Rule, Sketchpad, Checkbox<M>, Flex<M>, Expand<M>, Grid<M>, Scroll<M>, Modal<M>, Meter, Corner<M>);
 /// What a widget holding a message to send needs of it.
 pub trait Message: Clone + Send {}
 impl<T: Clone + Send> Message for T {}

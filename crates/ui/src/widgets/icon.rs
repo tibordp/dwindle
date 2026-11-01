@@ -16,6 +16,10 @@ pub enum Icon {
     Wifi { on: bool, connected: bool },
     Gear,
     Power,
+    /// A pen stroke this wide.
+    Pen(i32),
+    Eraser,
+    Trash,
 }
 
 const STROKE: i32 = 5;
@@ -66,6 +70,26 @@ impl Icon {
                 arc(p, c, 24.0, PI / 5.0, 2.0 * PI - PI / 5.0, ink);
                 p.line(at(0, -30), at(0, -4), STROKE, ink);
             }
+            Icon::Pen(width) => p.line(at(-18, 18), at(18, -18), width, ink),
+            Icon::Eraser => {
+                // A block on a slant, with its tip marked off.
+                let (a, b, c2, d) = (at(-26, 4), at(-4, -24), at(26, 0), at(4, 28));
+                for (from, to) in [(a, b), (b, c2), (c2, d), (d, a)] {
+                    p.line(from, to, STROKE, ink);
+                }
+                p.line(at(-11, 16), at(11, -12), STROKE, ink);
+            }
+            Icon::Trash => {
+                p.line(at(-24, -16), at(24, -16), STROKE, ink);
+                p.line(at(-9, -16), at(-9, -25), STROKE, ink);
+                p.line(at(-9, -25), at(9, -25), STROKE, ink);
+                p.line(at(9, -25), at(9, -16), STROKE, ink);
+                p.line(at(-17, -16), at(-13, 26), STROKE, ink);
+                p.line(at(-13, 26), at(13, 26), STROKE, ink);
+                p.line(at(13, 26), at(17, -16), STROKE, ink);
+                p.line(at(-5, -6), at(-4, 16), STROKE - 1, ink);
+                p.line(at(5, -6), at(4, 16), STROKE - 1, ink);
+            }
         }
     }
 }
@@ -75,11 +99,12 @@ pub struct IconButton<M> {
     icon: Icon,
     on_press: Option<M>,
     lit: bool,
+    small: bool,
     enabled: bool,
 }
 
 pub fn icon_button<M: Clone + Send + 'static>(icon: Icon) -> IconButton<M> {
-    IconButton { icon, on_press: None, lit: false, enabled: true }
+    IconButton { icon, on_press: None, lit: false, small: false, enabled: true }
 }
 
 impl<M: Clone + Send + 'static> IconButton<M> {
@@ -90,6 +115,12 @@ impl<M: Clone + Send + 'static> IconButton<M> {
 
     pub fn lit(mut self, lit: bool) -> Self {
         self.lit = lit;
+        self
+    }
+
+    /// The smallest that's still easy to hit.
+    pub fn small(mut self) -> Self {
+        self.small = true;
         self
     }
 
@@ -113,7 +144,8 @@ impl<M: Clone + Send + 'static> Widget<M> for IconButton<M> {
     }
 
     fn layout(&self, _: &mut Tree, _: &mut LayoutCx, c: Constraints) -> Size {
-        c.constrain(Size::new(theme::ROW, theme::ROW))
+        let side = if self.small { theme::TOUCH } else { theme::ROW };
+        c.constrain(Size::new(side, side))
     }
 
     fn paint(&self, tree: &Tree, cx: &mut PaintCx, p: &mut Painter) {

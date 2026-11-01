@@ -24,7 +24,7 @@ pub mod touch;
 
 use std::io;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use std::task::{Wake, Waker};
 use std::time::Duration;
 
@@ -53,10 +53,16 @@ pub struct App {
     pub root: fn() -> Element<()>,
     /// Shows "zzz" in a corner while the system sleeps.
     pub zzz: bool,
+    /// Paints something else for while the system sleeps, going by
+    /// [`sleeping`]: the panel waits for that before it's left alone, and on
+    /// waking for the app's usual self.
+    pub repaints_for_sleep: bool,
 }
 
 /// The corner the zzz sits in.
 const ZZZ: Rect = Rect::new(1072 - 150, 16, 134, 64);
+/// How long an app gets to paint for sleep.
+const SLEEP_PAINT: Duration = Duration::from_millis(500);
 
 /// An update waiting to be sent: its rectangle's pixels, as composed.
 struct Queued {
@@ -213,6 +219,8 @@ enum Msg {
 
 static TX: OnceLock<Sender<Msg>> = OnceLock::new();
 static NAMES: OnceLock<Vec<&'static str>> = OnceLock::new();
+/// Whether the system is going to sleep or asleep, for the apps.
+static SLEEPING: LazyLock<watch::Sender<bool>> = LazyLock::new(|| watch::channel(false).0);
 
 /// Wakes an app's task when one of its component tasks can make progress.
 struct Woken(Notify);
@@ -337,6 +345,7 @@ struct Layer {
     input: tmpsc::UnboundedSender<Input<()>>,
     shown: watch::Sender<bool>,
     zzz: bool,
+    repaints_for_sleep: bool,
 }
 
 struct Keyboard {
@@ -377,6 +386,9 @@ struct Host {
     opened: u64,
     power: Overlay,
     edge: TopEdge,
+    /// The system is about to sleep, once the app in front has painted for
+    /// it, or by this time: who to tell when the panel is ready.
+    going_down: Option<(Sender<()>, Duration)>,
     /// The layer each finger went down on, and where that layer is.
     fingers: Vec<(u32, LayerId, Point)>,
 }
@@ -411,7 +423,7 @@ pub fn run(fb_path: &str, touch_path: &'static str, apps: Vec<App>, runtime: tok
         let (input, rx) = tmpsc::unbounded_channel();
         let (shown, shown_rx) = watch::channel(index == 0);
         runtime.spawn(ui_task(Who::App(index), (app.root)(), surface, rx, shown_rx, tx.clone(), |()| None));
-        layers.push(Layer { id, input, shown, zzz: app.zzz });
+        layers.push(Layer { id, input, shown, zzz: app.zzz, repaints_for_sleep: app.repaints_for_sleep });
     }
     let area = Rect::new(0, h - keyboard::HEIGHT, w, keyboard::HEIGHT);
     let (id, surface) = c.add_layer(area, 50);
@@ -424,7 +436,7 @@ pub fn run(fb_path: &str, touch_path: &'static str, apps: Vec<App>, runtime: tok
     let power = Overlay::start(&mut c, &runtime, Who::Power, sheet::power_menu(), Rect::new((w - pw) / 2, (h - ph) / 2, pw, ph), &tx);
     let zzz = c.add_layer(ZZZ, 100);
     let edge = TopEdge::default();
-    let mut host = Host { c, mode, apps: layers, front: 0, zzz, keyboard, sheet, opened: 0, power, edge, fingers: Vec::new() };
+    let mut host = Host { c, mode, apps: layers, front: 0, zzz, keyboard, sheet, opened: 0, power, edge, going_down: None, fingers: Vec::new() };
     if let Some(first) = host.apps.first().map(|a| a.id) {
         host.c.set_visible(first, true, Kind::Full);
         host.c.wait_for(&[first], clock::since_boot());
@@ -437,7 +449,12 @@ impl Host {
     fn run(&mut self, rx: Receiver<Msg>) {
         loop {
             let now = clock::since_boot();
-            let msg = match self.c.tick(now) {
+            if self.going_down.as_ref().is_some_and(|(_, by)| now >= *by) {
+                self.ready_for_sleep(now);
+            }
+            let next = self.c.tick(now);
+            let next = [next, self.going_down.as_ref().map(|(_, by)| *by)].into_iter().flatten().min();
+            let msg = match next {
                 Some(at) => match rx.recv_timeout(at.saturating_sub(now)) {
                     Ok(m) => m,
                     Err(RecvTimeoutError::Timeout) => continue,
@@ -480,6 +497,9 @@ impl Host {
                 }
                 if who == Who::App(self.front) {
                     self.keyboard_for(purpose, now);
+                    if self.going_down.is_some() {
+                        self.ready_for_sleep(now);
+                    }
                 }
             }
             Msg::System(action) => self.system(action, now),
@@ -523,11 +543,22 @@ impl Host {
                 let _ = reply.send(dump_pgm(&self.c.panel().screen, &path));
             }
             Msg::Suspend(done) => {
-                self.suspend(now);
-                let _ = done.send(());
+                self.close_sheet();
+                self.going_down = Some((done, now));
+                if self.apps[self.front].repaints_for_sleep {
+                    self.going_down = self.going_down.take().map(|(done, _)| (done, now + SLEEP_PAINT));
+                    SLEEPING.send_replace(true);
+                } else {
+                    self.ready_for_sleep(now);
+                }
             }
             Msg::Resume => {
                 self.c.set_visible(self.zzz.0, false, Kind::Content);
+                SLEEPING.send_replace(false);
+                let front = &self.apps[self.front];
+                if front.repaints_for_sleep {
+                    self.c.wait_for(&[front.id], now);
+                }
                 self.c.release(now);
             }
         }
@@ -705,8 +736,8 @@ impl Host {
     /// Before the system sleeps: rough regions cleaned up, the zzz if the
     /// app asked for it, the panel finished, and then left alone until the
     /// wake, which shows everything again with a flash.
-    fn suspend(&mut self, now: Duration) {
-        self.close_sheet();
+    fn ready_for_sleep(&mut self, now: Duration) {
+        let Some((done, _)) = self.going_down.take() else { return };
         if self.apps.get(self.front).is_some_and(|a| a.zzz) {
             let (id, surface) = self.zzz.clone();
             paint_zzz(&mut surface.lock().unwrap());
@@ -716,6 +747,7 @@ impl Host {
         self.c.panel().wait_idle();
         // Whatever apps paint from here on waits for the wake.
         self.c.hold();
+        let _ = done.send(());
     }
 }
 
@@ -807,6 +839,12 @@ pub async fn apps() -> io::Result<(Vec<&'static str>, &'static str)> {
 /// The apps' names.
 pub fn names() -> Vec<&'static str> {
     NAMES.get().cloned().unwrap_or_default()
+}
+
+/// Whether the system is going to sleep or asleep. An app with
+/// [`App::repaints_for_sleep`] paints for it as this changes.
+pub fn sleeping() -> watch::Receiver<bool> {
+    SLEEPING.subscribe()
 }
 
 /// Opens the system sheet, or closes it.

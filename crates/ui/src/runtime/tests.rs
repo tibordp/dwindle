@@ -700,3 +700,88 @@ fn a_slider_follows_a_finger_and_marks_only_itself() {
     touch(&mut ui, TouchPhase::Up, Point::new(W + 30, 40), ms(30));
     assert_eq!(value(&ui), 10);
 }
+
+#[test]
+fn a_sketchpad_draws_with_any_finger_and_each_its_own_line() {
+    let (mut ui, mut s) = start(crate::widgets::sketchpad().into());
+    // Fingers are numbered up from boot, without limit.
+    let line = |ui: &mut Ui, finger: u32, y: i32| {
+        ui.touch(Touch { finger, at: Point::new(100, y), phase: TouchPhase::Down }, ms(0));
+        ui.touch(Touch { finger, at: Point::new(300, y), phase: TouchPhase::Move }, ms(10));
+    };
+    line(&mut ui, 1000, 100);
+    line(&mut ui, 70000, 300);
+    let damage = render(&mut ui, &mut s);
+    assert!(damage.iter().all(|(_, k)| *k == Kind::Feedback), "{damage:?}");
+    assert_eq!((s.get(200, 100), s.get(200, 300), s.get(200, 200)), (theme::INK, theme::INK, theme::PAPER));
+    ui.touch(Touch { finger: 1000, at: Point::new(300, 500), phase: TouchPhase::Up }, ms(20));
+    render(&mut ui, &mut s);
+    assert_eq!(s.get(300, 400), theme::INK, "on to where it lifted");
+    // Lifted, it draws no more; the other still does.
+    ui.touch(Touch { finger: 1000, at: Point::new(500, 700), phase: TouchPhase::Move }, ms(30));
+    ui.touch(Touch { finger: 70000, at: Point::new(500, 300), phase: TouchPhase::Move }, ms(30));
+    render(&mut ui, &mut s);
+    assert_eq!((s.get(400, 300), s.get(400, 600)), (theme::INK, theme::PAPER));
+}
+
+/// A sketchpad that starts afresh when told, with a button in its corner.
+struct Clears;
+
+impl Component for Clears {
+    type State = u32;
+    type Msg = ();
+    type Out = ();
+
+    fn update(&self, cleared: &mut u32, _: ()) -> Update<(), ()> {
+        *cleared += 1;
+        Update::none()
+    }
+
+    fn view(&self, cleared: &u32) -> Element<()> {
+        let pad = Element::from(crate::widgets::sketchpad()).key(*cleared);
+        crate::widgets::corner(pad, button("Clear").small().on_press(())).into()
+    }
+}
+
+#[test]
+fn a_corner_widget_takes_its_touches_and_the_rest_reach_what_is_under_it() {
+    let (mut ui, mut s) = start(component(Clears));
+    let clear = centre(&ui, 0);
+    assert!(clear.x > W - 200 && clear.y < 150, "in the corner: {clear:?}");
+    // Drawing right up to the edges, and under the button.
+    ui.touch(Touch { finger: 0, at: Point::new(0, 10), phase: TouchPhase::Down }, ms(0));
+    ui.touch(Touch { finger: 0, at: Point::new(W - 1, 10), phase: TouchPhase::Move }, ms(10));
+    ui.touch(Touch { finger: 0, at: Point::new(W - 1, 10), phase: TouchPhase::Up }, ms(20));
+    render(&mut ui, &mut s);
+    assert_eq!(s.get(W / 2, 10), theme::INK);
+    let stroke = s.clone();
+    // The button doesn't draw, and clears what's drawn.
+    touch(&mut ui, TouchPhase::Down, clear, ms(30));
+    render(&mut ui, &mut s);
+    assert_eq!(s.get(W / 2, 10), theme::INK, "drawn stays while it's pressed");
+    assert_ne!(s.pixels, stroke.pixels);
+    touch(&mut ui, TouchPhase::Up, clear, ms(40));
+    render(&mut ui, &mut s);
+    assert_eq!(*live::<Clears>(&ui.tree).unwrap(), 1);
+    assert_eq!(s.get(W / 2, 10), theme::PAPER);
+    assert_eq!(s.get(W - 1, 10), theme::PAPER);
+}
+
+#[test]
+fn a_sketchpad_draws_with_the_pen_it_has_and_the_eraser_takes_it_away() {
+    use crate::widgets::sketchpad;
+    let stroke = |ui: &mut Ui, finger: u32, y: i32| {
+        ui.touch(Touch { finger, at: Point::new(100, y), phase: TouchPhase::Down }, ms(0));
+        ui.touch(Touch { finger, at: Point::new(300, y), phase: TouchPhase::Up }, ms(10));
+    };
+    let (mut ui, mut s) = start(sketchpad().pen(20).into());
+    stroke(&mut ui, 0, 100);
+    render(&mut ui, &mut s);
+    assert_eq!((s.get(200, 100), s.get(200, 108), s.get(200, 120)), (theme::INK, theme::INK, theme::PAPER));
+    ui.set_root(sketchpad().eraser(40).into());
+    stroke(&mut ui, 1, 100);
+    // What it has drawn stays through a new tool, until it's erased.
+    ui.whole = true;
+    render(&mut ui, &mut s);
+    assert_eq!((s.get(200, 100), s.get(50, 100)), (theme::PAPER, theme::PAPER));
+}
