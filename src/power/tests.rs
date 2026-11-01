@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::controller::{Backend, Controller, Handle, Msg};
+use super::core::Led;
 use super::{Needs, Policy, Step};
 
 type Events = Arc<Mutex<Vec<String>>>;
@@ -69,6 +70,14 @@ impl Backend for Fake {
     }
 
     fn set_fast_cpu(&mut self, _: bool) {}
+
+    fn battery_status(&self) -> String {
+        if self.usb.load(Ordering::SeqCst) { "Charging" } else { "Discharging" }.to_owned()
+    }
+
+    fn set_led(&mut self, led: Led) {
+        self.log(format!("led {led:?}"));
+    }
 
     fn light_preference(&self) -> u32 {
         100
@@ -191,6 +200,23 @@ async fn unplugging_usb_power_does_not_sleep_at_once() {
     rig.h.send(Msg::Supply);
     let at = format!("at {}", unplugged + 10);
     rig.expect(&["at", "sleep"], &[&at, "sleep None"]).await;
+    rig.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_power_light_follows_the_supply_and_is_set_again_after_a_wake() {
+    let rig = rig(policy(None, None));
+    rig.jumps.store(false, Ordering::SeqCst);
+    rig.expect(&["led"], &["led Off"]).await;
+    rig.usb.store(true, Ordering::SeqCst);
+    rig.h.send(Msg::Supply);
+    rig.expect(&["led"], &["led Off", "led Charging"]).await;
+    rig.usb.store(false, Ordering::SeqCst);
+    rig.h.send(Msg::Supply);
+    rig.expect(&["led"], &["led Off", "led Charging", "led Off"]).await;
+    // A sleep may have reset it, so it's set again though nothing changed.
+    rig.h.send(Msg::Sleep(Some(s(60))));
+    rig.expect(&["led"], &["led Off", "led Charging", "led Off", "led Off"]).await;
     rig.stop();
 }
 

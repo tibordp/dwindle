@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use tokio::sync::oneshot;
 
-use super::core::{Awake, Button, Core, HoldEntry, Light, Needs, Policy, TimerEntry};
+use super::core::{Awake, Button, Core, HoldEntry, Led, Light, Needs, Policy, TimerEntry};
 use super::{Hold, Step, Wake};
 use crate::log;
 use crate::settings::{self, keys};
@@ -53,6 +53,9 @@ pub(crate) trait Backend: Send + 'static {
     fn set_light(&mut self, level: u32);
     /// Keeps the CPU at full speed, or lets the governor choose.
     fn set_fast_cpu(&mut self, fast: bool);
+    /// The battery's status, as the kernel words it.
+    fn battery_status(&self) -> String;
+    fn set_led(&mut self, led: Led);
     /// The level the user chose, at startup.
     fn light_preference(&self) -> u32;
 }
@@ -126,6 +129,9 @@ pub(crate) struct Controller<B: Backend> {
     light: Option<u32>,
     /// Whether the sleep steps ran and the wake steps haven't yet.
     steps_down: bool,
+    /// The power light may not show what it should: the supply changed, or
+    /// a sleep may have reset it.
+    led_stale: bool,
 }
 
 impl<B: Backend> Controller<B> {
@@ -148,6 +154,7 @@ impl<B: Backend> Controller<B> {
             preference,
             light: None,
             steps_down: false,
+            led_stale: true,
         };
         (controller, handle)
     }
@@ -171,6 +178,10 @@ impl<B: Backend> Controller<B> {
             if self.owns_light && self.fast_cpu != Some(plan.fast_cpu) {
                 self.backend.set_fast_cpu(plan.fast_cpu);
                 self.fast_cpu = Some(plan.fast_cpu);
+            }
+            if self.owns_light && std::mem::take(&mut self.led_stale) {
+                let led = Led::for_supply(self.backend.usb_power(), &self.backend.battery_status());
+                self.backend.set_led(led);
             }
             self.publish(now, plan.light);
             if let Some(alarm) = plan.sleep {
@@ -203,8 +214,8 @@ impl<B: Backend> Controller<B> {
                 self.fire.remove(&id);
             }
             Msg::Activity => self.core.activity(now),
-            // Only to look again: the loop reads the supply every time.
-            Msg::Supply => {}
+            // To look again: the loop reads USB power every time.
+            Msg::Supply => self.led_stale = true,
             Msg::Button => match self.core.button(now) {
                 Button::Ignored => {}
                 Button::Sleep(Ok(())) => log!("power: button: going to sleep"),
@@ -278,6 +289,7 @@ impl<B: Backend> Controller<B> {
         let after = alarm.map(|a| a.saturating_sub(self.backend.now()).max(Duration::from_secs(1)));
         match self.backend.suspend(after) {
             Ok(by_alarm) => {
+                self.led_stale = true;
                 let woke = self.backend.now();
                 let how = self.core.slept(woke, by_alarm);
                 log!(
@@ -389,6 +401,16 @@ impl Backend for System {
     fn set_fast_cpu(&mut self, fast: bool) {
         if let Err(e) = super::hw::set_fast_cpu(fast) {
             log!("power: cpu speed: {e}");
+        }
+    }
+
+    fn battery_status(&self) -> String {
+        super::hw::battery().map(|b| b.status).unwrap_or_default()
+    }
+
+    fn set_led(&mut self, led: Led) {
+        if let Err(e) = super::hw::set_led(led) {
+            log!("power: led: {e}");
         }
     }
 }

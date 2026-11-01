@@ -119,6 +119,28 @@ pub enum Light {
     Off,
 }
 
+/// What the power light shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Led {
+    Off,
+    /// Amber.
+    Charging,
+    /// Green.
+    Charged,
+}
+
+impl Led {
+    /// On USB power, how charging is going, from the battery's status; off
+    /// otherwise, as it would drain the battery while asleep.
+    pub fn for_supply(usb_power: bool, battery_status: &str) -> Led {
+        match (usb_power, battery_status) {
+            (true, "Charging") => Led::Charging,
+            (true, "Full") => Led::Charged,
+            _ => Led::Off,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Plan {
     pub light: Light,
@@ -446,6 +468,17 @@ mod tests {
         assert_eq!(core.plan(s(130)).light, Light::On);
         assert_eq!(core.plan(s(219)).sleep, None);
         assert_eq!(core.plan(s(220)).sleep, Some(None));
+    }
+
+    #[test]
+    fn the_power_light_shows_how_charging_is_going_and_only_on_usb() {
+        assert_eq!(Led::for_supply(true, "Charging"), Led::Charging);
+        assert_eq!(Led::for_supply(true, "Full"), Led::Charged);
+        assert_eq!(Led::for_supply(true, "Not charging"), Led::Off);
+        assert_eq!(Led::for_supply(true, "Discharging"), Led::Off);
+        for status in ["Charging", "Full", "Discharging", "Not charging"] {
+            assert_eq!(Led::for_supply(false, status), Led::Off);
+        }
     }
 
     #[test]

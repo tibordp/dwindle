@@ -100,7 +100,10 @@ Not storage, but what dwindle hands to and reads from the kernel:
   `/sys/class/power_supply/max77696-uic/present`,
   `/sys/devices/system/cpu/cpu0/cpufreq` (the governor; `scaling_min_freq`
   raised to `cpuinfo_max_freq` for two seconds after a touch),
-  `/sys/class/backlight/max77696-bl`.
+  `/sys/class/backlight/max77696-bl`,
+  `/sys/class/leds/max77696-leds.{0,1}/brightness` and
+  `/sys/devices/platform/imx-i2c.0/i2c-0/0-003c/max77696-leds.{0,1}/manual_mode`
+  (the power light: 0 is green, 1 is amber).
 - Networking: `/sys/class/net/<if>` (`address`, `carrier`,
   `statistics/*`), netlink sockets (route, generic/nl80211, uevents).
 - Firmware loading: `/sys<devpath>/{loading,data}`.

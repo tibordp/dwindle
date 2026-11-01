@@ -6,9 +6,11 @@ use std::io;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use super::core::Led;
 
 const BATTERY: &str = "/sys/class/power_supply/max77696-battery";
 const CHARGER: &str = "/sys/class/power_supply/max77696-charger";
+const LEDS: &str = "/sys/devices/platform/imx-i2c.0/i2c-0/0-003c";
 const CPUFREQ: &str = "/sys/devices/system/cpu/cpu0/cpufreq";
 const WAKEALARM: &str = "/sys/class/rtc/rtc0/wakealarm";
 
@@ -66,6 +68,27 @@ pub fn charger() -> io::Result<Charger> {
 /// the battery is full, so this asks the PMIC's USB detection instead.
 pub fn usb_power() -> io::Result<bool> {
     Ok(read("/sys/class/power_supply/max77696-uic/present".into())? == "1")
+}
+
+/// The power light: one LED with two channels, which mix.
+const LED_GREEN: u32 = 0;
+const LED_AMBER: u32 = 1;
+/// Plenty for something meant to be glanced at; the range goes up to 127.
+const LED_LEVEL: u32 = 15;
+
+/// Sets the power light. Manual mode is what makes the chip do as it's told:
+/// without it, it lights amber on USB by itself and nothing on battery.
+pub(super) fn set_led(led: Led) -> io::Result<()> {
+    let (green, amber) = match led {
+        Led::Off => (0, 0),
+        Led::Charging => (0, LED_LEVEL),
+        Led::Charged => (LED_LEVEL, 0),
+    };
+    for (channel, level) in [(LED_GREEN, green), (LED_AMBER, amber)] {
+        fs::write(format!("{LEDS}/max77696-leds.{channel}/manual_mode"), "1")?;
+        fs::write(format!("/sys/class/leds/max77696-leds.{channel}/brightness"), level.to_string())?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug)]
