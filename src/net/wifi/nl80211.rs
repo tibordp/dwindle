@@ -99,6 +99,17 @@ impl Wiphy {
     }
 }
 
+/// A reported signal in dBm. The driver now and then reports an impossible
+/// one (158 dBm), which taken at face value is the strongest AP around.
+fn signal_dbm(mbm: i32) -> Option<i32> {
+    Some(mbm / 100).filter(|&dbm| dbm < 0)
+}
+
+/// A signal for showing.
+pub fn signal(dbm: Option<i32>) -> String {
+    dbm.map_or("?".to_owned(), |d| d.to_string())
+}
+
 fn yes(b: bool) -> &'static str {
     if b { "yes" } else { "no" }
 }
@@ -107,7 +118,8 @@ fn yes(b: bool) -> &'static str {
 pub struct Bss {
     pub bssid: [u8; 6],
     pub freq: u32,
-    pub signal_dbm: i32,
+    /// `None` if the driver's reading can't be right.
+    pub signal_dbm: Option<i32>,
     pub capability: u16,
     pub ies: Vec<u8>,
     pub associated: bool,
@@ -239,7 +251,7 @@ impl Nl80211 {
             out.push(Bss {
                 bssid,
                 freq: bss.u32(BSS_FREQUENCY).unwrap_or(0),
-                signal_dbm: bss.i32(BSS_SIGNAL_MBM).map(|m| m / 100).unwrap_or(0),
+                signal_dbm: bss.i32(BSS_SIGNAL_MBM).and_then(signal_dbm),
                 capability: bss.u16(BSS_CAPABILITY).unwrap_or(0),
                 ies: bss.get(BSS_INFORMATION_ELEMENTS).unwrap_or_default().to_vec(),
                 associated: bss.u32(BSS_STATUS) == Some(1),
@@ -343,3 +355,15 @@ impl Events {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_impossible_signal_is_no_reading_and_ranks_last() {
+        assert_eq!(signal_dbm(-3900), Some(-39));
+        assert_eq!(signal_dbm(15800), None);
+        assert_eq!(signal_dbm(0), None);
+        assert!(signal_dbm(15800) < signal_dbm(-9000), "a real one, however weak, wins");
+    }
+}

@@ -57,7 +57,7 @@ pub enum Status {
     /// For one of these.
     Searching(String),
     Connecting(String),
-    Connected { ssid: String, ip: Ipv4Addr, signal_dbm: i32 },
+    Connected { ssid: String, ip: Ipv4Addr, signal_dbm: Option<i32> },
 }
 
 impl fmt::Display for Status {
@@ -68,7 +68,7 @@ impl fmt::Display for Status {
             Status::Idle => write!(f, "no network"),
             Status::Searching(ssid) => write!(f, "looking for {ssid}"),
             Status::Connecting(ssid) => write!(f, "joining {ssid}"),
-            Status::Connected { ssid, ip, signal_dbm } => write!(f, "{ssid} {ip} ({signal_dbm} dBm)"),
+            Status::Connected { ssid, ip, signal_dbm } => write!(f, "{ssid} {ip} ({} dBm)", nl80211::signal(*signal_dbm)),
         }
     }
 }
@@ -337,6 +337,17 @@ enum Phase {
     Associating { bss: Bss, hs: Handshake, since: Instant },
     /// Secured; the lease comes from [`keep_leases`].
     Up { bss: Bss, hs: Handshake, lease: Option<Lease> },
+}
+
+impl Phase {
+    /// The 4-way handshake finished. A first one puts the link up, and says
+    /// so; the AP renewing the keys of a link that's up leaves it as it is.
+    fn secured(self) -> (Phase, bool) {
+        match self {
+            Phase::Associating { bss, hs, .. } => (Phase::Up { bss, hs, lease: None }, true),
+            other => (other, false),
+        }
+    }
 }
 
 struct Radio {
@@ -684,7 +695,7 @@ impl Radio {
         }
         let group = ap_rsn.group;
         let hs = Handshake::new(network.pmk, bss.bssid, self.mac, our_ie.clone(), ap_rsn, snonce);
-        log!("wifi: connecting to {} ({}, {} MHz, {} dBm)", network.name(), mac(&bss.bssid), bss.freq, bss.signal_dbm);
+        log!("wifi: connecting to {} ({}, {} MHz, {} dBm)", network.name(), mac(&bss.bssid), bss.freq, nl80211::signal(bss.signal_dbm));
         set_status(Status::Connecting(network.name()));
         match self.nl.connect(self.ifindex, &bss, CIPHER_CCMP, group, &our_ie) {
             Ok(()) => self.phase = Phase::Associating { bss, hs, since: Instant::now() },
@@ -697,12 +708,15 @@ impl Radio {
 
     fn eapol_frame(&mut self, src: [u8; 6], frame: &[u8]) {
         let (bss, hs) = match &mut self.phase {
-            Phase::Associating { bss, hs, .. } | Phase::Up { bss, hs, .. } if bss.bssid == src => (bss.clone(), hs),
+            Phase::Associating { bss, hs, .. } | Phase::Up { bss, hs, .. } if bss.bssid == src => (bss, hs),
             _ => return,
         };
         let group = Rsn::parse(bss.ie(48).unwrap_or_default()).map(|r| r.group).unwrap_or(CIPHER_CCMP);
         match hs.handle(frame) {
             Step::Reply(reply) => {
+                if matches!(self.phase, Phase::Up { .. }) {
+                    log!("wifi: the AP started a new handshake");
+                }
                 if let Err(e) = self.eapol.send(&src, &reply) {
                     log!("wifi: eapol send: {e}");
                 }
@@ -721,12 +735,15 @@ impl Radio {
                     self.retry_later();
                     return;
                 }
-                log!("wifi: handshake done, keys installed; asking for an address");
-                if let Phase::Associating { hs, .. } = std::mem::replace(&mut self.phase, Phase::Idle) {
-                    self.phase = Phase::Up { bss, hs, lease: None };
+                let (phase, new_link) = std::mem::replace(&mut self.phase, Phase::Idle).secured();
+                self.phase = phase;
+                if new_link {
+                    log!("wifi: handshake done, keys installed; asking for an address");
                     self.power_save = None;
                     self.link += 1;
                     LINK.send_replace(Some(Link { id: self.link, mac: self.mac, previous: self.last_ip }));
+                } else {
+                    log!("wifi: handshake done, new keys installed");
                 }
             }
             Step::Rekey { reply, gtk } => {
@@ -738,6 +755,7 @@ impl Radio {
                     Err(e) => log!("wifi: group key: {e}"),
                 }
             }
+            Step::Replayed { counter, last } => log!("wifi: eapol: message 3 replayed (counter {counter}, last {last})"),
             Step::Ignore(why) => log!("wifi: eapol: {why}"),
         }
     }
@@ -791,5 +809,41 @@ impl Radio {
             net::add_default_route(IFNAME, router)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bss() -> Bss {
+        Bss { bssid: [1; 6], freq: 2437, signal_dbm: Some(-40), capability: 0, ies: Vec::new(), associated: true, seen_ms_ago: 0 }
+    }
+
+    fn hs() -> Handshake {
+        let ie = Rsn::station_element(CIPHER_CCMP);
+        Handshake::new([0; 32], [1; 6], [2; 6], ie.clone(), Rsn::parse(&ie[2..]).unwrap(), [3; 32])
+    }
+
+    #[test]
+    fn a_first_handshake_puts_the_link_up() {
+        let (phase, new_link) = Phase::Associating { bss: bss(), hs: hs(), since: Instant::now() }.secured();
+        assert!(new_link);
+        assert!(matches!(phase, Phase::Up { lease: None, .. }));
+    }
+
+    #[test]
+    fn the_ap_renewing_keys_leaves_the_link_up_with_its_lease() {
+        let lease = Lease {
+            ip: Ipv4Addr::new(192, 168, 0, 64),
+            mask: Ipv4Addr::new(255, 255, 255, 0),
+            router: None,
+            dns: Vec::new(),
+            server: Ipv4Addr::new(192, 168, 0, 1),
+            duration: Duration::from_secs(86400),
+        };
+        let (phase, new_link) = Phase::Up { bss: bss(), hs: hs(), lease: Some(lease) }.secured();
+        assert!(!new_link);
+        assert!(matches!(phase, Phase::Up { lease: Some(_), .. }));
     }
 }

@@ -575,7 +575,7 @@ async fn wifi_command(args: &[&str], stdin: &[u8]) -> Output {
         [] => Ok(wifi::info().await),
         ["scan"] => wifi::scan().await.map(|found| {
             let mut found = found;
-            found.sort_by_key(|b| -b.signal_dbm);
+            found.sort_by_key(|b| std::cmp::Reverse(b.signal_dbm));
             let mut out = String::new();
             for b in &found {
                 let security = match b.ie(48).and_then(wifi::wpa::Rsn::parse) {
@@ -589,7 +589,7 @@ async fn wifi_command(args: &[&str], stdin: &[u8]) -> Output {
                 let _ = writeln!(
                     out,
                     "{:>4} dBm {:>4} MHz {} {:<18} {}{}",
-                    b.signal_dbm,
+                    wifi::nl80211::signal(b.signal_dbm),
                     b.freq,
                     wifi::nl80211::mac(&b.bssid),
                     security,

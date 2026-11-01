@@ -195,6 +195,8 @@ pub enum Step {
     Complete { reply: Vec<u8>, tk: Vec<u8>, gtk: Gtk },
     /// Send `reply`, then install the new group key.
     Rekey { reply: Vec<u8>, gtk: Gtk },
+    /// A message 3 whose counter isn't past the last one accepted.
+    Replayed { counter: u64, last: u64 },
     Ignore(&'static str),
 }
 
@@ -325,7 +327,7 @@ impl Handshake {
                 return Step::Ignore("message 3 with a different ANonce");
             }
             if !self.fresh(frame.replay) {
-                return Step::Ignore("message 3 replayed");
+                return Step::Replayed { counter: frame.replay, last: self.replay.unwrap_or(0) };
             }
             if !mic_ok(&frame, &tptk.kck) {
                 return Step::Ignore("message 3 MIC mismatch (wrong passphrase?)");
@@ -369,6 +371,7 @@ impl Handshake {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aes::cipher::BlockCipherEncrypt;
 
     fn hex(s: &str) -> Vec<u8> {
         (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
@@ -403,6 +406,107 @@ mod tests {
             out,
             hex("bcd4c650b30b9684951829e0d75f9d54b862175ed9f00606e17d8da35402ffee75df78c3d31e0f889f012120c0862beb67753e7439ae242edb8373698356cf5a")
         );
+    }
+
+    /// RFC 3394 AES key wrap: what the AP does to key data.
+    fn aes_wrap(kek: &[u8; 16], plain: &[u8]) -> Vec<u8> {
+        let cipher = Aes128::new(&Array::from(*kek));
+        let n = plain.len() / 8;
+        let mut a = [0xa6u8; 8];
+        let mut r: Vec<[u8; 8]> = plain.chunks(8).map(|c| c.try_into().unwrap()).collect();
+        for j in 0..6 {
+            for i in 0..n {
+                let mut block = [0u8; 16];
+                block[..8].copy_from_slice(&a);
+                block[8..].copy_from_slice(&r[i]);
+                let mut block = Array::from(block);
+                cipher.encrypt_block(&mut block);
+                let t = (n * j + i + 1) as u64;
+                a = (u64::from_be_bytes(block[..8].try_into().unwrap()) ^ t).to_be_bytes();
+                r[i] = block[8..].try_into().unwrap();
+            }
+        }
+        [a.to_vec(), r.concat()].concat()
+    }
+
+    const AA: [u8; 6] = [1; 6];
+    const SPA: [u8; 6] = [2; 6];
+    const PMK: [u8; 32] = [7; 32];
+    const SNONCE: [u8; 32] = [3; 32];
+
+    fn station() -> Handshake {
+        let ie = Rsn::station_element(CIPHER_CCMP);
+        Handshake::new(PMK, AA, SPA, ie.clone(), Rsn::parse(&ie[2..]).unwrap(), SNONCE)
+    }
+
+    fn message_1(anonce: &[u8; 32], counter: u64) -> Vec<u8> {
+        build(2, INFO_PAIRWISE | INFO_ACK, counter, anonce, &[], &[0; 16])
+    }
+
+    fn message_3(anonce: &[u8; 32], counter: u64, gtk: u8) -> Vec<u8> {
+        let ptk = derive_ptk(&PMK, &AA, &SPA, anonce, &SNONCE, 16);
+        let mut plain = Rsn::station_element(CIPHER_CCMP);
+        plain.extend_from_slice(&[0xdd, 22, 0x00, 0x0f, 0xac, 0x01, 1, 0]);
+        plain.extend_from_slice(&[gtk; 16]);
+        while plain.len() % 8 != 0 {
+            plain.push(0);
+        }
+        let info = INFO_PAIRWISE | INFO_INSTALL | INFO_ACK | INFO_MIC | INFO_SECURE | INFO_ENCRYPTED;
+        build(2, info, counter, anonce, &aes_wrap(&ptk.kek, &plain), &ptk.kck)
+    }
+
+    fn group_message(anonce: &[u8; 32], counter: u64, gtk: u8) -> Vec<u8> {
+        let ptk = derive_ptk(&PMK, &AA, &SPA, anonce, &SNONCE, 16);
+        let mut plain = vec![0xdd, 22, 0x00, 0x0f, 0xac, 0x01, 2, 0];
+        plain.extend_from_slice(&[gtk; 16]);
+        build(2, INFO_ACK | INFO_MIC | INFO_SECURE | INFO_ENCRYPTED, counter, anonce, &aes_wrap(&ptk.kek, &plain), &ptk.kck)
+    }
+
+    fn complete(step: Step) -> (Vec<u8>, Vec<u8>) {
+        match step {
+            Step::Complete { tk, gtk, .. } => (tk, gtk.key),
+            _ => panic!("the handshake didn't complete"),
+        }
+    }
+
+    #[test]
+    fn the_ap_can_renew_the_keys_on_a_live_link() {
+        let mut hs = station();
+        let (a1, a2) = ([10; 32], [20; 32]);
+        assert!(matches!(hs.handle(&message_1(&a1, 1)), Step::Reply(_)));
+        let (tk1, gtk1) = complete(hs.handle(&message_3(&a1, 2, 0xaa)));
+        assert_eq!(gtk1, vec![0xaa; 16]);
+        assert!(matches!(hs.handle(&message_1(&a2, 3)), Step::Reply(_)));
+        let (tk2, gtk2) = complete(hs.handle(&message_3(&a2, 4, 0xbb)));
+        assert_ne!(tk1, tk2);
+        assert_eq!(gtk2, vec![0xbb; 16]);
+    }
+
+    #[test]
+    fn a_message_3_seen_before_installs_nothing() {
+        let mut hs = station();
+        let a1 = [10; 32];
+        hs.handle(&message_1(&a1, 1));
+        let m3 = message_3(&a1, 2, 0xaa);
+        complete(hs.handle(&m3));
+        // Sent again as it was.
+        assert!(matches!(hs.handle(&m3), Step::Ignore(_)));
+        // With message 1 replayed before it, so the keys are the same again.
+        hs.handle(&message_1(&a1, 1));
+        assert!(matches!(hs.handle(&m3), Step::Replayed { counter: 2, last: 2 }));
+    }
+
+    #[test]
+    fn a_message_3_behind_a_group_rekey_is_not_accepted_until_its_counter_passes() {
+        let mut hs = station();
+        let (a1, a2) = ([10; 32], [20; 32]);
+        hs.handle(&message_1(&a1, 1));
+        complete(hs.handle(&message_3(&a1, 2, 0xaa)));
+        assert!(matches!(hs.handle(&group_message(&a1, 5, 0xcc)), Step::Rekey { .. }));
+        hs.handle(&message_1(&a2, 3));
+        assert!(matches!(hs.handle(&message_3(&a2, 4, 0xbb)), Step::Replayed { counter: 4, last: 5 }));
+        assert!(matches!(hs.handle(&message_3(&a2, 5, 0xbb)), Step::Replayed { counter: 5, last: 5 }));
+        complete(hs.handle(&message_3(&a2, 6, 0xbb)));
     }
 
     #[test]
