@@ -47,9 +47,20 @@ Whatever goes wrong, getting back to stock takes a reboot:
 
 ## Building and testing
 
+The device binary, and its tests (in Docker, since that code is
+Linux-only):
+
 ```sh
 cargo zigbuild --release --target armv7-unknown-linux-musleabihf
 scripts/test.sh
+```
+
+The UI crates build and test on the Mac directly, and the simulator shows
+the screen in a window that behaves like the panel:
+
+```sh
+cargo test -p dwindle-ui
+cargo run -p dwindle-sim
 ```
 
 ## Installing
@@ -95,6 +106,9 @@ like that.
 - `src/settings`: settings and their schema.
 - `src/ui`, `src/apps`: the screen, and the apps on it.
 - `src/admin`: the shell, SSH and SFTP.
+- `crates/ui`: the UI, independent of the device: drawing, text, and the
+  compositor's core ([`docs/ui.md`](docs/ui.md) has the design).
+- `crates/sim`: the simulator.
 - `shim/`: the init script that chooses between dwindle and stock.
 - `scripts/`: building, testing, installing.
 - [`docs/filesystem.md`](docs/filesystem.md): every path dwindle touches,

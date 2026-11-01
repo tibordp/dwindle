@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2024"
 description = "PID 1 for the Kindle Paperwhite 3"
 
+[workspace]
+members = ["crates/ui", "crates/sim"]
+# The device binary; the UI crates are built and tested on the Mac with -p.
+default-members = ["."]
+
 [dependencies]
 aes = "0.9"
 epaint_default_fonts = "0.37"

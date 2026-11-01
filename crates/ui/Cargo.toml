@@ -1,0 +1,10 @@
+[package]
+name = "dwindle-ui"
+version = "0.1.0"
+edition = "2024"
+description = "dwindle's compositor core and UI toolkit, independent of the device"
+
+[dependencies]
+epaint_default_fonts = "0.37"
+parley = { version = "0.12", default-features = false, features = ["std"] }
+swash = "0.2"

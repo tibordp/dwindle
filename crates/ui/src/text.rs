@@ -1,0 +1,358 @@
+//! Text: rich text laid out by parley in font classes, and glyphs drawn by
+//! swash into our own cache. Nothing outside this module sees either.
+//!
+//! Apps never pick font files, only a [`FontClass`]; each class is one
+//! embedded family. Missing weights and slopes are synthesized.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use parley::fontique::{Blob, FontInfoOverride};
+use parley::{
+    Alignment, AlignmentOptions, FontContext, FontFamily, FontStyle, FontWeight, Layout, LayoutContext,
+    PositionedLayoutItem, StyleProperty,
+};
+use swash::FontRef;
+use swash::scale::{Render, ScaleContext, Source};
+use swash::zeno::{Angle, Format, Transform};
+
+use crate::geom::Point;
+use crate::surface::{Grey, Painter};
+
+/// What kind of face text is set in; the build decides which fonts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FontClass {
+    Sans,
+    Mono,
+}
+
+impl FontClass {
+    const ALL: [FontClass; 2] = [FontClass::Sans, FontClass::Mono];
+
+    /// The family name the class is registered under.
+    fn family(self) -> &'static str {
+        match self {
+            FontClass::Sans => "dwindle-sans",
+            FontClass::Mono => "dwindle-mono",
+        }
+    }
+
+    /// Placeholders until the faces are chosen on the panel.
+    fn fonts(self) -> &'static [&'static [u8]] {
+        match self {
+            FontClass::Sans => &[epaint_default_fonts::UBUNTU_LIGHT],
+            FontClass::Mono => &[epaint_default_fonts::HACK_REGULAR],
+        }
+    }
+}
+
+/// Antialiased text looks thin and grey on e-ink; coverage is raised to
+/// this power to darken it.
+const CONTRAST: f32 = 0.8;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextStyle {
+    pub class: FontClass,
+    /// Pixels per em.
+    pub size: f32,
+    pub bold: bool,
+    pub italic: bool,
+    pub grey: Grey,
+}
+
+impl TextStyle {
+    pub const fn new(class: FontClass, size: f32) -> TextStyle {
+        TextStyle { class, size, bold: false, italic: false, grey: 0 }
+    }
+
+    pub const fn bold(self) -> TextStyle {
+        TextStyle { bold: true, ..self }
+    }
+
+    pub const fn italic(self) -> TextStyle {
+        TextStyle { italic: true, ..self }
+    }
+}
+
+/// A run of text in one style; rich text is a list of them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Span {
+    pub text: String,
+    pub style: TextStyle,
+}
+
+impl Span {
+    pub fn new(text: impl Into<String>, style: TextStyle) -> Span {
+        Span { text: text.into(), style }
+    }
+}
+
+/// Text laid out for a width: what a text widget keeps and paints from.
+pub struct TextLayout {
+    layout: Layout<Grey>,
+}
+
+impl TextLayout {
+    pub fn width(&self) -> i32 {
+        self.layout.width().ceil() as i32
+    }
+
+    pub fn height(&self) -> i32 {
+        self.layout.height().ceil() as i32
+    }
+
+    pub fn lines(&self) -> usize {
+        self.layout.len()
+    }
+}
+
+struct Glyph {
+    left: i32,
+    top: i32,
+    width: i32,
+    coverage: Vec<u8>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct GlyphKey {
+    font: usize,
+    index: u32,
+    id: u32,
+    size: u32,
+    embolden: bool,
+    skew: i32,
+}
+
+/// The fonts, and everything cached about them.
+pub struct Fonts {
+    fcx: FontContext,
+    lcx: LayoutContext<Grey>,
+    scale: ScaleContext,
+    glyphs: HashMap<GlyphKey, Glyph>,
+    curve: [u8; 256],
+}
+
+impl Default for Fonts {
+    fn default() -> Fonts {
+        Fonts::new()
+    }
+}
+
+impl Fonts {
+    pub fn new() -> Fonts {
+        let mut fcx = FontContext::new();
+        for class in FontClass::ALL {
+            for font in class.fonts() {
+                let info = FontInfoOverride { family_name: Some(class.family()), ..Default::default() };
+                fcx.collection.register_fonts(Blob::new(Arc::new(*font)), Some(info));
+            }
+        }
+        let mut curve = [0u8; 256];
+        for (i, c) in curve.iter_mut().enumerate() {
+            *c = ((i as f32 / 255.0).powf(CONTRAST) * 255.0 + 0.5) as u8;
+        }
+        Fonts { fcx, lcx: LayoutContext::new(), scale: ScaleContext::new(), glyphs: HashMap::new(), curve }
+    }
+
+    fn build(&mut self, spans: &[Span], width: Option<f32>) -> Layout<Grey> {
+        let text: String = spans.iter().map(|s| s.text.as_str()).collect();
+        let mut b = self.lcx.ranged_builder(&mut self.fcx, &text, 1.0, true);
+        if let Some(first) = spans.first() {
+            b.push_default(StyleProperty::FontSize(first.style.size));
+        }
+        let mut start = 0;
+        for span in spans {
+            let range = start..start + span.text.len();
+            let s = &span.style;
+            b.push(StyleProperty::FontFamily(FontFamily::named(s.class.family())), range.clone());
+            b.push(StyleProperty::FontSize(s.size), range.clone());
+            b.push(StyleProperty::Brush(s.grey), range.clone());
+            if s.bold {
+                b.push(StyleProperty::FontWeight(FontWeight::BOLD), range.clone());
+            }
+            if s.italic {
+                b.push(StyleProperty::FontStyle(FontStyle::Italic), range.clone());
+            }
+            start = range.end;
+        }
+        let mut layout = b.build(&text);
+        layout.break_all_lines(width);
+        layout.align(Alignment::Start, AlignmentOptions::default());
+        layout
+    }
+
+    /// Lays out `spans` to fit `width` (or on one line per paragraph without
+    /// one). With `max_lines`, text beyond them is cut and the last line
+    /// ends in "…".
+    pub fn layout(&mut self, spans: &[Span], width: Option<f32>, max_lines: Option<usize>) -> TextLayout {
+        let layout = self.build(spans, width);
+        let Some(max) = max_lines.filter(|&m| m > 0 && layout.len() > m) else { return TextLayout { layout } };
+        let last = layout.get(max - 1).map(|l| l.text_range()).unwrap_or(0..0);
+        let text: String = spans.iter().map(|s| s.text.as_str()).collect();
+        // The longest start of the last line that still fits with "…".
+        let cuts: Vec<usize> = (last.start..=last.end).filter(|&i| text.is_char_boundary(i)).collect();
+        let fits = |fonts: &mut Fonts, cut: usize| {
+            let l = fonts.build(&ellipsized(spans, cut), width);
+            (l.len() <= max).then_some(l)
+        };
+        let (mut lo, mut hi) = (0, cuts.len());
+        let mut best = None;
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            match fits(self, cuts[mid]) {
+                Some(l) => {
+                    best = Some(l);
+                    lo = mid + 1;
+                }
+                None => hi = mid,
+            }
+        }
+        let layout = best.unwrap_or_else(|| self.build(&ellipsized(spans, last.start), width));
+        TextLayout { layout }
+    }
+
+    /// Paints `text` with the top-left of its box at `at`. Baselines and
+    /// glyph positions are rounded to whole pixels.
+    pub fn draw(&mut self, painter: &mut Painter, text: &TextLayout, at: Point) {
+        let Fonts { scale, glyphs, curve, .. } = self;
+        for line in text.layout.lines() {
+            for item in line.items() {
+                let PositionedLayoutItem::GlyphRun(run) = item else { continue };
+                let grey = run.style().brush;
+                let r = run.run();
+                let font = r.font();
+                let size = r.font_size();
+                let synthesis = r.synthesis();
+                let data = font.data.data();
+                let Some(face) = FontRef::from_index(data, font.index as usize) else { continue };
+                for g in run.positioned_glyphs() {
+                    let key = GlyphKey {
+                        font: data.as_ptr() as usize,
+                        index: font.index,
+                        id: g.id,
+                        size: size.to_bits(),
+                        embolden: synthesis.embolden(),
+                        skew: synthesis.skew().unwrap_or(0.0) as i32,
+                    };
+                    let glyph = glyphs.entry(key).or_insert_with(|| {
+                        let mut scaler = scale.builder(face).size(size).hint(false).build();
+                        let mut render = Render::new(&[Source::Outline]);
+                        render.format(Format::Alpha);
+                        if synthesis.embolden() {
+                            render.embolden(size / 40.0);
+                        }
+                        if let Some(skew) = synthesis.skew() {
+                            render.transform(Some(Transform::skew(Angle::from_degrees(skew), Angle::ZERO)));
+                        }
+                        match render.render(&mut scaler, g.id as u16) {
+                            Some(image) => Glyph {
+                                left: image.placement.left,
+                                top: image.placement.top,
+                                width: image.placement.width as i32,
+                                coverage: image.data.iter().map(|&a| curve[a as usize]).collect(),
+                            },
+                            None => Glyph { left: 0, top: 0, width: 0, coverage: Vec::new() },
+                        }
+                    });
+                    let x = at.x + g.x.round() as i32 + glyph.left;
+                    let y = at.y + g.y.round() as i32 - glyph.top;
+                    painter.mask(Point::new(x, y), glyph.width, &glyph.coverage, grey);
+                }
+            }
+        }
+    }
+}
+
+/// `spans` cut at byte `cut` of their joined text, with "…" after.
+fn ellipsized(spans: &[Span], cut: usize) -> Vec<Span> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for span in spans {
+        if start >= cut {
+            break;
+        }
+        let end = (start + span.text.len()).min(cut);
+        out.push(Span::new(&span.text[..end - start], span.style));
+        start += span.text.len();
+    }
+    match out.last_mut() {
+        Some(last) => {
+            let kept = last.text.trim_end().len();
+            last.text.truncate(kept);
+            last.text.push('…');
+        }
+        None => out.push(Span::new("…", spans.first().map(|s| s.style).unwrap_or(TextStyle::new(FontClass::Sans, 16.0)))),
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geom::Rect;
+    use crate::surface::Surface;
+
+    const BODY: TextStyle = TextStyle::new(FontClass::Sans, 42.0);
+
+    fn ink(s: &Surface, r: Rect) -> usize {
+        let mut n = 0;
+        for y in r.y..r.bottom() {
+            for x in r.x..r.right() {
+                n += (s.get(x, y) < 128) as usize;
+            }
+        }
+        n
+    }
+
+    #[test]
+    fn text_wraps_to_the_width() {
+        let mut fonts = Fonts::new();
+        let spans = [Span::new("The quick brown fox jumps over the lazy dog", BODY)];
+        let one = fonts.layout(&spans, None, None);
+        let wrapped = fonts.layout(&spans, Some(400.0), None);
+        assert_eq!(one.lines(), 1);
+        assert!(wrapped.lines() > 1 && wrapped.width() <= 400, "{} lines, {} wide", wrapped.lines(), wrapped.width());
+        assert!(wrapped.height() > one.height());
+    }
+
+    #[test]
+    fn too_many_lines_end_in_an_ellipsis() {
+        let mut fonts = Fonts::new();
+        let spans = [Span::new("one two three four five six seven eight nine ten eleven twelve", BODY)];
+        let cut = fonts.layout(&spans, Some(300.0), Some(2));
+        assert_eq!(cut.lines(), 2);
+        assert!(cut.width() <= 300);
+        // Cut between characters, as CSS does, with trailing space dropped.
+        assert_eq!(ellipsized(&spans, 10)[0].text, "one two th…");
+        assert_eq!(ellipsized(&spans, 8)[0].text, "one two…");
+    }
+
+    #[test]
+    fn styled_spans_and_classes_draw() {
+        let mut fonts = Fonts::new();
+        let spans = [
+            Span::new("plain ", BODY),
+            Span::new("bold ", BODY.bold()),
+            Span::new("italic ", BODY.italic()),
+            Span::new("mono", TextStyle::new(FontClass::Mono, 42.0)),
+        ];
+        let text = fonts.layout(&spans, None, None);
+        let mut s = Surface::new(text.width() + 20, text.height() + 20, 255);
+        fonts.draw(&mut s.painter(), &text, Point::new(10, 10));
+        assert!(ink(&s, s.bounds()) > 500, "drew something");
+        assert_eq!(ink(&s, Rect::new(0, 0, 10, s.height)), 0, "nothing left of the box");
+    }
+
+    #[test]
+    fn bold_is_darker_than_regular() {
+        let mut fonts = Fonts::new();
+        let mut draw = |style: TextStyle| {
+            let text = fonts.layout(&[Span::new("mmmmmmmm", style)], None, None);
+            let mut s = Surface::new(text.width() + 20, text.height() + 20, 255);
+            fonts.draw(&mut s.painter(), &text, Point::new(10, 10));
+            ink(&s, s.bounds())
+        };
+        let (regular, bold) = (draw(BODY), draw(BODY.bold()));
+        assert!(bold > regular * 11 / 10, "bold {bold} vs regular {regular}");
+    }
+}

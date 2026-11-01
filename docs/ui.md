@@ -346,11 +346,21 @@ scroll container, canvas (raw touches and drawing).
 - **The pipeline:** font selection and fallback, shaping, bidirectional
   text, Unicode line breaking, wrapping with ellipsis and line limits,
   rasterizing with a glyph cache, and editing (grapheme-aware cursor
-  movement, hit-testing, selection). All of it except rasterizing comes
-  from a library, behind a narrow interface of our own: a `Text` widget
-  holding a cached layout that it measures and paints from, and a text
-  field driving it with key events. **(open)** cosmic-text or parley; a
-  spike on the Mac decides.
+  movement, hit-testing, selection).
+- **parley does layout and editing**, behind a narrow interface of our own:
+  a `Text` widget holding a cached `Layout` that it measures and paints
+  from, and a text field driving parley's plain editor with key events.
+  Nothing else in the toolkit sees parley.
+  - Its `Layout` is a plain value built from styled ranges (or a nested
+    tree), then broken into lines and aligned; justification is there for
+    a reader.
+  - Inline boxes reserve room in a line for non-text, such as an icon
+    mid-sentence.
+  - It has no ellipsis: the `Text` widget truncates the last line that fits
+    and lays it out again with "…".
+- **We rasterize glyphs** with swash (outlines, no hinting) into our own
+  glyph cache, keyed by font, glyph and size, so the contrast curve below
+  is ours to apply.
 - **For the panel:** no hinting at 300 ppi, whole-pixel baselines, and a
   contrast curve on glyph coverage, tuned by eye on the device, because
   antialiased text looks thin and grey there.
@@ -358,7 +368,9 @@ scroll container, canvas (raw touches and drawing).
   style or the width changes.
 - **Fonts are embedded**, all OFL-licensed: candidates are Noto Sans, Inter
   or Atkinson Hyperlegible for the UI, and Literata for reading.
-  **(open)** which, judged on the panel.
+  **(open)** which, judged on the panel. Until then the classes use
+  placeholders already in the build: Ubuntu Light for sans, Hack for
+  monospace, with bold and italic synthesized.
 - Hyphenation, justification and paging are left for a reader app.
 
 ## Theme
@@ -431,7 +443,7 @@ The look will be judged once it can be seen, and is easy to change.
 
 ## Order of work
 
-1. Spike cosmic-text against parley; decide.
+1. ~~Spike cosmic-text against parley~~: parley.
 2. Workspace and `dwindle-ui`'s foundations: surfaces, the rasterizer, text,
    the compositor core with the update kinds, fast-then-clean and
    ghosting, input routing. The simulator.
