@@ -92,7 +92,9 @@ ssh root@192.168.15.244 reboot
 ```
 
 `192.168.15.244` is the Kindle on the USB cable. Over Wi-Fi it's whatever
-address the network gives it. Type `help` in the shell for its commands.
+address the network gives it. On either, it's also `dwindle.local` (or whatever
+`/system/hostname` says) while it's awake. Type `help` in the shell for its
+commands.
 
 `scripts/kindle.sh update` does all three with a fresh build and waits
 for dwindle to come back; `scripts/kindle.sh shell` opens its shell.

@@ -54,6 +54,7 @@ struct Sheet;
 
 #[derive(Default)]
 struct Page {
+    hostname: String,
     time: String,
     battery: Option<(u32, bool)>,
     light: u32,
@@ -63,6 +64,7 @@ struct Page {
 
 impl Page {
     fn read(&mut self) {
+        self.hostname = net::hostname();
         let now = clock::Civil::from_unix(clock::now());
         self.time = format!("{:02}:{:02} UTC", now.hour, now.minute);
         self.battery = power::battery().ok().map(|b| (b.capacity, b.status == "Charging"));
@@ -123,7 +125,7 @@ impl Component for Sheet {
             Some(_) => (true, false),
         };
         let mut status: Vec<Element<Msg>> = vec![
-            text(net::HOSTNAME).style(theme::body().bold()).into(),
+            text(&page.hostname).style(theme::body().bold()).into(),
             expand(space(0, 0)).into(),
             text(&page.time).into(),
             expand(space(0, 0)).into(),

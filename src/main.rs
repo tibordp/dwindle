@@ -11,7 +11,7 @@ use std::time::Duration;
 use dwindle::sys::control::{self, Mode};
 #[cfg(feature = "persistence")]
 use dwindle::settings;
-use dwindle::{admin::ssh, apps, log, net::{self, dhcp, wifi}, power, sys::{self, clock, devices, rng, uevent}, ui};
+use dwindle::{admin::ssh, apps, log, net::{self, dhcp, mdns, wifi}, power, sys::{self, clock, devices, rng, uevent}, ui};
 
 const POWER_BUTTON: &str = "/dev/input/event0";
 const TOUCHSCREEN: &str = "/dev/input/event1";
@@ -109,6 +109,9 @@ fn main() {
     runtime.block_on(async {
         tokio::spawn(dhcp::server::serve(net::USB_IF));
         tokio::spawn(wifi::keep_leases());
+        if pid1 {
+            tokio::spawn(mdns::serve());
+        }
         let port = if pid1 { SSH_PORT } else { HOSTED_SSH_PORT };
         if let Err(e) = ssh::serve(mode, port).await {
             log!("ssh: {e}");
@@ -161,6 +164,7 @@ fn boot() {
     #[cfg(not(feature = "persistence"))]
     rng::seed_without_disk();
     log!("kernel {}, clock {}", sys::uname_release(), clock::format(clock::now()));
+    net::keep_kernel_hostname();
 
     if let Err(e) = uevent::spawn() {
         log!("uevent listener: {e}");

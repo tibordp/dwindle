@@ -18,6 +18,7 @@
 pub mod keys;
 mod store;
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -53,6 +54,24 @@ impl Type for bool {
 
     fn format(&self) -> String {
         self.to_string()
+    }
+}
+
+/// A name for the device: one DNS label, as it goes in `NAME.local` and DHCP.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hostname(pub Cow<'static, str>);
+
+impl Type for Hostname {
+    fn parse(text: &str) -> Result<Hostname, String> {
+        let fine = |c: char| c.is_ascii_alphanumeric() || c == '-';
+        if text.is_empty() || text.len() > 63 || !text.chars().all(fine) || text.starts_with('-') || text.ends_with('-') {
+            return Err(format!("{text:?} isn't a host name: up to 63 letters, digits and hyphens, not at either end"));
+        }
+        Ok(Hostname(Cow::Owned(text.to_owned())))
+    }
+
+    fn format(&self) -> String {
+        self.0.clone().into_owned()
     }
 }
 

@@ -81,7 +81,8 @@ anyone, so it can't carry anyone's key.
   secure boot.
 
 Wi-Fi is there, but knows no networks; joining is for the settings UI, once
-there is one.
+there is one. mDNS is there too, under the default name, so it's `dwindle.local`
+on the cable without having to remember an address.
 
 ## Open
 

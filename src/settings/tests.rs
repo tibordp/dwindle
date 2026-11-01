@@ -156,3 +156,11 @@ fn saved_safely_and_loaded_back() {
     assert_eq!(notes, [format!("1 set in {}", file.display())]);
     assert_eq!(again.get(&N, &[]), 42);
 }
+
+#[test]
+fn a_hostname_is_one_dns_label() {
+    assert_eq!(Hostname::parse("kindle-2").unwrap().format(), "kindle-2");
+    for bad in ["", "-a", "a-", "a.b", "a b", "ča", &"a".repeat(64)] {
+        assert!(Hostname::parse(bad).is_err(), "{bad:?}");
+    }
+}

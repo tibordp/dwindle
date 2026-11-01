@@ -110,7 +110,7 @@ and, to clear the NAK bits, write), `/dev/mmcblk0p3` (mounted),
 Not storage, but what dwindle hands to and reads from the kernel:
 
 - sysctls under `/proc/sys`: `kernel/panic` (10), `kernel/panic_on_oops`
-  (1), `kernel/hotplug` (empty), read `kernel/random/entropy_avail`.
+  (1), `kernel/hotplug` (empty), `kernel/hostname` (from `/system/hostname`), read `kernel/random/entropy_avail`.
 - `/proc/meminfo`, `/proc/<pid>/comm`, `/proc/self/exe`, `/proc/iomem`,
   `/proc/interrupts`, `/proc/net/tcp`, `/proc/eink/waveform/{source,human_version}`.
 - Power: `/sys/power/state`, `/sys/power/wakeup_count`,

@@ -16,6 +16,8 @@ pub enum Change {
     Link,
     /// Wi-Fi's status.
     Wifi,
+    /// What the device is called.
+    Hostname,
 }
 
 static TX: LazyLock<broadcast::Sender<Change>> = LazyLock::new(|| broadcast::channel(64).0);

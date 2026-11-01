@@ -43,7 +43,7 @@ pub(super) fn message(kind: u8, xid: u32, mac: &[u8; 6], requested: Option<Ipv4A
         kind,
         requested,
         server,
-        hostname: Some(crate::net::HOSTNAME.as_bytes().to_vec()),
+        hostname: Some(crate::net::hostname().into_bytes()),
         client_id: Some(client_id),
         parameters: vec![SUBNET_MASK, ROUTER, DNS, LEASE_TIME],
         ..Message::default()

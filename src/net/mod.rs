@@ -4,6 +4,7 @@
 //! settings for the interface across boots.
 
 pub mod dhcp;
+pub mod mdns;
 pub mod netlink;
 pub mod wifi;
 
@@ -20,7 +21,9 @@ use crate::changes::{self, Change};
 use crate::{log, power, sys};
 
 /// What this device calls itself on the network and on the screen.
-pub const HOSTNAME: &str = "dwindle";
+pub fn hostname() -> String {
+    crate::settings::get(&crate::settings::keys::HOSTNAME).0.into_owned()
+}
 
 pub const USB_IF: &str = "usb0";
 pub const KINDLE_IP: Ipv4Addr = Ipv4Addr::new(192, 168, 15, 244);
@@ -47,6 +50,7 @@ pub static USB_RELOADED: Notify = Notify::const_new();
 
 const SIOCGIFFLAGS: libc::c_ulong = 0x8913;
 const SIOCSIFFLAGS: libc::c_ulong = 0x8914;
+const SIOCGIFADDR: libc::c_ulong = 0x8915;
 const SIOCSIFADDR: libc::c_ulong = 0x8916;
 const SIOCSIFNETMASK: libc::c_ulong = 0x891c;
 
@@ -80,6 +84,35 @@ fn ioctl(fd: libc::c_int, request: libc::c_ulong, req: &mut IfReq) -> io::Result
 }
 
 /// Assigns an address and brings the interface up, like `ifconfig`.
+/// Tells the kernel what the device is called, now and whenever that changes.
+pub fn keep_kernel_hostname() {
+    let set = || {
+        if let Err(e) = sys::sysctl("kernel/hostname", &hostname()) {
+            log!("net: setting the hostname: {e}");
+        }
+    };
+    set();
+    crate::settings::watch("/system", move || {
+        set();
+        changes::notify(Change::Hostname);
+    });
+}
+
+/// An interface's address, if it has one.
+pub fn address(name: &str) -> Option<Ipv4Addr> {
+    let mut req = IfReq::new(name);
+    with_socket(|fd| ioctl(fd, SIOCGIFADDR, &mut req)).ok()?;
+    // struct sockaddr_in: family, port, then the address.
+    let ip = Ipv4Addr::new(req.data[4], req.data[5], req.data[6], req.data[7]);
+    (!ip.is_unspecified()).then_some(ip)
+}
+
+/// What the kernel knows an interface by: a new one with the same name gets
+/// another. 0 for none.
+pub fn interface_index(name: &str) -> u32 {
+    std::ffi::CString::new(name).map_or(0, |n| unsafe { libc::if_nametoindex(n.as_ptr()) })
+}
+
 pub fn configure(name: &str, addr: Ipv4Addr, mask: Ipv4Addr) -> io::Result<()> {
     let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
     if fd < 0 {
