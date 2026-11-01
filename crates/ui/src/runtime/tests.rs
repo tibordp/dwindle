@@ -785,3 +785,27 @@ fn a_sketchpad_draws_with_the_pen_it_has_and_the_eraser_takes_it_away() {
     render(&mut ui, &mut s);
     assert_eq!((s.get(200, 100), s.get(50, 100)), (theme::PAPER, theme::PAPER));
 }
+
+#[test]
+fn a_tail_shows_the_newest_whole_lines_that_fit() {
+    use crate::widgets::tail;
+    let frame = |last: &str, first: &str| {
+        let mut lines = vec![first.to_owned()];
+        lines.extend((0..100).map(|i| format!("line {i}")));
+        lines.push(last.to_owned());
+        let (mut ui, s) = start(column([crate::widgets::expand(tail(lines, theme::small())).into()]).into());
+        drop(ui.render());
+        s
+    };
+    let base = frame("newest", "oldest");
+    assert_ne!(frame("NEWEST!", "oldest").pixels, base.pixels, "the last line shows");
+    assert_eq!(frame("newest", "OLDEST!").pixels, base.pixels, "the first doesn't");
+}
+
+#[test]
+fn a_short_tail_starts_at_the_top() {
+    use crate::widgets::tail;
+    let (_, s) = start(column([crate::widgets::expand(tail(["only".to_owned()], theme::small())).into()]).into());
+    let inked: Vec<i32> = (0..H).filter(|&y| (0..W).any(|x| s.get(x, y) < 128)).collect();
+    assert!(*inked.first().unwrap() < 60 && *inked.last().unwrap() < 60, "{inked:?}");
+}

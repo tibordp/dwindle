@@ -392,7 +392,7 @@ fn scan(state: &mut State) -> Task<Msg> {
 ### Widgets for the MVP
 
 Text (rich), button, icon button, checkbox, text field (single line), list
-item, slider, meter, row, column, grid, corner, expand, space, rule, scroll container
+item, slider, meter, tail, row, column, grid, corner, expand, space, rule, scroll container
 (paged), modal dialogs, and a sketchpad (fingers drawing). **(planned)** A general canvas (raw touches
 and drawing).
 

@@ -8,7 +8,7 @@ use dwindle_ui::component::{Component, Task, Update, component};
 use dwindle_ui::text::{FontClass, TextStyle};
 use dwindle_ui::theme;
 use dwindle_ui::widget::Element;
-use dwindle_ui::widgets::{column, rule, text};
+use dwindle_ui::widgets::{column, expand, rule, tail, text};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::{changes, net::{self, wifi}, power::{self, backlight}, sys::clock};
@@ -16,8 +16,8 @@ use crate::{changes, net::{self, wifi}, power::{self, backlight}, sys::clock};
 /// Changes tend to come in bursts (USB coming up is a link, an address
 /// and a charger change); wait this long for the rest before looking.
 const SETTLE: Duration = Duration::from_millis(300);
-/// Log lines shown under the status.
-const LOG_LINES: usize = 22;
+/// Log lines to look through for what fits under the status.
+const LOG_LINES: usize = 60;
 
 struct Status;
 
@@ -84,8 +84,7 @@ impl Component for Status {
             [text("dwindle").style(theme::title()).into()]
                 .into_iter()
                 .chain(page.lines.iter().map(|l| text(l.clone()).lines(1).into()))
-                .chain([rule().strong().into()])
-                .chain(page.log.iter().map(|l| text(l.clone()).style(log).lines(1).into())),
+                .chain([rule().strong().into(), expand(tail(page.log.clone(), log)).into()]),
         )
         .spacing(theme::SPACE_XS)
         .padding(theme::SPACE_L)

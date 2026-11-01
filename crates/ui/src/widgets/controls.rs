@@ -75,6 +75,46 @@ impl<M: 'static> Widget<M> for Text {
     }
 }
 
+/// The end of a list of lines, as many whole ones as fit in the height it
+/// gets, the last at the bottom: for a log.
+pub struct Tail {
+    lines: Vec<String>,
+    style: TextStyle,
+}
+
+pub fn tail(lines: impl IntoIterator<Item = String>, style: TextStyle) -> Tail {
+    Tail { lines: lines.into_iter().collect(), style }
+}
+
+#[derive(Default)]
+struct TailState {
+    shown: Vec<TextLayout>,
+    line: i32,
+}
+
+impl<M: 'static> Widget<M> for Tail {
+    fn state(&self) -> Box<dyn Any + Send> {
+        Box::new(TailState::default())
+    }
+
+    fn layout(&self, tree: &mut Tree, cx: &mut LayoutCx, c: Constraints) -> Size {
+        let size = c.constrain(c.max);
+        let line = cx.fonts.layout(&[Span::new("Ag", self.style)], None, None).height().max(1);
+        let fit = (size.h / line) as usize;
+        let first = self.lines.len().saturating_sub(fit);
+        let shown = self.lines[first..].iter().map(|l| cx.fonts.layout(&[Span::new(l, self.style)], Some(size.w as f32), Some(1))).collect();
+        *tree.state_mut::<TailState>() = TailState { shown, line };
+        size
+    }
+
+    fn paint(&self, tree: &Tree, cx: &mut PaintCx, p: &mut Painter) {
+        let s: &TailState = tree.state();
+        for (i, l) in s.shown.iter().enumerate() {
+            cx.fonts.draw(p, l, Point::new(0, i as i32 * s.line));
+        }
+    }
+}
+
 /// Being pressed: shared by everything that's tapped.
 #[derive(Default)]
 pub(super) struct Press {

@@ -8,7 +8,7 @@ mod level;
 mod sketchpad;
 
 pub use self::controls::{
-    Button, Checkbox, ListItem, PRESS_DELAY, Text, TextInput, button, checkbox, list_item, rich, text, text_input,
+    Button, Checkbox, ListItem, PRESS_DELAY, Tail, Text, TextInput, button, checkbox, list_item, rich, tail, text, text_input,
 };
 pub use self::dialog::{Dialog, Modal, dialog, modal};
 pub use self::icon::{Icon, IconButton, icon_button};
@@ -34,7 +34,7 @@ macro_rules! into_element {
 pub trait Any {}
 impl<T> Any for T {}
 
-into_element!(Any: Text, Space, Rule, Sketchpad, Checkbox<M>, Flex<M>, Expand<M>, Grid<M>, Scroll<M>, Modal<M>, Meter, Corner<M>);
+into_element!(Any: Text, Space, Rule, Sketchpad, Checkbox<M>, Flex<M>, Expand<M>, Grid<M>, Scroll<M>, Modal<M>, Meter, Corner<M>, Tail);
 /// What a widget holding a message to send needs of it.
 pub trait Message: Clone + Send {}
 impl<T: Clone + Send> Message for T {}
