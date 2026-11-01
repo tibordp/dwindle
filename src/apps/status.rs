@@ -42,27 +42,25 @@ impl Page {
 }
 
 /// The next half minute, or a change, whichever comes first.
-fn later() -> Task<()> {
-    Task::future(async {
-        // Lazy: the page needn't be right while nobody can see it, and
-        // looking again is no reason to stay awake or keep the light up.
-        let into = clock::now().rem_euclid(30) as u64;
-        let half_minute = power::Timer::new("status").after(Duration::from_secs(30 - into));
-        let mut changes = changes::subscribe();
-        let change = async {
-            loop {
-                match changes.recv().await {
-                    Ok(_) | Err(RecvError::Lagged(_)) => break,
-                    Err(RecvError::Closed) => std::future::pending::<()>().await,
-                }
+pub(super) async fn later(timer: &'static str) {
+    // Lazy: the page needn't be right while nobody can see it, and
+    // looking again is no reason to stay awake or keep the light up.
+    let into = clock::now().rem_euclid(30) as u64;
+    let half_minute = power::Timer::new(timer).after(Duration::from_secs(30 - into));
+    let mut changes = changes::subscribe();
+    let change = async {
+        loop {
+            match changes.recv().await {
+                Ok(_) | Err(RecvError::Lagged(_)) => break,
+                Err(RecvError::Closed) => std::future::pending::<()>().await,
             }
-            tokio::time::sleep(SETTLE).await;
-        };
-        tokio::select! {
-            _ = half_minute => {}
-            () = change => {}
         }
-    })
+        tokio::time::sleep(SETTLE).await;
+    };
+    tokio::select! {
+        _ = half_minute => {}
+        () = change => {}
+    }
 }
 
 impl Component for Status {
@@ -72,12 +70,12 @@ impl Component for Status {
 
     fn mount(&self, page: &mut Page) -> Task<()> {
         page.read();
-        later()
+        Task::future(later("status"))
     }
 
     fn update(&self, page: &mut Page, _: ()) -> Update<(), ()> {
         page.read();
-        Update::task(later())
+        Update::task(Task::future(later("status")))
     }
 
     fn view(&self, page: &Page) -> Element<()> {

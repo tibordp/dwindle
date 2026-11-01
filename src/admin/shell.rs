@@ -16,7 +16,6 @@ use sha2::{Digest, Sha256};
 use crate::{log, net::wifi, power::{self, backlight}, settings, sys::{self, clock, control, udc}, ui};
 
 const BINARY: &str = "/sbin/dwindle";
-const ARM_FILE: &str = "/etc/dwindle.arm";
 const BOOT_LOG: &str = "/var/local/dwindle/boot.log";
 const MAX_INSTALL: usize = 32 << 20;
 
@@ -67,6 +66,7 @@ commands:
                       back to the default: a setting or a whole directory
   app [NAME]          list the screen apps, or bring NAME to the front
   screen [dump PATH]  redraw the front app, or save the screen as a PGM
+  screen sheet        open the system sheet, or close it
   stay [SECS]         disarm the dead-man timer, or arm it to reboot in SECS
   log [N]             last N lines of this boot's log (default 40)
   log -f              follow the log (ssh kindle log -f)
@@ -80,6 +80,7 @@ commands:
                       on stdin and stays out of sight and the log
                       (read -s p; echo \"$p\" | ssh kindle wifi join SSID)
   wifi forget [SSID]  forget SSID, or every network, leaving it if joined
+  wifi on|off         turn the radio on or off, also across reboots
   insmod PATH [ARG..] load a module; PATH is relative to /lib/modules/<release>
   rmmod NAME          unload a module
   ls [PATH]           list a directory
@@ -155,7 +156,7 @@ pub(super) fn complete(words: &[String], partial: &str) -> Vec<String> {
         ["log"] => words(&["-f"]),
         ["power"] => words(&["dim", "sleep", "usb-sleep"]),
         ["power", _] => words(&["never"]),
-        ["screen"] => words(&["dump"]),
+        ["screen"] => words(&["dump", "sheet"]),
         ["settings"] => {
             let mut paths = setting_paths(partial);
             paths.extend(words(&["reset"]));
@@ -163,7 +164,7 @@ pub(super) fn complete(words: &[String], partial: &str) -> Vec<String> {
         }
         ["settings", "reset", ..] => return setting_paths(partial),
         ["settings", rest @ ..] if rest.len() % 2 == 0 => return setting_paths(partial),
-        ["wifi"] => words(&["scan", "join", "forget"]),
+        ["wifi"] => words(&["scan", "join", "forget", "on", "off"]),
         ["wifi", "forget"] => settings::children("/wifi/networks")
             .iter()
             .filter_map(|n| settings::unname(n))
@@ -309,7 +310,8 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
         "screen" => match args.as_slice() {
             [] => ui::redraw().await.map(|()| Output::ok(String::new())),
             ["dump", path] => ui::dump(path).await.map(|()| Output::ok(format!("saved {path}\n"))),
-            _ => Ok(Output::err("usage: screen [dump PATH]\n".into())),
+            ["sheet"] => ui::toggle_sheet().await.map(|()| Output::ok(String::new())),
+            _ => Ok(Output::err("usage: screen [dump PATH | sheet]\n".into())),
         },
         "stay" => Ok(stay(args.first().copied())),
         "log" => tail(BOOT_LOG, args.first().and_then(|n| n.parse().ok()).unwrap_or(40)),
@@ -350,7 +352,7 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
             let image = stdin.to_vec();
             blocking(move || Ok(install(&image))).await
         }
-        "arm" => blocking(|| sys::with_writable_root(|| fs::write(ARM_FILE, ""))).await.map(|()| {
+        "arm" => blocking(sys::arm).await.map(|()| {
             Output::ok(format!("armed: next boot runs {BINARY}\n"))
         }),
         "reboot" => Ok(Output { text: "rebooting\n".into(), status: 0, after: After::Reboot }),
@@ -607,12 +609,16 @@ async fn wifi_command(args: &[&str], stdin: &[u8]) -> Output {
             }
             wifi::join(ssid.as_bytes(), passphrase.as_bytes()).map(|()| format!("joining {ssid}; watch with: log -f\n"))
         }
+        [state @ ("on" | "off")] => {
+            wifi::set_enabled(*state == "on");
+            Ok(format!("wifi {state}\n"))
+        }
         ["forget", ssid @ ..] if ssid.len() <= 1 => wifi::forget(ssid.first().map(|s| s.as_bytes())).map(|names| match (names.as_slice(), ssid) {
             ([], [ssid]) => format!("{ssid} was not remembered\n"),
             ([], _) => "no networks remembered\n".into(),
             (names, _) => format!("forgot {}\n", names.join(", ")),
         }),
-        _ => return Output::err("usage: wifi [scan | join SSID [PASSPHRASE] | forget [SSID]]\n".into()),
+        _ => return Output::err("usage: wifi [scan | join SSID [PASSPHRASE] | forget [SSID] | on | off]\n".into()),
     };
     match result {
         Ok(text) => Output::ok(text),

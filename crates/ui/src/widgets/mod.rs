@@ -2,16 +2,20 @@
 
 mod controls;
 mod dialog;
+mod icon;
 mod layout;
+mod level;
 mod sketchpad;
 
 pub use self::controls::{
     Button, Checkbox, ListItem, PRESS_DELAY, Text, TextInput, button, checkbox, list_item, rich, text, text_input,
 };
 pub use self::dialog::{Dialog, Modal, dialog, modal};
+pub use self::icon::{Icon, IconButton, icon_button};
 pub use self::layout::{
     Align, Expand, Flex, Grid, Rule, SLOP, Scroll, Space, Track, column, expand, grid, reveal, row, rule, scroll, space,
 };
+pub use self::level::{Meter, Slider, meter, slider};
 pub use self::sketchpad::{Sketchpad, sketchpad};
 
 use crate::widget::Element;
@@ -30,9 +34,9 @@ macro_rules! into_element {
 pub trait Any {}
 impl<T> Any for T {}
 
-into_element!(Any: Text, Space, Rule, Sketchpad, Checkbox<M>, Flex<M>, Expand<M>, Grid<M>, Scroll<M>, Modal<M>);
+into_element!(Any: Text, Space, Rule, Sketchpad, Checkbox<M>, Flex<M>, Expand<M>, Grid<M>, Scroll<M>, Modal<M>, Meter);
 /// What a widget holding a message to send needs of it.
 pub trait Message: Clone + Send {}
 impl<T: Clone + Send> Message for T {}
 
-into_element!(Message: Button<M>, ListItem<M>, TextInput<M>);
+into_element!(Message: Button<M>, ListItem<M>, TextInput<M>, IconButton<M>, Slider<M>);

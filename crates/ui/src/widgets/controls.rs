@@ -77,10 +77,10 @@ impl<M: 'static> Widget<M> for Text {
 
 /// Being pressed: shared by everything that's tapped.
 #[derive(Default)]
-struct Press {
+pub(super) struct Press {
     finger: Option<u32>,
     /// Drawn pressed.
-    shown: bool,
+    pub(super) shown: bool,
     /// Pressed inside a scroll container, not shown yet.
     waiting: bool,
     /// A quick tap fired; showing pressed until the timer.
@@ -90,7 +90,7 @@ struct Press {
 impl Press {
     /// Handles a touch or timer; returns the status and whether it was a
     /// press, to act on.
-    fn event<M>(&mut self, size: Size, enabled: bool, cx: &mut EventCx<M>, event: &Event) -> (Status, bool) {
+    pub(super) fn event<M>(&mut self, size: Size, enabled: bool, cx: &mut EventCx<M>, event: &Event) -> (Status, bool) {
         let bounds = Rect::new(0, 0, size.w, size.h);
         let was = self.shown;
         let mut fired = false;
@@ -149,7 +149,7 @@ impl Press {
 }
 
 /// The colours a control is drawn in: pressed ones are inverted.
-fn colours(pressed: bool, filled: bool) -> (Grey, Grey) {
+pub(super) fn colours(pressed: bool, filled: bool) -> (Grey, Grey) {
     match pressed != filled {
         true => (theme::INK, theme::PAPER),
         false => (theme::PAPER, theme::INK),

@@ -124,11 +124,19 @@ pub fn kernel_log() -> io::Result<String> {
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
+const ARM_FILE: &str = "/etc/dwindle.arm";
+
 pub fn uname_release() -> String {
     let mut uts: libc::utsname = unsafe { std::mem::zeroed() };
     unsafe { libc::uname(&mut uts) };
     let bytes: Vec<u8> = uts.release.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Boots dwindle once more on the next boot; without this, the next boot
+/// comes up in stock.
+pub fn arm() -> io::Result<()> {
+    with_writable_root(|| std::fs::write(ARM_FILE, ""))
 }
 
 pub fn reboot() -> ! {

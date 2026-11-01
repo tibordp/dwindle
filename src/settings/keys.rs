@@ -22,4 +22,6 @@ pub const USB_SLEEP: Key<Option<Duration>> = Key::new(
 pub const WIFI_PMK: Key<Option<[u8; 32]>> =
     Key::new("/wifi/networks/*/pmk", None, "the network's WPA2 key, as wpa_passphrase prints it; `wifi join` makes it").secret();
 
-pub(super) static ALL: &[&dyn Entry] = &[&LIGHT, &DIM, &SLEEP, &USB_SLEEP, &WIFI_PMK];
+pub const WIFI_ENABLED: Key<bool> = Key::new("/wifi/enabled", true, "whether the Wi-Fi radio is on");
+
+pub(super) static ALL: &[&dyn Entry] = &[&LIGHT, &DIM, &SLEEP, &USB_SLEEP, &WIFI_ENABLED, &WIFI_PMK];

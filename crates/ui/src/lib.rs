@@ -9,12 +9,14 @@
 //!   as an app.
 //! - `theme`, `input`: the look, and what input looks like.
 //! - `keyboard`: the on-screen keyboard.
+//! - `gesture`: the swipe that opens the system sheet.
 //!
 //! See `docs/ui.md` for the design.
 
 pub mod component;
 pub mod compositor;
 pub mod geom;
+pub mod gesture;
 pub mod input;
 pub mod keyboard;
 pub mod runtime;

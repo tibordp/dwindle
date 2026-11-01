@@ -11,6 +11,10 @@
 //! text, laid out for the field's purpose; the app is told it's covered
 //! and brings the field into view. What's typed goes to the app.
 //!
+//! The system sheet opens over all of them with a swipe down from the top
+//! edge, and is the same kind of thing: see [`crate::apps::sheet`]. While
+//! it's open, a tap elsewhere closes it and goes no further.
+//!
 //! Everything else talks to the compositor through the functions at the
 //! bottom ([`switch`], [`redraw`], [`apps`], [`dump`]), and the power
 //! controller through [`Screen`], the suspend sequence.
@@ -26,6 +30,7 @@ use std::time::Duration;
 
 use dwindle_ui::compositor::{Compositor, Kind, LayerId, Panel, PanelUpdate, SharedSurface, Waveform, merge};
 use dwindle_ui::geom::{Point, Rect};
+use dwindle_ui::gesture::{TopEdge, Verdict};
 use dwindle_ui::input::{KeyEvent, Purpose, Touch, TouchPhase};
 use dwindle_ui::keyboard::{self, Typed};
 use dwindle_ui::runtime::Ui;
@@ -36,8 +41,10 @@ use tokio::sync::{Notify, mpsc as tmpsc, oneshot, watch};
 
 use self::display::Framebuffer;
 use self::touch::Touchscreen;
+use crate::apps::sheet::{self, Action};
+use crate::sys::control::{self, Mode};
 use crate::sys::input::Device;
-use crate::{log, power, sys::clock};
+use crate::{log, power, sys::{self, clock}};
 
 /// An app, as the screen knows it.
 pub struct App {
@@ -184,6 +191,8 @@ type Reply<T> = oneshot::Sender<io::Result<T>>;
 enum Who {
     App(usize),
     Keyboard,
+    Sheet,
+    Power,
 }
 
 enum Msg {
@@ -191,6 +200,8 @@ enum Msg {
     /// A frame, and what its focused widget wants from a keyboard.
     Present { who: Who, damage: Vec<(Rect, Kind)>, purpose: Option<Purpose> },
     Typed(Typed),
+    System(Action),
+    ToggleSheet(Reply<()>),
     Switch(String, Reply<()>),
     Redraw(Reply<()>),
     Apps(Reply<(Vec<&'static str>, &'static str)>),
@@ -339,22 +350,47 @@ struct Keyboard {
     going: bool,
 }
 
+/// A layer of the system's over the apps: the sheet, or the power menu. It
+/// comes up once it has painted.
+struct Overlay {
+    id: LayerId,
+    input: tmpsc::UnboundedSender<Input<Action>>,
+    shown: watch::Sender<bool>,
+    open: bool,
+}
+
+impl Overlay {
+    fn start(c: &mut Compositor<Epdc>, runtime: &tokio::runtime::Handle, who: Who, root: Element<Action>, area: Rect, tx: &Sender<Msg>) -> Overlay {
+        let (id, surface) = c.add_layer(area, 60);
+        let (input, rx) = tmpsc::unbounded_channel();
+        let (shown, shown_rx) = watch::channel(false);
+        runtime.spawn(ui_task(who, root, surface, rx, shown_rx, tx.clone(), |a| Some(Msg::System(a))));
+        Overlay { id, input, shown, open: false }
+    }
+}
+
 struct Host {
     c: Compositor<Epdc>,
+    mode: Mode,
     apps: Vec<Layer>,
     front: usize,
     /// Coming to the front once it has presented a frame.
     coming: Option<usize>,
     zzz: (LayerId, SharedSurface),
     keyboard: Keyboard,
+    sheet: Overlay,
+    /// How many times the sheet has opened; it starts afresh each time.
+    opened: u64,
+    power: Overlay,
+    edge: TopEdge,
     /// The layer each finger went down on, and where that layer is.
-    fingers: Vec<(usize, LayerId, Point)>,
+    fingers: Vec<(u32, LayerId, Point)>,
 }
 
 /// Runs the screen on the calling thread: opens the panel and the
 /// touchscreen, starts the apps, the first in front. Returns only if the
 /// panel can't be opened.
-pub fn run(fb_path: &str, touch_path: &'static str, apps: Vec<App>, runtime: tokio::runtime::Handle) {
+pub fn run(fb_path: &str, touch_path: &'static str, apps: Vec<App>, runtime: tokio::runtime::Handle, mode: Mode) {
     let fb = match Framebuffer::open(fb_path) {
         Ok(fb) => fb,
         Err(e) => {
@@ -389,8 +425,12 @@ pub fn run(fb_path: &str, touch_path: &'static str, apps: Vec<App>, runtime: tok
     let (shown, shown_rx) = watch::channel(false);
     runtime.spawn(ui_task(Who::Keyboard, keyboard::keyboard(Purpose::Text), surface, keys, shown_rx, tx.clone(), |t| Some(Msg::Typed(t))));
     let keyboard = Keyboard { id, area, input, shown, purpose: None, going: false };
+    let sheet = Overlay::start(&mut c, &runtime, Who::Sheet, sheet::root(0), Rect::new(0, 0, w, sheet::HEIGHT), &tx);
+    let (pw, ph) = (sheet::POWER_WIDTH, sheet::POWER_HEIGHT);
+    let power = Overlay::start(&mut c, &runtime, Who::Power, sheet::power_menu(), Rect::new((w - pw) / 2, (h - ph) / 2, pw, ph), &tx);
     let zzz = c.add_layer(ZZZ, 100);
-    let mut host = Host { c, apps: layers, front: 0, coming: Some(0), zzz, keyboard, fingers: Vec::new() };
+    let edge = TopEdge::default();
+    let mut host = Host { c, mode, apps: layers, front: 0, coming: Some(0), zzz, keyboard, sheet, opened: 0, power, edge, fingers: Vec::new() };
     if let Some(first) = host.apps.first() {
         host.c.focus(Some(first.id));
     }
@@ -420,7 +460,19 @@ impl Host {
         match msg {
             Msg::Touch(touches) => {
                 for t in touches {
-                    self.touch(t);
+                    self.touch(t, now);
+                }
+            }
+            Msg::Present { who: who @ (Who::Sheet | Who::Power), damage, .. } => {
+                let o = if who == Who::Sheet { &self.sheet } else { &self.power };
+                let (id, open) = (o.id, o.open);
+                if !open {
+                    return;
+                }
+                if self.c.is_visible(id) {
+                    self.present(id, &damage, now);
+                } else {
+                    self.c.set_visible(id, true, Kind::Full, now);
                 }
             }
             Msg::Present { who: Who::Keyboard, damage, .. } => {
@@ -482,6 +534,15 @@ impl Host {
                 self.present(id, &damage, now);
                 self.keyboard_for(purpose);
             }
+            Msg::System(action) => self.system(action, now),
+            Msg::ToggleSheet(reply) => {
+                if self.sheet.open {
+                    self.close_sheet(now);
+                } else {
+                    self.open_sheet();
+                }
+                let _ = reply.send(Ok(()));
+            }
             Msg::Typed(typed) => {
                 let input = match typed {
                     Typed::Key(k) => Input::Key(k),
@@ -522,6 +583,69 @@ impl Host {
                 self.c.release(now);
             }
         }
+    }
+
+    fn open_sheet(&mut self) {
+        self.opened += 1;
+        self.sheet.open = true;
+        let _ = self.sheet.input.send(Input::Root(sheet::root(self.opened)));
+        let _ = self.sheet.shown.send(true);
+    }
+
+    fn close_sheet(&mut self, now: Duration) {
+        self.close_power(now);
+        self.sheet.open = false;
+        let _ = self.sheet.shown.send(false);
+        self.c.set_visible(self.sheet.id, false, Kind::Full, now);
+    }
+
+    fn close_power(&mut self, now: Duration) {
+        self.power.open = false;
+        let _ = self.power.shown.send(false);
+        self.c.set_visible(self.power.id, false, Kind::Full, now);
+    }
+
+    fn system(&mut self, action: Action, now: Duration) {
+        match action {
+            Action::Home => {
+                // Going to another app refreshes the whole screen once it
+                // has painted, which covers the sheet going too. The panel
+                // waits for that, so it's one refresh, not two.
+                if self.front != 0 {
+                    self.c.hold();
+                    self.show(0, now);
+                }
+                self.close_sheet(now);
+            }
+            Action::PowerMenu => {
+                self.power.open = true;
+                let _ = self.power.input.send(Input::Root(sheet::power_menu()));
+                let _ = self.power.shown.send(true);
+            }
+            Action::CancelPower => self.close_power(now),
+            Action::Reboot => self.leave("Restarting", true, |mode| control::bail(mode, "reboot from the system sheet"), now),
+            Action::PowerOff => self.leave("Powered off", true, |mode| control::power_off(mode, "power off from the system sheet"), now),
+            Action::Recovery => self.leave("Restarting into stock", false, |mode| control::bail(mode, "recovery from the system sheet"), now),
+        }
+    }
+
+    /// Says what's happening on the whole screen, which stays up through
+    /// whatever comes next, and does it. `arm` boots dwindle next time; if
+    /// that fails, it stays put rather than coming back up in stock.
+    fn leave(&mut self, message: &str, arm: bool, then: fn(Mode) -> !, now: Duration) {
+        if arm
+            && self.mode == Mode::Pid1
+            && let Err(e) = sys::arm()
+        {
+            log!("ui: arming: {e}");
+            return self.close_power(now);
+        }
+        let screen = self.c.screen();
+        let (id, surface) = self.c.add_layer(screen, 200);
+        paint_message(&mut surface.lock().unwrap(), message);
+        self.c.set_visible(id, true, Kind::Full, now);
+        self.c.panel().wait_idle();
+        then(self.mode)
     }
 
     fn present(&mut self, id: LayerId, damage: &[(Rect, Kind)], now: Duration) {
@@ -573,16 +697,37 @@ impl Host {
         let _ = self.apps[i].shown.send(true);
     }
 
-    fn touch(&mut self, t: touch::Touch) {
-        let at = Point::new(t.x, t.y);
+    fn touch(&mut self, t: touch::Touch, now: Duration) {
         let phase = match t.phase {
             touch::Phase::Down => TouchPhase::Down,
             touch::Phase::Move => TouchPhase::Move,
             touch::Phase::Up => TouchPhase::Up,
         };
-        let (layer, origin) = match phase {
+        let touch = Touch { finger: t.finger as u32, at: Point::new(t.x, t.y), phase };
+        if self.sheet.open {
+            return self.deliver(touch, now);
+        }
+        match self.edge.touch(touch) {
+            Verdict::Pass => self.deliver(touch, now),
+            Verdict::Hold => {}
+            Verdict::Open => self.open_sheet(),
+            Verdict::Replay(touches) => touches.into_iter().for_each(|t| self.deliver(t, now)),
+        }
+    }
+
+    /// Hands a touch to the layer under the finger.
+    fn deliver(&mut self, t: Touch, now: Duration) {
+        let at = t.at;
+        let (layer, origin) = match t.phase {
             TouchPhase::Down => {
                 let Some((layer, local)) = self.c.route(at) else { return };
+                // What's over the rest takes all of the screen's attention.
+                if self.power.open && layer != self.power.id {
+                    return;
+                }
+                if self.sheet.open && !self.power.open && layer != self.sheet.id {
+                    return self.close_sheet(now);
+                }
                 let origin = Point::new(at.x - local.x, at.y - local.y);
                 self.fingers.retain(|(f, ..)| *f != t.finger);
                 self.fingers.push((t.finger, layer, origin));
@@ -593,12 +738,16 @@ impl Host {
                 None => return,
             },
         };
-        if phase == TouchPhase::Up {
+        if t.phase == TouchPhase::Up {
             self.fingers.retain(|(f, ..)| *f != t.finger);
         }
-        let touch = Touch { finger: t.finger as u32, at: Point::new(at.x - origin.x, at.y - origin.y), phase };
+        let touch = Touch { at: Point::new(at.x - origin.x, at.y - origin.y), ..t };
         if layer == self.keyboard.id {
             let _ = self.keyboard.input.send(Input::Touch(touch));
+        } else if layer == self.sheet.id {
+            let _ = self.sheet.input.send(Input::Touch(touch));
+        } else if layer == self.power.id {
+            let _ = self.power.input.send(Input::Touch(touch));
         } else if let Some(app) = self.apps.iter().find(|a| a.id == layer) {
             let _ = app.input.send(Input::Touch(touch));
         }
@@ -608,6 +757,9 @@ impl Host {
     /// app asked for it, the panel finished, and then left alone until the
     /// wake, which shows everything again with a flash.
     fn suspend(&mut self, now: Duration) {
+        if self.sheet.open {
+            self.close_sheet(now);
+        }
         self.c.flush();
         if self.apps.get(self.front).is_some_and(|a| a.zzz) {
             let (id, surface) = self.zzz.clone();
@@ -618,6 +770,16 @@ impl Host {
         // Whatever apps paint from here on waits for the wake.
         self.c.hold();
     }
+}
+
+/// `message`, alone in the middle of the screen.
+fn paint_message(s: &mut Surface, message: &str) {
+    let mut fonts = Fonts::new();
+    let text = fonts.layout(&[Span::new(message, dwindle_ui::theme::title())], None, Some(1));
+    let at = Point::new((s.width - text.width()) / 2, (s.height - text.height()) / 2);
+    let mut p = s.painter();
+    p.fill(dwindle_ui::theme::PAPER);
+    fonts.draw(&mut p, &text, at);
 }
 
 fn paint_zzz(s: &mut Surface) {
@@ -698,6 +860,11 @@ pub async fn apps() -> io::Result<(Vec<&'static str>, &'static str)> {
 /// The apps' names.
 pub fn names() -> Vec<&'static str> {
     NAMES.get().cloned().unwrap_or_default()
+}
+
+/// Opens the system sheet, or closes it.
+pub async fn toggle_sheet() -> io::Result<()> {
+    request(Msg::ToggleSheet).await
 }
 
 /// Saves what is on the panel as a PGM image.

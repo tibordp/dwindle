@@ -163,8 +163,17 @@ pub fn join(ssid: &[u8], passphrase: &[u8]) -> io::Result<()> {
         return Err(io::Error::other("a WPA2 passphrase is 8 to 63 characters"));
     }
     let pmk = wpa::pmk(passphrase, ssid);
-    settings::write(|tx| tx.set_at(&keys::WIFI_PMK, &[&settings::name(ssid)], Some(pmk))).map_err(io::Error::other)?;
+    settings::write(|tx| {
+        tx.set_at(&keys::WIFI_PMK, &[&settings::name(ssid)], Some(pmk));
+        tx.set(&keys::WIFI_ENABLED, true);
+    })
+    .map_err(io::Error::other)?;
     send(Request::Join(ssid.to_vec()))
+}
+
+/// Whether the radio is on: off, it leaves its network and stops looking.
+pub fn set_enabled(on: bool) {
+    settings::set(&keys::WIFI_ENABLED, on);
 }
 
 /// Forgets a network, or with `None` all of them, leaving it if it's the
@@ -357,6 +366,8 @@ struct Radio {
     ifindex: u32,
     mac: [u8; 6],
     max_scan_ssids: usize,
+    /// As the `/wifi/enabled` setting last read.
+    enabled: bool,
     networks: Vec<Network>,
     /// The network being joined or joined.
     current: Option<Network>,
@@ -429,6 +440,7 @@ impl Radio {
             ifindex,
             mac,
             max_scan_ssids,
+            enabled: true,
             networks: Vec::new(),
             current: None,
             prefer: None,
@@ -444,10 +456,13 @@ impl Radio {
 
     fn run(mut self, requests: Receiver<Request>) {
         self.networks = networks();
-        if !self.networks.is_empty() {
-            log!("wifi: looking for {}", names(&self.networks));
+        self.turn(settings::get(&keys::WIFI_ENABLED));
+        if self.enabled {
+            if !self.networks.is_empty() {
+                log!("wifi: looking for {}", names(&self.networks));
+            }
+            self.search();
         }
-        self.search();
         loop {
             while let Ok(r) = requests.try_recv() {
                 self.request(r);
@@ -480,6 +495,9 @@ impl Radio {
 
     fn request(&mut self, r: Request) {
         match r {
+            Request::Scan(tx) if !self.enabled => {
+                let _ = tx.send(Err(io::Error::other("wifi is off")));
+            }
             Request::Scan(tx) => {
                 self.scan_waiters.push(tx);
                 if !self.scanning {
@@ -492,6 +510,7 @@ impl Radio {
             }
             Request::Join(ssid) => {
                 log!("wifi: joining {}", String::from_utf8_lossy(&ssid));
+                self.turn(settings::get(&keys::WIFI_ENABLED));
                 self.networks = networks();
                 self.drop_link();
                 self.current = None;
@@ -532,7 +551,16 @@ impl Radio {
     /// Takes in a change to the remembered networks: leaves the one joined
     /// if it was forgotten or its key changed, and looks for the others.
     fn reload(&mut self) {
+        let was = self.enabled;
+        self.turn(settings::get(&keys::WIFI_ENABLED));
         self.networks = networks();
+        if !self.enabled {
+            return;
+        }
+        if !was {
+            self.backoff = MIN_BACKOFF;
+            return self.search();
+        }
         let gone = self.current.as_ref().is_some_and(|c| !self.networks.contains(c));
         if gone {
             log!("wifi: leaving {}: forgotten, or its key changed", self.ssid());
@@ -544,8 +572,31 @@ impl Radio {
         }
     }
 
+    /// Turns the radio on or off, if it isn't already. Off, it has left its
+    /// network and looks for none; [`Self::search`] brings it back.
+    fn turn(&mut self, on: bool) {
+        if on != self.enabled {
+            log!("wifi: turning {}", if on { "on" } else { "off" });
+        }
+        if !on {
+            self.drop_link();
+            self.current = None;
+            self.phase = Phase::Idle;
+            set_status(Status::Off);
+        }
+        if on != self.enabled
+            && let Err(e) = net::set_up(IFNAME, on)
+        {
+            log!("wifi: {e}");
+        }
+        self.enabled = on;
+    }
+
     /// Scans for the remembered networks.
     fn search(&mut self) {
+        if !self.enabled {
+            return;
+        }
         if self.networks.is_empty() {
             self.phase = Phase::Idle;
             set_status(Status::Idle);

@@ -120,20 +120,35 @@ Apps get the entire screen; there is no always-visible bar. A clock on
 e-ink would be wrong most of the time you looked at it, and many apps want
 what they painted to stay up, through suspend too.
 
-- It opens with **a swipe down that starts in the top ~30 px** and travels a
-  good distance (about 150 px). It's the only gesture the compositor
-  reserves; taps there, and every gesture that starts elsewhere, go to the
-  app.
-- The sheet is drawn once, when the finger lifts.
+- It opens with **a swipe down that starts in the top 80 px** and travels at
+  least 150 px. The strip is that wide because a finger coming off the bezel
+  is first seen up to 64 px in. It's the only gesture the compositor reserves. A touch
+  starting there is held back until the finger lifts: if it wasn't the swipe,
+  the app gets all of it then, so a tap there works, a moment late. Every
+  gesture that starts elsewhere goes straight to the app.
+- The sheet is drawn once, when the finger lifts, as one full refresh of its
+  layer. A tap anywhere else closes it and goes no further; so does sleeping,
+  so a wake shows the app.
 - It holds, top to bottom:
-  - a status bar: the hostname, the clock, a battery bar and percentage;
-  - the backlight's brightness bar;
+  - a status bar: the hostname, the clock (in UTC), a battery bar and
+    percentage;
+  - the frontlight's brightness, 12 segments to tap or drag along, off at the
+    left end, with the light following as the finger moves;
   - a row of icon buttons: **home** (back to the launcher), **Wi-Fi** (turns
-    it on and off, and shows whether it's connected), **settings** (a gear)
-    and **power**.
-- Power offers reboot (arm, then reboot), power off (arm, then power off) and
-  reboot to recovery (reboot without arming, which comes up in stock).
-- **Apps are switched in the launcher**, a full-screen app, not in the sheet.
+    it on and off, filled while on, with all its waves when connected),
+    **settings** (a gear) and **power**. **(planned)** The gear does nothing
+    until there's a settings app.
+- Power offers its choices in a dialog: reboot (arm, then reboot), power off
+  (arm, then power off) and reboot to recovery (reboot without arming, which
+  comes up in stock). It's a layer of its own, as the sheet is too short to
+  hold it, and while it's up nothing else answers.
+- Before leaving, the whole screen says what's happening and the panel is
+  allowed to finish, since e-ink keeps its last picture with no power. If
+  arming fails, it stays up rather than coming back in stock.
+- **Apps are switched in the launcher**, a full-screen app that's in front at
+  boot and lists the others; the sheet's home button comes back to it.
+  Going home is one refresh of the whole screen, once the launcher has painted;
+  the sheet closing is part of it.
 - **A kiosk app can claim the top edge too.** The way out is then SSH,
   which fits the shell being the admin interface.
 - The power button always suspends immediately, whatever is on screen;
@@ -364,9 +379,9 @@ fn scan(state: &mut State) -> Task<Msg> {
 
 ### Widgets for the MVP
 
-Text (rich), button, checkbox, text field (single line), list item, row,
-column, grid, expand, space, rule, scroll container (paged), and a
-sketchpad (fingers drawing). **(planned)** A general canvas (raw touches
+Text (rich), button, icon button, checkbox, text field (single line), list
+item, slider, meter, row, column, grid, expand, space, rule, scroll container
+(paged), modal dialogs, and a sketchpad (fingers drawing). **(planned)** A general canvas (raw touches
 and drawing).
 
 ### Dialogs
@@ -582,6 +597,7 @@ The look will be judged once it can be seen, and is easy to change.
 5. ~~The on-screen keyboard and the app shift.~~ Not yet: long-press
    accents, the terminal variant, telling whether a hardware keyboard is
    attached.
-6. The launcher and the system sheet.
+6. ~~The launcher and the system sheet.~~ Not yet: a settings app for its
+   gear, a kiosk app claiming the top edge.
 7. The first real app: Wi-Fi settings (list networks, enter a passphrase on
    the on-screen keyboard, join).

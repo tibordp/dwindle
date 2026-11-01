@@ -33,7 +33,7 @@ Read-only except where marked; *rw* means written inside
 | `/sbin/init.exe` | stock's init, run by the shim when not armed |
 | `/sbin/dwindle` | the binary; *rw*: `install` writes `/sbin/dwindle.new` and renames it over |
 | `/sbin/dwindle.prev` | *rw*: hard link to the binary that was running before an `install` |
-| `/etc/dwindle.arm` | *rw*: `arm` creates it; the shim deletes it before booting dwindle |
+| `/etc/dwindle.arm` | *rw*: `arm` and the system sheet's reboot and power off create it; the shim deletes it before booting dwindle |
 | `/lib/modules/<release>/…` | kernel modules (`init_module` from memory); see below |
 | `/lib/firmware/<name>` | firmware served to the kernel on request |
 | `/lib/firmware/dwindle/epdc.wrf.gz` | the E Ink waveform, preferred for EPDC requests |

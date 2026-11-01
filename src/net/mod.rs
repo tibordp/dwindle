@@ -19,6 +19,9 @@ use tokio::sync::{Notify, watch};
 use crate::changes::{self, Change};
 use crate::{log, power, sys};
 
+/// What this device calls itself on the network and on the screen.
+pub const HOSTNAME: &str = "dwindle";
+
 pub const USB_IF: &str = "usb0";
 pub const KINDLE_IP: Ipv4Addr = Ipv4Addr::new(192, 168, 15, 244);
 pub const HOST_IP: Ipv4Addr = Ipv4Addr::new(192, 168, 15, 201);

@@ -46,6 +46,16 @@ impl Type for u32 {
     }
 }
 
+impl Type for bool {
+    fn parse(text: &str) -> Result<bool, String> {
+        text.parse().map_err(|_| format!("{text:?} is neither true nor false"))
+    }
+
+    fn format(&self) -> String {
+        self.to_string()
+    }
+}
+
 /// Whole seconds, or `never`.
 impl Type for Option<Duration> {
     fn parse(text: &str) -> Result<Self, String> {

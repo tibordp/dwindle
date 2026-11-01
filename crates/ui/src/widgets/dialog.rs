@@ -61,6 +61,14 @@ impl<M: Clone + Send + 'static> Dialog<M> {
     }
 }
 
+/// A dialog with nothing behind it, filling what it's given: for one in a
+/// layer of its own.
+impl<M: Clone + Send + 'static> From<Dialog<M>> for Element<M> {
+    fn from(d: Dialog<M>) -> Element<M> {
+        d.into_element()
+    }
+}
+
 /// `content`, and over it `dialog` if there is one.
 pub fn modal<M: Clone + Send + 'static>(content: impl Into<Element<M>>, dialog: Option<Dialog<M>>) -> Modal<M> {
     let mut children = vec![content.into()];

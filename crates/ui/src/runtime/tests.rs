@@ -660,3 +660,35 @@ fn a_press_inside_an_open_dialog_is_only_feedback() {
     let pressed = render(&mut ui, &mut s);
     assert!(!pressed.is_empty() && pressed.iter().all(|(_, k)| *k == Kind::Feedback), "{pressed:?}");
 }
+
+#[test]
+fn a_slider_follows_a_finger_and_marks_only_itself() {
+    struct Bright;
+    #[derive(Default)]
+    struct Level(u32);
+    impl Component for Bright {
+        type State = Level;
+        type Msg = u32;
+        type Out = ();
+        fn update(&self, s: &mut Level, v: u32) -> Update<u32, ()> {
+            s.0 = v;
+            Update::none()
+        }
+        fn view(&self, s: &Level) -> Element<u32> {
+            column([crate::widgets::slider(s.0, 10).on_change(|v| v).into()]).into()
+        }
+    }
+    let (mut ui, mut s) = start(component(Bright));
+    let value = |ui: &Ui| live::<Bright>(&ui.tree).unwrap().0;
+    touch(&mut ui, TouchPhase::Down, Point::new(W / 2 + 5, 40), ms(0));
+    assert_eq!(value(&ui), 5);
+    let damage = render(&mut ui, &mut s);
+    assert!(!damage.is_empty() && damage.iter().all(|(_, k)| *k == Kind::Feedback), "{damage:?}");
+    // Dragged off to the left end, which is zero, and past the right.
+    touch(&mut ui, TouchPhase::Move, Point::new(-30, 400), ms(10));
+    assert_eq!(value(&ui), 0);
+    touch(&mut ui, TouchPhase::Move, Point::new(W + 30, 40), ms(20));
+    assert_eq!(value(&ui), 10);
+    touch(&mut ui, TouchPhase::Up, Point::new(W + 30, 40), ms(30));
+    assert_eq!(value(&ui), 10);
+}

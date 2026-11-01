@@ -96,7 +96,7 @@ fn main() {
     let handle = runtime.handle().clone();
     std::thread::Builder::new()
         .name("ui".into())
-        .spawn(move || ui::run(FRAMEBUFFER, TOUCHSCREEN, apps::list(), handle))
+        .spawn(move || ui::run(FRAMEBUFFER, TOUCHSCREEN, apps::list(), handle, mode))
         .expect("spawn ui");
 
     runtime.block_on(async {

@@ -13,7 +13,6 @@ use super::{
 };
 use crate::sys::rng;
 
-const HOSTNAME: &[u8] = b"dwindle";
 
 #[derive(Clone, Debug)]
 pub struct Lease {
@@ -44,7 +43,7 @@ pub(super) fn message(kind: u8, xid: u32, mac: &[u8; 6], requested: Option<Ipv4A
         kind,
         requested,
         server,
-        hostname: Some(HOSTNAME.to_vec()),
+        hostname: Some(crate::net::HOSTNAME.as_bytes().to_vec()),
         client_id: Some(client_id),
         parameters: vec![SUBNET_MASK, ROUTER, DNS, LEASE_TIME],
         ..Message::default()
