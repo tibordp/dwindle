@@ -65,7 +65,7 @@ missing), plus stock's waveforms.
 | `settings.new` | transiently | the safe save's temporary file |
 | `boot.log` | appended and fsynced per line | this boot's log |
 | `boot.log.1` | renamed from `boot.log` at boot | the previous boot's log |
-| `dmesg.log` | before dwindle reboots | the kernel log, for the post-mortem |
+| `dmesg.log` | before dwindle reboots or powers off | the kernel log, for the post-mortem |
 | `random-seed` (+ `.new`) | safe save at boot | entropy credited at the next boot |
 | `ssh_host_ed25519_key` (+ `.new`) | safe save, once, if missing or unreadable | the SSH host key |
 | `authorized_keys` | never (put there by hand) | SSH public keys, read on every login |

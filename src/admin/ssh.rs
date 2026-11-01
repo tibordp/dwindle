@@ -122,6 +122,12 @@ fn after(mode: Mode, what: After) {
                 control::bail(mode, "reboot requested over ssh");
             });
         }
+        After::PowerOff => {
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                control::power_off(mode, "power off requested over ssh");
+            });
+        }
         After::Suspend(wake) => {
             tokio::spawn(async move {
                 // Let the reply reach the client before the link goes down.

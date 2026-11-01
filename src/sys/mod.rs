@@ -132,9 +132,19 @@ pub fn uname_release() -> String {
 }
 
 pub fn reboot() -> ! {
+    leave(libc::RB_AUTOBOOT)
+}
+
+/// Should the hardware not go off, the kernel ends this process instead,
+/// and PID 1 ending is a panic, which reboots.
+pub fn power_off() -> ! {
+    leave(libc::RB_POWER_OFF)
+}
+
+fn leave(how: libc::c_int) -> ! {
     unsafe {
         libc::sync();
-        libc::reboot(libc::RB_AUTOBOOT);
+        libc::reboot(how);
     }
     // Only reached if the reboot syscall failed; the panic sysctl or the
     // hardware reset are all that's left.

@@ -23,6 +23,7 @@ const MAX_INSTALL: usize = 32 << 20;
 pub enum After {
     Nothing,
     Reboot,
+    PowerOff,
     /// Suspend, waking after the given time or on the power button.
     Suspend(Option<Duration>),
 }
@@ -88,6 +89,8 @@ commands:
                       (ssh kindle install < target/.../dwindle)
   arm                 boot dwindle once more on the next boot
   reboot              reboot (into stock unless armed)
+  poweroff            turn off; the power button starts it again (into stock
+                      unless armed)
   help                this text
 
 Words are split at spaces; quote one that has them, as 'My Network' or
@@ -99,7 +102,7 @@ starting with a space stays out of it), and the usual Ctrl keys edit.
 /// Every command, for completion; as in [`HELP`].
 const COMMANDS: &[&str] = &[
     "app", "arm", "battery", "cat", "cpu", "date", "dmesg", "help", "insmod", "install", "light", "log", "ls", "power",
-    "ps", "reboot", "rmmod", "screen", "settings", "status", "stay", "suspend", "udc", "wifi", "write",
+    "poweroff", "ps", "reboot", "rmmod", "screen", "settings", "status", "stay", "suspend", "udc", "wifi", "write",
 ];
 
 /// Files and directories whose path starts with `partial`, relative to
@@ -351,6 +354,7 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
             Output::ok(format!("armed: next boot runs {BINARY}\n"))
         }),
         "reboot" => Ok(Output { text: "rebooting\n".into(), status: 0, after: After::Reboot }),
+        "poweroff" => Ok(Output { text: "powering off\n".into(), status: 0, after: After::PowerOff }),
         _ => Ok(Output { text: format!("unknown command {cmd:?}; try help\n"), status: 127, after: After::Nothing }),
     };
     result.unwrap_or_else(|e| Output::err(format!("{cmd}: {e}\n")))
