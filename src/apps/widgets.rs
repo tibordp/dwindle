@@ -1,5 +1,5 @@
 //! Every widget, to try how they feel: buttons, checkboxes, text fields for
-//! each keyboard layout, a grid, rich text, a long list in a scroll
+//! each keyboard layout, dialogs, a grid, rich text, a long list in a scroll
 //! container, and a field at the bottom that the keyboard would cover.
 
 use dwindle_ui::component::{Component, Update, component};
@@ -7,7 +7,7 @@ use dwindle_ui::input::Purpose;
 use dwindle_ui::text::Span;
 use dwindle_ui::theme;
 use dwindle_ui::widget::{Element, Keyed};
-use dwindle_ui::widgets::{Align, Track, button, checkbox, column, expand, grid, list_item, rich, row, rule, scroll, text, text_input};
+use dwindle_ui::widgets::{Align, Dialog, Track, button, checkbox, column, dialog, expand, grid, list_item, modal, rich, row, rule, scroll, text, text_input};
 
 struct Widgets;
 
@@ -21,10 +21,39 @@ struct State {
     pin: String,
     bottom: String,
     last: Option<String>,
+    asking: Option<Asking>,
+}
+
+/// The dialogs to try.
+#[derive(Clone, Copy)]
+enum Asking {
+    Confirm,
+    Notice,
+    Options,
+}
+
+fn asking(which: Asking) -> Dialog<Msg> {
+    let answer = |a: &str| Msg::Answered(a.to_owned());
+    match which {
+        Asking::Confirm => dialog("Forget everything typed into the fields above?")
+            .title("Forget it?")
+            .button("Keep", answer("kept"))
+            .primary("Forget", Msg::Forget),
+        Asking::Notice => dialog("A dialog needs no title, and may have just the one button.").primary("OK", answer("OK")),
+        Asking::Options => dialog("Labels too wide to sit side by side stack up instead.")
+            .title("Restart")
+            .button("Reboot", answer("reboot"))
+            .button("Power off", answer("power off"))
+            .button("Reboot to recovery", answer("recovery"))
+            .primary("Cancel", answer("cancel")),
+    }
 }
 
 #[derive(Clone)]
 enum Msg {
+    Ask(Asking),
+    Answered(String),
+    Forget,
     Press,
     Reset,
     Tick(bool),
@@ -43,6 +72,14 @@ impl Component for Widgets {
 
     fn update(&self, s: &mut State, msg: Msg) -> Update<Msg, ()> {
         match msg {
+            Msg::Ask(which) => s.asking = Some(which),
+            Msg::Answered(a) => {
+                s.asking = None;
+                s.last = Some(a);
+            }
+            Msg::Forget => {
+                *s = State { presses: s.presses, ticked: s.ticked, last: Some("forgotten".to_owned()), ..State::default() };
+            }
             Msg::Press => s.presses += 1,
             Msg::Reset => s.presses = 0,
             Msg::Tick(t) => s.ticked = t,
@@ -66,7 +103,7 @@ impl Component for Widgets {
                 .key(i)
         });
         let list = scroll(column(items));
-        column([
+        let content = column([
             text("Widgets").style(theme::title()).into(),
             rich([
                 Span::new("Presses show ", body),
@@ -80,6 +117,13 @@ impl Component for Widgets {
                 button("Press").primary().on_press(Msg::Press).into(),
                 button("Reset").on_press(Msg::Reset).enabled(s.presses > 0).into(),
                 button("Disabled").enabled(false).on_press(Msg::Press).into(),
+            ])
+            .spacing(theme::SPACE_M)
+            .into(),
+            row([
+                button("Confirm").on_press(Msg::Ask(Asking::Confirm)).into(),
+                button("Notice").on_press(Msg::Ask(Asking::Notice)).into(),
+                button("Options").on_press(Msg::Ask(Asking::Options)).into(),
             ])
             .spacing(theme::SPACE_M)
             .into(),
@@ -108,8 +152,8 @@ impl Component for Widgets {
         ])
         .spacing(theme::SPACE_S)
         .padding(theme::SPACE_L)
-        .align(Align::Stretch)
-        .into()
+        .align(Align::Stretch);
+        modal(content, s.asking.map(asking)).into()
     }
 }
 

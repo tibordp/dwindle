@@ -223,8 +223,19 @@ impl<P: Panel> Compositor<P> {
         for above in self.layers[at + 1..].iter().filter(|l| l.visible) {
             shown = shown.iter().flat_map(|r| r.subtract(&above.area)).collect();
         }
+        // However many pieces a frame is in, each pixel changes once: a
+        // tile counts one update towards its flash, not one per piece.
+        let before = self.ghosts.clone();
+        let mut touched = vec![false; before.len()];
         for rect in merge(shown) {
             self.refresh(rect, kind, now);
+            for ((ghosts, was), touched) in self.ghosts.iter_mut().zip(&before).zip(&mut touched) {
+                *touched |= *ghosts > *was;
+                *ghosts = (*ghosts).min(*was);
+            }
+        }
+        for (ghosts, touched) in self.ghosts.iter_mut().zip(touched) {
+            *ghosts = ghosts.saturating_add(touched as u16);
         }
     }
 
@@ -531,6 +542,20 @@ mod tests {
         c.release(ms(2000));
         assert_eq!(take(&mut c), [PanelUpdate { rect: c.screen(), waveform: Waveform::Gc16, full: true }]);
         assert_eq!(c.panel().fb.get(5, 5), 0);
+    }
+
+    #[test]
+    fn a_frame_in_pieces_counts_once_towards_a_flash() {
+        let mut c = compositor();
+        let (id, _) = app(&mut c);
+        take(&mut c);
+        let pieces = [Rect::new(0, 0, 10, 10), Rect::new(40, 0, 10, 10), Rect::new(0, 40, 10, 10), Rect::new(40, 40, 10, 10)];
+        for _ in 0..GHOST_LIMIT {
+            c.present(id, &pieces, Kind::Content, ms(0));
+        }
+        assert!(take(&mut c).iter().all(|u| u.waveform == Waveform::Gl16), "not worn yet");
+        c.present(id, &pieces, Kind::Content, ms(0));
+        assert!(take(&mut c).iter().any(|u| u.waveform == Waveform::Gc16), "worn now");
     }
 
     #[test]

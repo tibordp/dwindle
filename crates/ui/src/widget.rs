@@ -150,6 +150,11 @@ pub trait Widget<M: 'static>: Send + 'static {
     fn purpose(&self) -> Option<Purpose> {
         None
     }
+
+    /// Whether only its last child can have focus: an open dialog.
+    fn modal(&self) -> bool {
+        false
+    }
 }
 
 /// A widget, as a view built it.
@@ -199,6 +204,7 @@ pub struct Tree {
     pub size: Size,
     pub focusable: bool,
     pub purpose: Option<Purpose>,
+    pub modal: bool,
 }
 
 impl Tree {
@@ -213,6 +219,7 @@ impl Tree {
             size: Size::default(),
             focusable: e.widget.focusable(),
             purpose: e.widget.purpose(),
+            modal: e.widget.modal(),
         };
         e.widget.diff(&mut tree);
         tree
@@ -227,6 +234,7 @@ impl Tree {
         }
         self.focusable = e.widget.focusable();
         self.purpose = e.widget.purpose();
+        self.modal = e.widget.modal();
         e.widget.diff(self);
     }
 
@@ -285,12 +293,33 @@ impl Tree {
         self.children.iter().find_map(|c| c.position(id).map(|p| Point::new(p.x + c.offset.x, p.y + c.offset.y)))
     }
 
-    /// Every focusable node, in tree order.
+    /// The children that can have focus.
+    fn live_children(&self) -> &[Tree] {
+        match self.children.split_last() {
+            Some((last, _)) if self.modal => std::slice::from_ref(last),
+            _ => &self.children,
+        }
+    }
+
+    /// Where an open dialog is, in this node's coordinates.
+    pub fn dialog(&self) -> Option<Rect> {
+        if self.modal {
+            return self.children.last().map(Tree::bounds);
+        }
+        self.children.iter().find_map(|c| c.dialog().map(|r| r.offset(c.offset.x, c.offset.y)))
+    }
+
+    /// Whether `id` is here and not behind an open dialog.
+    pub fn is_live(&self, id: NodeId) -> bool {
+        self.id == id || self.live_children().iter().any(|c| c.is_live(id))
+    }
+
+    /// Every focusable node not behind an open dialog, in tree order.
     pub fn focusables(&self, out: &mut Vec<NodeId>) {
         if self.focusable {
             out.push(self.id);
         }
-        for c in &self.children {
+        for c in self.live_children() {
             c.focusables(out);
         }
     }

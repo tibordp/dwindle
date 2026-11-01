@@ -1,12 +1,14 @@
 //! The widgets apps build views from.
 
 mod controls;
+mod dialog;
 mod layout;
 mod sketchpad;
 
 pub use self::controls::{
     Button, Checkbox, ListItem, PRESS_DELAY, Text, TextInput, button, checkbox, list_item, rich, text, text_input,
 };
+pub use self::dialog::{Dialog, Modal, dialog, modal};
 pub use self::layout::{
     Align, Expand, Flex, Grid, Rule, SLOP, Scroll, Space, Track, column, expand, grid, reveal, row, rule, scroll, space,
 };
@@ -28,7 +30,7 @@ macro_rules! into_element {
 pub trait Any {}
 impl<T> Any for T {}
 
-into_element!(Any: Text, Space, Rule, Sketchpad, Checkbox<M>, Flex<M>, Expand<M>, Grid<M>, Scroll<M>);
+into_element!(Any: Text, Space, Rule, Sketchpad, Checkbox<M>, Flex<M>, Expand<M>, Grid<M>, Scroll<M>, Modal<M>);
 /// What a widget holding a message to send needs of it.
 pub trait Message: Clone + Send {}
 impl<T: Clone + Send> Message for T {}

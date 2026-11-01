@@ -57,7 +57,7 @@ impl<O: 'static> Shown<O> {
             surface.copy_from(self.ui.frame(), *r);
         }
         drop(surface);
-        for kind in [Kind::Content, Kind::Feedback, Kind::Motion] {
+        for kind in [Kind::Content, Kind::Full, Kind::Feedback, Kind::Motion] {
             let rects: Vec<Rect> = damage.iter().filter(|(_, k)| *k == kind).map(|(r, _)| *r).collect();
             if !rects.is_empty() {
                 c.present(self.layer, &rects, kind, now);
@@ -262,6 +262,7 @@ fn script(dir: &str) {
     let list = Point::new(500, 1300);
     // On the keyboard: h, i, and the key that puts it away.
     let (h, i, hide) = (Point::new(642, 1184), Point::new(802, 1080), Point::new(216, 1392));
+    let (reset, confirm) = (Point::new(440, 356), Point::new(731, 800));
     let events: Vec<(u64, Input)> = vec![
         (0, Input::Hardware(true)),
         (500, Input::Touch(TouchPhase::Down, press)),
@@ -282,6 +283,11 @@ fn script(dir: &str) {
         (4550, Input::Touch(TouchPhase::Up, i)),
         (5300, Input::Touch(TouchPhase::Down, hide)),
         (5300, Input::Touch(TouchPhase::Up, hide)),
+        // A dialog over the app, answered.
+        (6100, Input::Touch(TouchPhase::Down, reset)),
+        (6100, Input::Touch(TouchPhase::Up, reset)),
+        (7000, Input::Touch(TouchPhase::Down, confirm)),
+        (7000, Input::Touch(TouchPhase::Up, confirm)),
     ];
     let saves = [
         (490, "1-start"),
@@ -294,9 +300,11 @@ fn script(dir: &str) {
         (4420, "8-key-pressed"),
         (5200, "9-typed"),
         (6000, "10-hidden"),
+        (6900, "11-dialog"),
+        (7900, "12-answered"),
     ];
     let mut events = events.into_iter().peekable();
-    for t in (0..=6000).step_by(10) {
+    for t in (0..=7900).step_by(10) {
         let now = ms(t);
         while let Some((_, e)) = events.next_if(|(at, _)| *at <= t) {
             match e {

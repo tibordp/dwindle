@@ -107,8 +107,9 @@ waveform.
 - **Ghosting is counted per tile** (64 px square). When a tile has had too
   many quality updates, the next content update covering it is promoted to
   a flash, widened to whole tiles so that it clears every one it touched.
-  Fast updates don't count; their cleanup does, once. Switching apps and
-  opening the sheet flash the whole screen anyway.
+  A frame counts once, however many pieces it goes out in. Fast updates
+  don't count; their cleanup does, once. Switching apps flashes the whole
+  screen anyway.
 - **Nothing redraws by itself.** No blinking cursors, spinners or
   animations: each costs a refresh and power. Progress is shown in
   discrete steps.
@@ -119,11 +120,20 @@ Apps get the entire screen; there is no always-visible bar. A clock on
 e-ink would be wrong most of the time you looked at it, and many apps want
 what they painted to stay up, through suspend too.
 
-- The sheet (app list, light, Wi-Fi, settings) opens with **a swipe down
-  that starts in the top ~30 px** and travels a good distance (about
-  150 px). It's the only gesture the compositor reserves; taps there, and
-  every gesture that starts elsewhere, go to the app.
+- It opens with **a swipe down that starts in the top ~30 px** and travels a
+  good distance (about 150 px). It's the only gesture the compositor
+  reserves; taps there, and every gesture that starts elsewhere, go to the
+  app.
 - The sheet is drawn once, when the finger lifts.
+- It holds, top to bottom:
+  - a status bar: the hostname, the clock, a battery bar and percentage;
+  - the backlight's brightness bar;
+  - a row of icon buttons: **home** (back to the launcher), **Wi-Fi** (turns
+    it on and off, and shows whether it's connected), **settings** (a gear)
+    and **power**.
+- Power offers reboot (arm, then reboot), power off (arm, then power off) and
+  reboot to recovery (reboot without arming, which comes up in stock).
+- **Apps are switched in the launcher**, a full-screen app, not in the sheet.
 - **A kiosk app can claim the top edge too.** The way out is then SSH,
   which fits the shell being the admin interface.
 - The power button always suspends immediately, whatever is on screen;
@@ -248,7 +258,9 @@ pub enum Key {
 - Tab and Shift-Tab move in tree order.
 - The focus ring shows only when focus moved by keyboard, like CSS's
   `:focus-visible`; with touch, a text field shows only its cursor.
-- An `.autofocus()` prop; dialogs keep focus inside until closed.
+- An open dialog keeps focus inside: a widget it opens over loses focus (so
+  the keyboard goes) and gets it back when the dialog closes.
+- **(planned)** An `.autofocus()` prop.
 
 ## Components
 
@@ -356,6 +368,31 @@ Text (rich), button, checkbox, text field (single line), list item, row,
 column, grid, expand, space, rule, scroll container (paged), and a
 sketchpad (fingers drawing). **(planned)** A general canvas (raw touches
 and drawing).
+
+### Dialogs
+
+A modal dialog is a box in the middle of the screen: an optional title, some
+text and a set of buttons, side by side if their labels fit and one under
+another if not.
+
+```rust
+let asking = s.confirming.then(|| {
+    dialog("Forget this network?").title("Forget").button("Keep", Msg::Keep).primary("Forget", Msg::Forget)
+});
+modal(content, asking).into()
+```
+
+- **It belongs to the app, not the compositor.** `modal` goes at the root of a
+  view, the app's state says whether there's a dialog, its buttons send
+  ordinary messages, and the app closes it by handling them. It's painted
+  into the app's frame like anything else.
+- **Opening and closing it is one full refresh of its box.** Left to the
+  frame diff, closing one is a couple of dozen small updates around a press
+  still being cleaned up, and partial updates leave a ghost of the box and of
+  what was under it, plainest around a filled button.
+- Nothing behind it answers. A tap outside does nothing: a dialog is answered
+  with its buttons. A finger already down on something behind it when it
+  opens gets a cancel when it lifts, so that press doesn't fire.
 
 ### Frames and damage
 
@@ -545,6 +582,6 @@ The look will be judged once it can be seen, and is easy to change.
 5. ~~The on-screen keyboard and the app shift.~~ Not yet: long-press
    accents, the terminal variant, telling whether a hardware keyboard is
    attached.
-6. The system sheet.
+6. The launcher and the system sheet.
 7. The first real app: Wi-Fi settings (list networks, enter a passphrase on
    the on-screen keyboard, join).

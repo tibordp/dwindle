@@ -525,7 +525,7 @@ impl Host {
     }
 
     fn present(&mut self, id: LayerId, damage: &[(Rect, Kind)], now: Duration) {
-        for kind in [Kind::Content, Kind::Feedback, Kind::Motion] {
+        for kind in [Kind::Content, Kind::Full, Kind::Feedback, Kind::Motion] {
             let rects: Vec<Rect> = damage.iter().filter(|(_, k)| *k == kind).map(|(r, _)| *r).collect();
             if !rects.is_empty() {
                 self.c.present(id, &rects, kind, now);

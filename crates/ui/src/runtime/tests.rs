@@ -4,7 +4,7 @@ use std::future::{pending, ready};
 use super::*;
 use crate::component::{Component, Task, Update, component};
 use crate::widget::Keyed;
-use crate::widgets::{button, checkbox, column, list_item, scroll, space, text, text_input};
+use crate::widgets::{button, checkbox, column, dialog, list_item, modal, scroll, space, text, text_input};
 
 const W: i32 = 600;
 const H: i32 = 800;
@@ -512,4 +512,151 @@ fn a_field_that_shows_moves_nothing() {
     ui.set_insets(300);
     assert_eq!(render(&mut ui, &mut s), vec![]);
     assert_eq!(ui.shift, 0);
+}
+
+/// An app that asks: a field and two buttons, and a dialog when it's open.
+struct Asking;
+
+#[derive(Default)]
+struct Asked {
+    open: bool,
+    name: String,
+    behind: u32,
+    answer: Option<&'static str>,
+}
+
+#[derive(Clone)]
+enum AMsg {
+    Open,
+    Behind,
+    Name(String),
+    Answer(&'static str),
+}
+
+impl Component for Asking {
+    type State = Asked;
+    type Msg = AMsg;
+    type Out = ();
+
+    fn update(&self, s: &mut Asked, msg: AMsg) -> Update<AMsg, ()> {
+        match msg {
+            AMsg::Open => s.open = true,
+            AMsg::Behind => s.behind += 1,
+            AMsg::Name(n) => s.name = n,
+            AMsg::Answer(a) => {
+                s.open = false;
+                s.answer = Some(a);
+            }
+        }
+        Update::none()
+    }
+
+    fn view(&self, s: &Asked) -> Element<AMsg> {
+        let content = column([
+            text_input(&s.name).on_change(AMsg::Name).on_submit(AMsg::Open).into(),
+            button("Open").on_press(AMsg::Open).into(),
+            button("Behind").on_press(AMsg::Behind).into(),
+        ]);
+        let asking = s.open.then(|| dialog("Sure?").title("Really").button("No", AMsg::Answer("no")).primary("Yes", AMsg::Answer("yes")));
+        modal(content, asking).into()
+    }
+}
+
+#[test]
+fn a_dialog_answers_with_its_buttons_and_nothing_behind_it_does() {
+    let (mut ui, mut s) = start(component(Asking));
+    let (open, behind) = (centre(&ui, 1), centre(&ui, 2));
+    tap(&mut ui, open, ms(0));
+    let shown = render(&mut ui, &mut s);
+    assert!(matches!(shown[..], [(_, Kind::Full)]), "one refresh: {shown:?}");
+    let (no, yes) = (centre(&ui, 0), centre(&ui, 1));
+    assert!(no.x < yes.x && no.y == yes.y, "side by side: {no:?} {yes:?}");
+    tap(&mut ui, behind, ms(10));
+    assert_eq!(live::<Asking>(&ui.tree).unwrap().behind, 0);
+    assert_eq!(live::<Asking>(&ui.tree).unwrap().answer, None);
+    tap(&mut ui, yes, ms(20));
+    assert_eq!(live::<Asking>(&ui.tree).unwrap().answer, Some("yes"));
+    let gone = render(&mut ui, &mut s);
+    assert_eq!(gone, shown, "the same refresh, with the press under it gone too");
+    // Closed, and everything answers again.
+    tap(&mut ui, behind, ms(30));
+    assert_eq!(live::<Asking>(&ui.tree).unwrap().behind, 1);
+}
+
+#[test]
+fn closing_a_dialog_shows_exactly_what_was_there() {
+    let (mut ui, mut s) = start(component(Asking));
+    let before = s.clone();
+    let open = centre(&ui, 1);
+    tap(&mut ui, open, ms(0));
+    render(&mut ui, &mut s);
+    let no = centre(&ui, 0);
+    tap(&mut ui, no, ms(10));
+    render(&mut ui, &mut s);
+    assert_eq!(s.pixels, before.pixels);
+}
+
+#[test]
+fn a_press_held_when_a_dialog_opens_does_not_fire() {
+    let (mut ui, mut s) = start(component(Asking));
+    let (open, behind) = (centre(&ui, 1), centre(&ui, 2));
+    touch(&mut ui, TouchPhase::Down, behind, ms(0));
+    ui.touch(Touch { finger: 1, at: open, phase: TouchPhase::Down }, ms(1));
+    ui.touch(Touch { finger: 1, at: open, phase: TouchPhase::Up }, ms(2));
+    render(&mut ui, &mut s);
+    touch(&mut ui, TouchPhase::Up, behind, ms(3));
+    assert_eq!(live::<Asking>(&ui.tree).unwrap().behind, 0);
+}
+
+#[test]
+fn focus_stays_inside_a_dialog_and_comes_back_after() {
+    let (mut ui, mut s) = start(component(Asking));
+    let field = centre(&ui, 0);
+    tap(&mut ui, field, ms(0));
+    let typing = ui.focused();
+    assert_eq!(ui.purpose(), Some(Purpose::Text));
+    // Submitting the field is what opens it here.
+    ui.key(KeyEvent::press(Key::Enter), ms(10));
+    render(&mut ui, &mut s);
+    assert_eq!(ui.focused(), None);
+    assert_eq!(ui.purpose(), None, "the keyboard goes");
+    // Keys don't reach the field, and Tab only goes round the dialog.
+    ui.key(KeyEvent::char('x'), ms(20));
+    assert_eq!(live::<Asking>(&ui.tree).unwrap().name, "");
+    let mut order = Vec::new();
+    ui.tree.focusables(&mut order);
+    assert_eq!(order.len(), 2);
+    for i in [0, 1, 0] {
+        ui.key(KeyEvent::press(Key::Tab), ms(30));
+        assert_eq!(ui.focused(), Some(order[i]));
+    }
+    // Enter on the focused button answers, and the field is focused again.
+    ui.key(KeyEvent::press(Key::Enter), ms(40));
+    assert_eq!(live::<Asking>(&ui.tree).unwrap().answer, Some("no"));
+    render(&mut ui, &mut s);
+    assert_eq!(ui.focused(), typing);
+    assert_eq!(ui.purpose(), Some(Purpose::Text));
+}
+
+#[test]
+fn a_dialogs_buttons_stack_when_their_labels_do_not_fit() {
+    let asking = dialog("Pick one.")
+        .button("A label much too wide to sit beside the others", ())
+        .button("Second", ())
+        .button("Third", ());
+    let (ui, _) = start(modal(space(0, 0), Some(asking)).into());
+    let (a, b, c) = (centre(&ui, 0), centre(&ui, 1), centre(&ui, 2));
+    assert!(a.x == b.x && b.x == c.x && a.y < b.y && b.y < c.y, "{a:?} {b:?} {c:?}");
+}
+
+#[test]
+fn a_press_inside_an_open_dialog_is_only_feedback() {
+    let (mut ui, mut s) = start(component(Asking));
+    let open = centre(&ui, 1);
+    tap(&mut ui, open, ms(0));
+    render(&mut ui, &mut s);
+    let yes = centre(&ui, 1);
+    touch(&mut ui, TouchPhase::Down, yes, ms(10));
+    let pressed = render(&mut ui, &mut s);
+    assert!(!pressed.is_empty() && pressed.iter().all(|(_, k)| *k == Kind::Feedback), "{pressed:?}");
 }

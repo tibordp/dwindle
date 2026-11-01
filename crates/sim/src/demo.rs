@@ -13,7 +13,7 @@ use dwindle_ui::component::{Component, Task, Update, component};
 use dwindle_ui::text::Span;
 use dwindle_ui::theme;
 use dwindle_ui::widget::{Element, Keyed};
-use dwindle_ui::widgets::{Align, button, checkbox, column, expand, list_item, rich, row, scroll, text, text_input};
+use dwindle_ui::widgets::{Align, button, checkbox, column, dialog, expand, list_item, modal, rich, row, scroll, text, text_input};
 
 pub struct Demo;
 
@@ -23,6 +23,7 @@ pub struct State {
     ticked: bool,
     name: String,
     picked: Option<String>,
+    resetting: bool,
 }
 
 #[derive(Clone)]
@@ -32,6 +33,7 @@ pub enum Msg {
     Tick(bool),
     Name(String),
     Picked(String),
+    Resetting(bool),
 }
 
 impl Component for Demo {
@@ -42,7 +44,11 @@ impl Component for Demo {
     fn update(&self, s: &mut State, msg: Msg) -> Update<Msg, ()> {
         match msg {
             Msg::Press => s.presses += 1,
-            Msg::Reset => s.presses = 0,
+            Msg::Reset => {
+                s.presses = 0;
+                s.resetting = false;
+            }
+            Msg::Resetting(r) => s.resetting = r,
             Msg::Tick(t) => s.ticked = t,
             Msg::Name(n) => s.name = n,
             Msg::Picked(p) => s.picked = Some(p),
@@ -53,7 +59,7 @@ impl Component for Demo {
     fn view(&self, s: &State) -> Element<Msg> {
         let body = theme::body();
         let greeting = if s.name.is_empty() { "Type your name above.".to_owned() } else { format!("Hello, {}!", s.name) };
-        column([
+        let content = column([
             text("dwindle").style(theme::title()).into(),
             rich([
                 Span::new("Buttons invert with a ", body),
@@ -65,7 +71,7 @@ impl Component for Demo {
             .into(),
             row([
                 button("Press me").primary().on_press(Msg::Press).into(),
-                button("Reset").on_press(Msg::Reset).enabled(s.presses > 0).into(),
+                button("Reset").on_press(Msg::Resetting(true)).enabled(s.presses > 0).into(),
             ])
             .spacing(theme::SPACE_M)
             .into(),
@@ -82,8 +88,11 @@ impl Component for Demo {
         ])
         .spacing(theme::SPACE_M)
         .padding(theme::SPACE_L)
-        .align(Align::Stretch)
-        .into()
+        .align(Align::Stretch);
+        let asking = s.resetting.then(|| {
+            dialog(format!("Forget all {} presses?", s.presses)).title("Reset").button("Keep", Msg::Resetting(false)).primary("Reset", Msg::Reset)
+        });
+        modal(content, asking).into()
     }
 }
 

@@ -44,6 +44,12 @@ pub struct Ui<O: 'static = ()> {
     captures: Vec<(Finger, NodeId)>,
     focus: Option<NodeId>,
     focus_visible: bool,
+    /// Had focus when a dialog opened over it, and gets it back.
+    behind: Option<NodeId>,
+    /// Where the open dialog is on screen, as last rendered.
+    dialog: Option<Rect>,
+    /// The time of the last event or tick.
+    now: Duration,
     reveal: bool,
     timers: Vec<(NodeId, Duration)>,
     hints: Vec<(Rect, Kind)>,
@@ -74,6 +80,9 @@ impl<O: 'static> Ui<O> {
             captures: Vec::new(),
             focus: None,
             focus_visible: false,
+            behind: None,
+            dialog: None,
+            now: Duration::ZERO,
             reveal: false,
             timers: Vec::new(),
             hints: Vec::new(),
@@ -142,6 +151,7 @@ impl<O: 'static> Ui<O> {
     }
 
     fn dispatch(&mut self, target: Option<NodeId>, event: &Event, now: Duration) -> Status {
+        self.now = now;
         let mut shell = Shell { now, captures: std::mem::take(&mut self.captures), ..Shell::default() };
         let mut out = Vec::new();
         let status = {
@@ -236,6 +246,7 @@ impl<O: 'static> Ui<O> {
 
     /// Fires due timers and polls tasks. Returns when the next timer is due.
     pub fn tick(&mut self, now: Duration) -> Option<Duration> {
+        self.now = now;
         let (due, later): (Vec<_>, Vec<_>) = self.timers.drain(..).partition(|(_, at)| *at <= now);
         self.timers = later;
         for (node, _) in due {
@@ -273,6 +284,7 @@ impl<O: 'static> Ui<O> {
         if !self.dirty {
             return Vec::new();
         }
+        self.settle_focus();
         self.dirty = false;
         let c = Constraints::tight(self.size);
         let size = self.root.widget().layout(&mut self.tree, &mut LayoutCx { fonts: &mut self.fonts }, c);
@@ -281,7 +293,10 @@ impl<O: 'static> Ui<O> {
             self.bring_into_view();
         }
         let hints = std::mem::take(&mut self.hints);
-        if !std::mem::take(&mut self.whole) && !hints.is_empty() {
+        let dialog = self.tree.dialog().map(|r| r.offset(0, -self.shift));
+        let refresh = if dialog == self.dialog { None } else { dialog.into_iter().chain(self.dialog).reduce(|a, b| a.union(&b)) };
+        self.dialog = dialog;
+        if refresh.is_none() && !std::mem::take(&mut self.whole) && !hints.is_empty() {
             let damage = self.repaint(&hints);
             return damage;
         }
@@ -297,13 +312,46 @@ impl<O: 'static> Ui<O> {
             let mut cx = PaintCx { fonts: &mut self.fonts, focus: self.focus, focus_visible: self.focus_visible };
             self.root.widget().paint(&self.tree, &mut cx, &mut p);
         }
-        let damage = diff(&self.shown, &frame, &hints);
+        let mut damage = diff(&self.shown, &frame, &hints);
         self.spare = std::mem::replace(&mut self.shown, frame);
+        self.whole = false;
+        if let Some(area) = refresh {
+            // A dialog coming or going changes everything in its box, and
+            // a press may be under way in it: all of that goes out as one
+            // refresh, which also leaves no ghost of what was there.
+            let area = out_to_tiles(area).intersect(&self.shown.bounds());
+            damage = damage.iter().flat_map(|&(r, k)| r.subtract(&area).into_iter().map(move |p| (p, k))).collect();
+            damage.push((area, Kind::Full));
+        }
         damage
     }
 }
 
 impl<O: 'static> Ui<O> {
+    /// Focus stays inside an open dialog: a widget it opens over loses
+    /// focus, and gets it back when the dialog closes.
+    fn settle_focus(&mut self) {
+        let now = self.now;
+        if let Some(f) = self.focus
+            && !self.tree.is_live(f)
+        {
+            if self.tree.contains(f) {
+                self.behind = Some(f);
+            }
+            self.set_focus(None, false, now);
+        }
+        if let Some(f) = self.behind {
+            if !self.tree.contains(f) {
+                self.behind = None;
+            } else if self.tree.is_live(f) {
+                self.behind = None;
+                if self.focus.is_none() {
+                    self.set_focus(Some(f), false, now);
+                }
+            }
+        }
+    }
+
     /// Scrolls the focused widget into the part of the screen that shows,
     /// and shifts the app up as far as scrolling falls short.
     fn bring_into_view(&mut self) {
@@ -347,6 +395,14 @@ impl<O: 'static> Ui<O> {
         }
         damage
     }
+}
+
+/// `r`, out to the squares frames are compared in, so it holds whatever
+/// [`diff`] found in it.
+fn out_to_tiles(r: Rect) -> Rect {
+    let down = |v: i32| v.div_euclid(TILE) * TILE;
+    let up = |v: i32| (v + TILE - 1).div_euclid(TILE) * TILE;
+    Rect::from_corners(down(r.x), down(r.y), up(r.right()), up(r.bottom()))
 }
 
 /// The bounds of what differs between `before` (a copy of `area`) and
