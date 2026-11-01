@@ -221,87 +221,10 @@ impl Framebuffer {
     pub fn full_rect(&self) -> Rect {
         Rect { top: 0, left: 0, width: self.width(), height: self.height() }
     }
-
-    /// The visible page as something to draw on.
-    pub fn canvas(&mut self) -> Canvas<'_> {
-        let (width, height, stride) = (self.width(), self.height(), self.stride());
-        Canvas { pixels: self.visible(), width, height, stride }
-    }
-}
-
-/// An 8-bit greyscale surface: 0 is black, 255 is white.
-pub struct Canvas<'a> {
-    pub pixels: &'a mut [u8],
-    pub width: u32,
-    pub height: u32,
-    pub stride: usize,
-}
-
-impl Canvas<'_> {
-    pub fn fill(&mut self, rect: Rect, grey: u8) {
-        let right = (rect.left + rect.width).min(self.width) as usize;
-        let bottom = (rect.top + rect.height).min(self.height);
-        for y in rect.top..bottom {
-            let row = y as usize * self.stride;
-            self.pixels[row + rect.left as usize..row + right].fill(grey);
-        }
-    }
-
-    /// Sets one pixel; out-of-bounds pixels are ignored.
-    pub fn set(&mut self, x: i32, y: i32, grey: u8) {
-        if x >= 0 && y >= 0 && (x as u32) < self.width && (y as u32) < self.height {
-            self.pixels[y as usize * self.stride + x as usize] = grey;
-        }
-    }
-
-    /// A filled circle of radius `r` around (`cx`, `cy`).
-    pub fn disc(&mut self, cx: i32, cy: i32, r: i32, grey: u8) {
-        for dy in -r..=r {
-            for dx in -r..=r {
-                if dx * dx + dy * dy <= r * r {
-                    self.set(cx + dx, cy + dy, grey);
-                }
-            }
-        }
-    }
-
-    /// A line `2r + 1` pixels wide with round ends.
-    pub fn line(&mut self, from: (i32, i32), to: (i32, i32), r: i32, grey: u8) {
-        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-        let steps = dx.abs().max(dy.abs()).max(1);
-        for i in 0..=steps {
-            self.disc(from.0 + dx * i / steps, from.1 + dy * i / steps, r, grey);
-        }
-    }
-
-    /// Blends `grey` over the pixel at (`x`, `y`) with `coverage` (0..=255);
-    /// out-of-bounds pixels are ignored.
-    pub fn blend(&mut self, x: i32, y: i32, grey: u8, coverage: u8) {
-        if x < 0 || y < 0 || x as u32 >= self.width || y as u32 >= self.height || coverage == 0 {
-            return;
-        }
-        let p = &mut self.pixels[y as usize * self.stride + x as usize];
-        let (dst, src, a) = (*p as u32, grey as u32, coverage as u32);
-        *p = ((src * a + dst * (255 - a) + 127) / 255) as u8;
-    }
 }
 
 impl Drop for Framebuffer {
     fn drop(&mut self) {
         unsafe { libc::munmap(self.mem.cast(), self.fix.smem_len as usize) };
     }
-}
-
-/// Writes the visible page as a binary PGM, for checking a drawing without
-/// looking at the panel.
-pub fn dump_pgm(fb: &mut Framebuffer, path: &str) -> io::Result<()> {
-    use std::io::Write;
-    let (w, h, stride) = (fb.width() as usize, fb.height() as usize, fb.stride());
-    let mut out = io::BufWriter::new(File::create(path)?);
-    write!(out, "P5\n{w} {h}\n255\n")?;
-    let pixels = fb.visible();
-    for y in 0..h {
-        out.write_all(&pixels[y * stride..][..w])?;
-    }
-    out.flush()
 }

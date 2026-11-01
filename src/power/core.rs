@@ -12,6 +12,10 @@ pub const MIN_SLEEP: Duration = Duration::from_secs(5);
 /// How long a quiet wake stays up when nothing holds it, for lazy timers
 /// that came due and for whatever they start to take a hold.
 pub const DARK_GRACE: Duration = Duration::from_secs(1);
+/// How long the CPU runs at full speed after someone was last here: the
+/// governor takes its time to notice a burst of work, and the screen's
+/// answer to a touch is exactly such a burst.
+pub const FAST_CPU: Duration = Duration::from_secs(2);
 /// Presses this soon after the power button woke us are the same press.
 pub const BUTTON_COOLDOWN: Duration = Duration::from_millis(1500);
 /// When the kernel refuses to suspend (a wakeup event in progress).
@@ -121,6 +125,8 @@ pub struct Plan {
     pub low_latency: bool,
     /// Suspend now, with the RTC alarm set for this time (or none).
     pub sleep: Option<Option<Duration>>,
+    /// Keep the CPU at full speed.
+    pub fast_cpu: bool,
     /// When to plan again if nothing happens before.
     pub next: Option<Duration>,
 }
@@ -371,7 +377,12 @@ impl Core {
             }
         };
 
-        Plan { light, low_latency: self.any(|n| n.low_latency), sleep, next }
+        let fast_cpu = sleep.is_none() && self.awake == Awake::Full && now < self.last_activity + FAST_CPU;
+        if fast_cpu {
+            soon(self.last_activity + FAST_CPU);
+        }
+
+        Plan { light, low_latency: self.any(|n| n.low_latency), sleep, fast_cpu, next }
     }
 
     /// The system is running again after sleeping. Returns how it woke.
@@ -422,8 +433,8 @@ mod tests {
     #[test]
     fn idle_dims_then_sleeps() {
         let core = Core::new(s(0), policy(), true);
-        assert_eq!(core.plan(s(10)), Plan { light: Light::On, low_latency: false, sleep: None, next: Some(s(60)) });
-        assert_eq!(core.plan(s(60)), Plan { light: Light::Dim, low_latency: false, sleep: None, next: Some(s(120)) });
+        assert_eq!(core.plan(s(10)), Plan { light: Light::On, low_latency: false, sleep: None, fast_cpu: false, next: Some(s(60)) });
+        assert_eq!(core.plan(s(60)), Plan { light: Light::Dim, low_latency: false, sleep: None, fast_cpu: false, next: Some(s(120)) });
         assert_eq!(core.plan(s(120)).sleep, Some(None));
         assert_eq!(core.plan(s(120)).light, Light::Off);
     }
@@ -451,7 +462,9 @@ mod tests {
         core.set_usb_power(s(0), true);
         core.set_usb_power(s(10_000), false);
         let plan = core.plan(s(10_000));
-        assert_eq!((plan.light, plan.sleep, plan.next), (Light::On, None, Some(s(10_060))));
+        assert_eq!((plan.light, plan.sleep, plan.fast_cpu), (Light::On, None, true));
+        // Once the CPU has slowed down again, the next thing is the sleep.
+        assert_eq!(core.plan(s(10_000) + FAST_CPU).next, Some(s(10_060)));
         assert_eq!(core.plan(s(10_120)).sleep, Some(None));
     }
 
@@ -491,6 +504,16 @@ mod tests {
     }
 
     #[test]
+    fn the_cpu_runs_fast_a_moment_after_someone_was_here() {
+        let mut core = Core::new(s(0), policy(), true);
+        core.activity(s(10));
+        let plan = core.plan(s(10));
+        assert!(plan.fast_cpu);
+        assert!(plan.next.is_some_and(|n| n <= s(10) + FAST_CPU), "{plan:?}");
+        assert!(!core.plan(s(10) + FAST_CPU).fast_cpu);
+    }
+
+    #[test]
     fn low_latency_follows_holds() {
         let mut core = Core::new(s(0), policy(), true);
         assert!(!core.plan(s(1)).low_latency);
@@ -520,7 +543,7 @@ mod tests {
     fn awake_timers_fire_on_time() {
         let mut core = Core::new(s(0), policy(), true);
         core.add_timer(1, timer(30, 600, true));
-        assert_eq!(core.plan(s(0)).next, Some(s(30)));
+        assert_eq!(core.plan(FAST_CPU).next, Some(s(30)));
         assert!(core.due(s(29)).is_empty());
         assert_eq!(core.due(s(30)).len(), 1);
     }
@@ -595,7 +618,7 @@ mod tests {
         let mut core = Core::new(s(0), policy(), true);
         core.request_sleep(s(0), None).unwrap();
         core.sleep_failed(s(0));
-        let plan = core.plan(s(1));
+        let plan = core.plan(FAST_CPU);
         assert_eq!((plan.sleep, plan.next), (None, Some(RETRY)));
         assert_eq!(core.plan(RETRY).sleep, Some(None));
     }

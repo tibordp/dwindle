@@ -99,9 +99,9 @@ pub enum Status {
 }
 
 /// What a widget is.
-pub trait Widget<M: 'static>: 'static {
+pub trait Widget<M: 'static>: Send + 'static {
     /// Its state in the retained tree, when it first appears.
-    fn state(&self) -> Box<dyn Any> {
+    fn state(&self) -> Box<dyn Any + Send> {
         Box::new(())
     }
 
@@ -192,7 +192,7 @@ pub struct Tree {
     pub id: NodeId,
     tag: TypeId,
     key: Option<u64>,
-    pub state: Box<dyn Any>,
+    pub state: Box<dyn Any + Send>,
     pub children: Vec<Tree>,
     /// Where it sits in its parent, and its size, as last laid out.
     pub offset: Point,
@@ -346,6 +346,8 @@ pub struct Shell {
     pub timers: Vec<(NodeId, Duration)>,
     /// Screen areas whose change is feedback or motion, not content.
     pub hints: Vec<(Rect, Kind)>,
+    /// Something changed that isn't in `hints`: paint everything.
+    pub whole: bool,
 }
 
 pub struct EventCx<'a, M> {
@@ -400,6 +402,14 @@ impl<M> EventCx<'_, M> {
 
     pub fn motion(&mut self, rect: Rect) {
         self.shell.hints.push((rect.offset(self.origin.x, self.origin.y), Kind::Motion));
+    }
+
+    /// Something visible changed that isn't marked as feedback or motion:
+    /// the whole frame is painted again. A widget that changes how it
+    /// looks while handling an event marks the change, or says so here;
+    /// otherwise only marked areas are painted again, and it doesn't show.
+    pub fn invalidate(&mut self) {
+        self.shell.whole = true;
     }
 
     /// Whether a scroll container is above: presses wait a moment, in case

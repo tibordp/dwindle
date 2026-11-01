@@ -90,16 +90,13 @@ fn main() {
         .build()
         .unwrap_or_else(|e| control::bail(mode, &format!("tokio runtime: {e}")));
 
-    // The display is not needed to get a shell, so the UI runs on its own
-    // thread and a failure there only gets logged. The apps are tasks; the
-    // first is in front at boot.
-    {
-        let _runtime = runtime.enter();
-        apps::spawn();
-    }
+    // The display is not needed to get a shell, so the compositor runs on
+    // its own thread and a failure there only gets logged. The apps are
+    // tasks; the first is in front at boot.
+    let handle = runtime.handle().clone();
     std::thread::Builder::new()
         .name("ui".into())
-        .spawn(move || ui::run(FRAMEBUFFER, TOUCHSCREEN))
+        .spawn(move || ui::run(FRAMEBUFFER, TOUCHSCREEN, apps::list(), handle))
         .expect("spawn ui");
 
     runtime.block_on(async {
@@ -162,7 +159,7 @@ fn boot() {
     // Before anything that holds or sets timers. It restores the light, as
     // the settings have it (all defaults if /var/local didn't mount).
     power::start(true);
-    power::add_step("screen", ui::SleepBanner);
+    power::add_step("screen", ui::Screen);
     power::add_step("usb", net::UsbSleep::default());
 
     // USB first: it is the way back in if anything after it fails.

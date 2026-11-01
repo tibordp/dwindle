@@ -88,8 +88,10 @@ impl Span {
 }
 
 /// Text laid out for a width: what a text widget keeps and paints from.
+/// Cheap to clone: the same text at the same width is laid out once.
+#[derive(Clone)]
 pub struct TextLayout {
-    layout: Layout<Grey>,
+    layout: Arc<Layout<Grey>>,
 }
 
 impl TextLayout {
@@ -123,8 +125,20 @@ struct GlyphKey {
     skew: i32,
 }
 
+/// What a layout is cached by.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct LayoutKey {
+    spans: Vec<(String, FontClass, u32, bool, bool, Grey)>,
+    width: Option<u32>,
+    max_lines: Option<usize>,
+}
+
+/// Layouts kept for reuse; dropped all at once when there are more.
+const LAYOUTS: usize = 512;
+
 /// The fonts, and everything cached about them.
 pub struct Fonts {
+    layouts: HashMap<LayoutKey, TextLayout>,
     fcx: FontContext,
     lcx: LayoutContext<Grey>,
     scale: ScaleContext,
@@ -151,7 +165,7 @@ impl Fonts {
         for (i, c) in curve.iter_mut().enumerate() {
             *c = ((i as f32 / 255.0).powf(CONTRAST) * 255.0 + 0.5) as u8;
         }
-        Fonts { fcx, lcx: LayoutContext::new(), scale: ScaleContext::new(), glyphs: HashMap::new(), curve }
+        Fonts { layouts: HashMap::new(), fcx, lcx: LayoutContext::new(), scale: ScaleContext::new(), glyphs: HashMap::new(), curve }
     }
 
     fn build(&mut self, spans: &[Span], width: Option<f32>) -> Layout<Grey> {
@@ -185,11 +199,47 @@ impl Fonts {
     /// one). With `max_lines`, text beyond them is cut and the last line
     /// ends in "…".
     pub fn layout(&mut self, spans: &[Span], width: Option<f32>, max_lines: Option<usize>) -> TextLayout {
+        let key = LayoutKey {
+            spans: spans.iter().map(|s| (s.text.clone(), s.style.class, s.style.size.to_bits(), s.style.bold, s.style.italic, s.style.grey)).collect(),
+            width: width.map(f32::to_bits),
+            max_lines,
+        };
+        if let Some(l) = self.layouts.get(&key) {
+            return l.clone();
+        }
+        let l = TextLayout { layout: Arc::new(self.lay_out(spans, width, max_lines)) };
+        if self.layouts.len() >= LAYOUTS {
+            self.layouts.clear();
+        }
+        self.layouts.insert(key, l.clone());
+        l
+    }
+
+    fn lay_out(&mut self, spans: &[Span], width: Option<f32>, max_lines: Option<usize>) -> Layout<Grey> {
         let layout = self.build(spans, width);
-        let Some(max) = max_lines.filter(|&m| m > 0 && layout.len() > m) else { return TextLayout { layout } };
-        let last = layout.get(max - 1).map(|l| l.text_range()).unwrap_or(0..0);
+        let Some(max) = max_lines.filter(|&m| m > 0 && layout.len() > m) else { return layout };
+        let Some(line) = layout.get(max - 1) else { return layout };
+        let last = line.text_range();
+        // Measure where the last line has to end for "…" to fit after it.
+        let style = spans.last().map(|s| s.style).unwrap_or(TextStyle::new(FontClass::Sans, 16.0));
+        let dots = self.build(&[Span::new("…", style)], None).width();
+        let limit = width.unwrap_or(f32::MAX) - dots;
+        let (mut x, mut cut) = (0.0, last.start);
+        'measure: for run in line.runs() {
+            for cluster in run.visual_clusters() {
+                if x + cluster.advance() > limit {
+                    break 'measure;
+                }
+                x += cluster.advance();
+                cut = cluster.text_range().end;
+            }
+        }
+        let measured = self.build(&ellipsized(spans, cut), width);
+        if measured.len() <= max {
+            return measured;
+        }
+        // Measuring wasn't enough (it wrapped anyway): look for the cut.
         let text: String = spans.iter().map(|s| s.text.as_str()).collect();
-        // The longest start of the last line that still fits with "…".
         let cuts: Vec<usize> = (last.start..=last.end).filter(|&i| text.is_char_boundary(i)).collect();
         let fits = |fonts: &mut Fonts, cut: usize| {
             let l = fonts.build(&ellipsized(spans, cut), width);
@@ -207,8 +257,7 @@ impl Fonts {
                 None => hi = mid,
             }
         }
-        let layout = best.unwrap_or_else(|| self.build(&ellipsized(spans, last.start), width));
-        TextLayout { layout }
+        best.unwrap_or_else(|| self.build(&ellipsized(spans, last.start), width))
     }
 
     /// Paints `text` with the top-left of its box at `at`. Baselines and

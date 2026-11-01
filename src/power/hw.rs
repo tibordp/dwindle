@@ -96,6 +96,13 @@ pub fn set_governor(governor: &str) -> io::Result<()> {
     fs::write(format!("{CPUFREQ}/scaling_governor"), governor)
 }
 
+/// Holds the CPU at its top speed, or lets the governor go down to the
+/// bottom again.
+pub(super) fn set_fast_cpu(fast: bool) -> io::Result<()> {
+    let limit = if fast { "cpuinfo_max_freq" } else { "cpuinfo_min_freq" };
+    fs::write(format!("{CPUFREQ}/scaling_min_freq"), read(format!("{CPUFREQ}/{limit}"))?)
+}
+
 /// Suspends to RAM until the power button is pressed or, with `wake_after`,
 /// the RTC alarm fires. Returns once the system is running again, with
 /// whether the alarm had fired by then (if not, the button woke us).

@@ -18,7 +18,7 @@ use crate::widget::{
     paint_child,
 };
 
-type Job<M> = Pin<Box<dyn Future<Output = M>>>;
+type Job<M> = Pin<Box<dyn Future<Output = M> + Send>>;
 
 /// Asynchronous work whose result comes back as a message.
 pub struct Task<M> {
@@ -30,7 +30,7 @@ impl<M> Task<M> {
         Task { jobs: Vec::new() }
     }
 
-    pub fn future(f: impl Future<Output = M> + 'static) -> Task<M> {
+    pub fn future(f: impl Future<Output = M> + Send + 'static) -> Task<M> {
         Task { jobs: vec![Box::pin(f)] }
     }
 }
@@ -56,11 +56,13 @@ impl<M, O> Update<M, O> {
     }
 }
 
-pub trait Component: 'static {
-    type State: Default + 'static;
-    type Msg: 'static;
+/// Components run in an app's tokio task, so everything about them is
+/// `Send`.
+pub trait Component: Send + 'static {
+    type State: Default + Send + 'static;
+    type Msg: Send + 'static;
     /// What it tells its parent: the parent's message type.
-    type Out: 'static;
+    type Out: Send + 'static;
 
     /// When it first appears.
     fn mount(&self, _state: &mut Self::State) -> Task<Self::Msg> {
@@ -125,7 +127,7 @@ impl<C: Component> Wrapper<C> {
 }
 
 impl<C: Component> Widget<C::Out> for Wrapper<C> {
-    fn state(&self) -> Box<dyn Any> {
+    fn state(&self) -> Box<dyn Any + Send> {
         Box::new(Live::<C> { state: C::State::default(), view: None, jobs: Vec::new(), mounted: false })
     }
 
@@ -165,7 +167,10 @@ impl<C: Component> Widget<C::Out> for Wrapper<C> {
                 _ => Status::Ignored,
             }
         };
-        self.handle(tree, msgs, cx.out);
+        if self.handle(tree, msgs, cx.out) {
+            // Its view changed, anywhere.
+            cx.invalidate();
+        }
         status
     }
 

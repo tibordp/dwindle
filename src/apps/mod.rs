@@ -1,15 +1,17 @@
-//! The screen apps. Each is a self-contained tokio task: it gets events
-//! from its [`crate::ui::Handle`], draws through it, and reads whatever
-//! services it shows.
+//! The screen apps: component trees, each run as a tokio task by
+//! [`crate::ui`].
 
 mod sketch;
 mod status;
+mod widgets;
 
-use crate::ui;
+use crate::ui::App;
 
-/// Registers the apps with the UI, the status page first, and starts their
-/// tasks. Call inside the runtime, before [`ui::run`].
-pub fn spawn() {
-    tokio::spawn(status::run(ui::register("status")));
-    tokio::spawn(sketch::run(ui::register("sketch")));
+/// The apps, the first in front at start.
+pub fn list() -> Vec<App> {
+    vec![
+        App { name: "status", root: status::root, zzz: true },
+        App { name: "sketch", root: sketch::root, zzz: false },
+        App { name: "widgets", root: widgets::root, zzz: false },
+    ]
 }

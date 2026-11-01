@@ -36,7 +36,9 @@ system-wide landscape mode, autocorrect or suggestions.
   buffer, a rectangle on screen and a z-order. Content that isn't drawn
   with the toolkit (a canvas, a VNC client) fits without special cases.
 - **Apps render in their own tokio task** into their own buffer and present
-  damage. A slow app can't hold up the keyboard.
+  damage. A slow app can't hold up the keyboard. Because a task may move
+  between threads, everything in a component is `Send`: its props, state,
+  messages and the futures of its tasks.
 - **The system UI is built with the toolkit too**: the sheet, the keyboard
   and the zzz are tasks with layers like any app, and only their z-order
   and the routing rules are special. That makes them the toolkit's first
@@ -63,13 +65,17 @@ the hardware is behind a trait.
   above it. All layers are **opaque**; translucency on e-ink is just grey
   mud and complicates damage.
 - An app paints into its buffer, then **presents a list of damaged
-  rectangles with an update kind**. The compositor copies what's visible of
-  them to the framebuffer and starts the panel updates. The EPDC snapshots
-  the framebuffer at the start of each update, so painting can go on while
-  the panel works.
-- **Apps in the background keep their tasks and buffers.** Switching to one
-  shows its retained buffer at once with one full refresh, without asking
-  it to paint.
+  rectangles with an update kind**. The compositor composes what's visible
+  of them and queues the panel updates, each with its pixels.
+- **A panel thread sends updates to the controller.** Sending blocks while
+  the controller is busy; whatever queues up meanwhile goes out together,
+  with rectangles of one waveform merged where their union wastes little
+  area. Overlapping isn't reason enough to merge: a stroke's segments
+  overlap at their joints, and their union is the whole stroke, slow to
+  process and in every later update's way.
+- **Apps in the background keep their tasks and buffers but don't paint.**
+  Switching to one asks it to paint, and shows it with one full refresh
+  once it has.
 - **Landscape is per app**, opted into by the app (for signage and the
   like). Its buffer is 1448×1072; the compositor rotates damaged rectangles
   as it copies them, and rotates touches back. The shell and every system
@@ -89,12 +95,20 @@ waveform.
 
 - **Fast now, clean later.** Rectangles updated with Feedback or Motion are
   remembered as rough. Once nothing has touched them for a few hundred
-  milliseconds, the compositor redraws them at quality as one update.
-  Typing, scrolling and pressing all rely on this one mechanism.
-- **Ghosting is counted per tile** (about 64 px square). When a tile has had
-  too many partial updates, the next update covering it is promoted to a
-  flash for that area. Switching apps and opening the sheet flash the whole
-  screen anyway.
+  milliseconds, the compositor redraws them at quality. Typing, scrolling
+  and pressing all rely on this one mechanism.
+- **Fast updates send black and white.** The controller takes what was
+  last sent as what the panel shows, and drives only pixels that differ
+  from it. Sent greys, a black-and-white waveform shows an approximation
+  that the controller then believes is right, and the cleanup skips those
+  pixels as unchanged. Thresholded first, the cleanup's greys differ and
+  are driven. (Driving every pixel instead, the controller's full mode,
+  flashes on this panel even with GL16.)
+- **Ghosting is counted per tile** (64 px square). When a tile has had too
+  many quality updates, the next content update covering it is promoted to
+  a flash, widened to whole tiles so that it clears every one it touched.
+  Fast updates don't count; their cleanup does, once. Switching apps and
+  opening the sheet flash the whole screen anyway.
 - **Nothing redraws by itself.** No blinking cursors, spinners or
   animations: each costs a refresh and power. Progress is shown in
   discrete steps.
@@ -127,10 +141,14 @@ suspend sequence as a sleep step:
    screen may sit asleep.
 3. If the app opted in (a flag set in advance, not a round trip at suspend
    time), a small **zzz** is drawn in a corner.
-4. The compositor waits for the panel to go idle, then the system suspends.
+4. The compositor waits for every update sent to finish (they finish in
+   any order), then holds the panel: nothing reaches it until the wake,
+   while apps keep painting into their buffers.
 
-Quiet wakes for timers touch nothing. A full wake restores the corner under
-the zzz from the app's retained buffer, then apps get `Resumed`.
+Quiet wakes for timers touch nothing. A full wake hides the zzz and shows
+everything with one full refresh, which also clears whatever the panel
+went through while asleep; then apps get `Resumed`.
+**(planned)** The `Suspending` event and `Resumed`.
 
 ### The keyboard and the app underneath
 
@@ -312,19 +330,33 @@ fn scan(state: &mut State) -> Task<Msg> {
 ### Widgets for the MVP
 
 Text (rich), button, checkbox, text field (single line), list item, row,
-column, grid, expand, space, scroll container (paged or free), and
-**(planned)** canvas (raw touches and drawing).
+column, grid, expand, space, rule, scroll container (paged), and a
+sketchpad (fingers drawing). **(planned)** A general canvas (raw touches
+and drawing).
 
 ### Frames and damage
 
-The runtime lays out and paints the app's whole frame after anything
-changes, and compares it with the last one in 16 px tiles: whatever
-differs is the damage, merged into rectangles. Damage is therefore exactly
-as small as the visible change, whatever caused it, and no widget has to
-track what it invalidated. Widgets mark the areas whose change is feedback
-(a press, a keystroke) or motion (a drag); changed tiles there go out with
-that kind, everything else as content. **(planned)** Repainting only what
-changed, should painting the whole frame prove too slow on the device.
+- **Whole frames, compared.** After an app message, a finished task or a
+  focus change, the runtime lays out and paints the whole frame and
+  compares it with the last one: whatever differs is the damage. It is as
+  small as the visible change, whatever caused it, and no widget tracks
+  what it invalidated. Content changes go out in 16 px tiles merged into
+  rectangles.
+- **Marked changes, repainted alone.** Widgets mark the areas whose change
+  is feedback (a press, a keystroke) or motion (a drag, a stroke). When
+  nothing but marked changes happened, only those areas are painted again
+  and compared; a stroke costs as much as the stroke, not the screen. A
+  widget that changes how it looks in an event either marks the change or
+  asks for the whole frame (`invalidate`).
+- **Fast changes go out exactly.** Changes in tiles a marked area touches
+  go out as that kind, as exactly as the pixels changed, never rounded to
+  tiles: many small fast updates follow each other there, and the panel
+  makes overlapping ones wait.
+- **The panel collides per pixel.** The controller holds back an update
+  whose pixels a running update is still changing. Content shown fast must
+  therefore not change the same pixels twice in quick succession: strokes
+  are drawn solid, never antialiased, so where segments join, pixels
+  already drawn stay as they are.
 
 ## Layout
 
@@ -332,9 +364,10 @@ changed, should painting the whole frame prove too slow on the device.
   fractional and content-sized tracks), **Scroll**.
 - Our own implementation, a few hundred lines. All coordinates are whole
   pixels, so edges stay crisp.
-- **Paged scrolling is the default** for scroll containers: a viewport at a
-  time, one quality update per page. Drag-scrolling is supported too, as
-  Motion updates followed by a cleanup.
+- **Scroll containers turn pages**: the content stays put while the finger
+  moves, and letting go turns a page, in one quality update. There's no
+  scrolling that follows the finger: moving the whole view live is a
+  stream of fast updates the panel can't keep up with.
 
 ## Drawing
 
@@ -467,9 +500,11 @@ The look will be judged once it can be seen, and is easy to change.
    text, the compositor core with the update kinds, fast-then-clean and
    ghosting, input routing. The simulator.~~
 3. ~~The component runtime, layout, the MVP widgets and the theme.~~ Not
-   yet: canvas, subscriptions, skipping unchanged props.
-4. The compositor on the device: the EPDC backend, layers, the suspend
-   sequence. The existing status and sketch apps ported onto it.
+   yet: subscriptions, skipping unchanged props. The canvas is a
+   sketchpad for now.
+4. ~~The compositor on the device: the EPDC backend, layers, the suspend
+   sequence. The existing status and sketch apps ported onto it.~~ Not
+   yet: apps opting into a `Suspending` event.
 5. The on-screen keyboard and the app shift.
 6. The system sheet.
 7. The first real app: Wi-Fi settings (list networks, enter a passphrase on

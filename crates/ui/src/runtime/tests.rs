@@ -32,6 +32,15 @@ fn centre(ui: &Ui, n: usize) -> Point {
     Point::new(at.x + t.size.w / 2, at.y + t.size.h / 2)
 }
 
+/// Renders, copying what changed to `s` as an app's layer gets it.
+fn render(ui: &mut Ui, s: &mut Surface) -> Vec<(Rect, Kind)> {
+    let damage = ui.render();
+    for (r, _) in &damage {
+        s.copy_from(ui.frame(), *r);
+    }
+    damage
+}
+
 fn screen() -> Surface {
     Surface::new(W, H, 255)
 }
@@ -40,7 +49,7 @@ fn screen() -> Surface {
 fn start(root: Element<()>) -> (Ui, Surface) {
     let mut ui = Ui::new(root, W, H);
     let mut s = screen();
-    ui.render(&mut s);
+    render(&mut ui, &mut s);
     (ui, s)
 }
 
@@ -89,17 +98,17 @@ fn a_tap_publishes_and_only_what_changed_is_damaged() {
     let (mut ui, mut s) = start(component(Counter));
     let add = centre(&ui, 0);
     touch(&mut ui, TouchPhase::Down, add, ms(0));
-    let pressed = ui.render(&mut s);
+    let pressed = render(&mut ui, &mut s);
     assert!(!pressed.is_empty() && pressed.iter().all(|(_, k)| *k == Kind::Feedback), "{pressed:?}");
     touch(&mut ui, TouchPhase::Up, add, ms(50));
-    let released = ui.render(&mut s);
+    let released = render(&mut ui, &mut s);
     // The button goes back (feedback), and the count changes (content).
     assert!(released.iter().any(|(_, k)| *k == Kind::Feedback));
     let content: Vec<Rect> = released.iter().filter(|(_, k)| *k == Kind::Content).map(|(r, _)| *r).collect();
     assert!(!content.is_empty() && content.iter().all(|r| r.y < add.y - 40), "only the text above: {content:?}");
     assert_eq!(live::<Counter>(&ui.tree).unwrap().n, 1);
     // Nothing changed, nothing to show.
-    assert!(ui.render(&mut s).is_empty());
+    assert!(render(&mut ui, &mut s).is_empty());
 }
 
 #[test]
@@ -107,7 +116,7 @@ fn ticking_a_checkbox_damages_only_the_checkbox() {
     let (mut ui, mut s) = start(component(Counter));
     let tick = centre(&ui, 1);
     tap(&mut ui, tick, ms(0));
-    let damage = ui.render(&mut s);
+    let damage = render(&mut ui, &mut s);
     let all = damage.iter().fold(Rect::default(), |a, (r, _)| a.union(r));
     assert!(all.y <= tick.y && all.bottom() >= tick.y && all.h <= 2 * theme::TOUCH, "{all:?}");
 }
@@ -172,11 +181,11 @@ fn a_component_keeps_its_state_and_tells_its_parent() {
     let (mut ui, mut s) = start(component(Parent));
     let b = centre(&ui, 0);
     tap(&mut ui, b, ms(0));
-    ui.render(&mut s);
+    render(&mut ui, &mut s);
     tap(&mut ui, b, ms(10));
-    ui.render(&mut s);
+    render(&mut ui, &mut s);
     tap(&mut ui, b, ms(20));
-    ui.render(&mut s);
+    render(&mut ui, &mut s);
     let parent = live::<Parent>(&ui.tree).unwrap();
     assert_eq!((parent.0, parent.1), (3, true), "told each time, with the new value");
     // The parent re-rendered three times; the toggle kept its own state.
@@ -214,7 +223,7 @@ impl Component for Loader {
 fn tasks_report_back_as_messages() {
     let (mut ui, mut s) = start(component(Loader { job: || Task::future(ready("done".to_owned())) }));
     ui.tick(ms(0));
-    assert!(!ui.render(&mut s).is_empty());
+    assert!(!render(&mut ui, &mut s).is_empty());
     assert_eq!(live::<Loader>(&ui.tree).unwrap().0.as_deref(), Some("done"));
 }
 
@@ -275,10 +284,10 @@ fn leaving_the_tree_cancels_tasks() {
     let (mut ui, mut s) = start(component(Host));
     let b = centre(&ui, 0);
     tap(&mut ui, b, ms(0));
-    ui.render(&mut s);
+    render(&mut ui, &mut s);
     assert_eq!(ALIVE.with(Cell::get), 1);
     tap(&mut ui, b, ms(10));
-    ui.render(&mut s);
+    render(&mut ui, &mut s);
     assert_eq!(ALIVE.with(Cell::get), 0);
 }
 
@@ -310,15 +319,16 @@ fn a_drag_in_a_scroll_container_scrolls_instead_of_pressing() {
     let at = centre(&ui, 2);
     touch(&mut ui, TouchPhase::Down, at, ms(0));
     // Inside a scroll container the press waits a moment.
-    assert!(ui.render(&mut s).is_empty());
+    assert!(render(&mut ui, &mut s).is_empty());
     touch(&mut ui, TouchPhase::Move, Point::new(at.x, at.y - 200), ms(40));
-    let moved = ui.render(&mut s);
-    assert!(!moved.is_empty() && moved.iter().all(|(_, k)| *k == Kind::Motion), "{moved:?}");
+    // Paged: nothing moves until the finger lets go.
+    assert!(render(&mut ui, &mut s).is_empty());
     ui.tick(ms(200));
     touch(&mut ui, TouchPhase::Up, Point::new(at.x, at.y - 200), ms(250));
-    ui.render(&mut s);
+    let turned = render(&mut ui, &mut s);
+    assert!(!turned.is_empty() && turned.iter().all(|(_, k)| *k == Kind::Content), "{turned:?}");
     assert_eq!(live::<List>(&ui.tree).unwrap().picked, None);
-    // It settled a page further down.
+    // It turned to the next page.
     assert!(centre(&ui, 2).y < at.y - H / 2, "{:?}", centre(&ui, 2));
 }
 
@@ -327,13 +337,13 @@ fn a_held_press_in_a_scroll_container_shows_after_the_delay() {
     let (mut ui, mut s) = start(component(List));
     let at = centre(&ui, 1);
     touch(&mut ui, TouchPhase::Down, at, ms(0));
-    assert!(ui.render(&mut s).is_empty());
+    assert!(render(&mut ui, &mut s).is_empty());
     assert_eq!(ui.tick(ms(50)), Some(crate::widgets::PRESS_DELAY));
     ui.tick(crate::widgets::PRESS_DELAY);
-    let shown = ui.render(&mut s);
+    let shown = render(&mut ui, &mut s);
     assert!(!shown.is_empty() && shown.iter().all(|(_, k)| *k == Kind::Feedback));
     touch(&mut ui, TouchPhase::Up, at, ms(300));
-    ui.render(&mut s);
+    render(&mut ui, &mut s);
     assert_eq!(live::<List>(&ui.tree).unwrap().picked, Some(1));
 }
 
@@ -387,7 +397,7 @@ fn typing_into_a_field_goes_through_the_app() {
     }
     ui.key(KeyEvent::press(Key::Backspace), ms(20));
     ui.key(KeyEvent::char('n'), ms(30));
-    let damage = ui.render(&mut s);
+    let damage = render(&mut ui, &mut s);
     assert!(damage.iter().any(|(_, k)| *k == Kind::Feedback), "keystrokes are feedback: {damage:?}");
     assert_eq!(live::<Form>(&ui.tree).unwrap().name, "Ann");
     ui.key(KeyEvent::press(Key::Enter), ms(40));
@@ -403,7 +413,7 @@ fn tab_moves_focus_and_a_tap_elsewhere_leaves_the_field() {
     ui.key(KeyEvent::press(Key::Tab), ms(10));
     assert_ne!(ui.focused(), first, "on to the button");
     assert_eq!(ui.purpose(), None);
-    ui.render(&mut s);
+    render(&mut ui, &mut s);
     tap(&mut ui, field, ms(20));
     assert_eq!(ui.focused(), first);
     tap(&mut ui, Point::new(W - 5, H - 5), ms(30));
@@ -417,5 +427,33 @@ fn damage_merges_into_rectangles_by_kind() {
     b.painter().fill_rect(Rect::new(0, 0, 40, 10), 0);
     b.painter().fill_rect(Rect::new(48, 48, 10, 10), 0);
     let d = diff(&a, &b, &[(Rect::new(40, 40, 24, 24), Kind::Feedback)]);
-    assert_eq!(d, vec![(Rect::new(0, 0, 48, 16), Kind::Content), (Rect::new(48, 48, 16, 16), Kind::Feedback)]);
+    // Content in tiles; the marked change exactly as it is.
+    assert_eq!(d, vec![(Rect::new(0, 0, 48, 16), Kind::Content), (Rect::new(48, 48, 10, 10), Kind::Feedback)]);
+    // Partly outside a marked area, the change is still fast, all of it.
+    let d = diff(&a, &b, &[(Rect::new(44, 44, 8, 8), Kind::Feedback)]);
+    assert!(d.contains(&(Rect::new(48, 48, 10, 10), Kind::Feedback)), "{d:?}");
+}
+
+#[test]
+fn repainting_marked_areas_matches_painting_everything() {
+    let (mut ui, mut s) = start(component(Counter));
+    let add = centre(&ui, 0);
+    touch(&mut ui, TouchPhase::Down, add, ms(0));
+    // Only the press changed: just its area is painted again.
+    assert!(!ui.whole);
+    let partial = render(&mut ui, &mut s);
+    assert!(!partial.is_empty() && partial.iter().all(|(_, k)| *k == Kind::Feedback));
+    // Painting the whole frame now finds nothing different.
+    ui.whole = true;
+    ui.dirty = true;
+    assert_eq!(render(&mut ui, &mut s), vec![]);
+}
+
+#[test]
+fn a_message_paints_the_whole_frame() {
+    let (mut ui, mut s) = start(component(Counter));
+    let add = centre(&ui, 0);
+    tap(&mut ui, add, ms(0));
+    assert!(ui.whole, "the count changed, outside any marked area");
+    render(&mut ui, &mut s);
 }

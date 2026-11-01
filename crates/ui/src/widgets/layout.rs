@@ -191,6 +191,34 @@ impl<M: 'static> Widget<M> for Space {
     }
 }
 
+/// A horizontal line across the space it gets.
+pub struct Rule {
+    thickness: i32,
+    grey: crate::surface::Grey,
+}
+
+/// A quiet separator.
+pub fn rule() -> Rule {
+    Rule { thickness: theme::HAIRLINE, grey: theme::LIGHT }
+}
+
+impl Rule {
+    /// A heavy black one.
+    pub fn strong(self) -> Rule {
+        Rule { thickness: theme::BORDER, grey: theme::INK }
+    }
+}
+
+impl<M: 'static> Widget<M> for Rule {
+    fn layout(&self, _: &mut Tree, _: &mut LayoutCx, c: Constraints) -> Size {
+        c.constrain(Size::new(c.bounded_width().unwrap_or(0), self.thickness))
+    }
+
+    fn paint(&self, tree: &Tree, _: &mut PaintCx, p: &mut Painter) {
+        p.fill_rect(Rect::new(0, 0, tree.size.w, self.thickness), self.grey);
+    }
+}
+
 /// How wide a grid column is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Track {
@@ -270,24 +298,17 @@ impl<M: 'static> Widget<M> for Grid<M> {
 /// How far a finger moves before a touch counts as a drag: about 3 mm.
 pub const SLOP: i32 = 35;
 
-/// Content taller than its space, moved by dragging. Paged by default: a
-/// drag shows the content following the finger, and letting go settles on
-/// the previous or next page.
+/// Content taller than its space, turned a page at a time: the content
+/// stays put while the finger moves, and letting go turns to the previous
+/// or next page, in one quality update. Following the finger would mean a
+/// stream of fast updates over the whole view, which the panel can't keep
+/// up with.
 pub struct Scroll<M> {
     child: [Element<M>; 1],
-    paged: bool,
 }
 
 pub fn scroll<M: 'static>(child: impl Into<Element<M>>) -> Scroll<M> {
-    Scroll { child: [child.into()], paged: true }
-}
-
-impl<M: 'static> Scroll<M> {
-    /// Stays wherever the finger left it, rather than settling on a page.
-    pub fn free(mut self) -> Self {
-        self.paged = false;
-        self
-    }
+    Scroll { child: [child.into()] }
 }
 
 #[derive(Default)]
@@ -301,7 +322,6 @@ struct ScrollState {
 struct Drag {
     finger: u32,
     start: Point,
-    start_offset: i32,
     /// Taken over from the children: it's a scroll.
     claimed: bool,
 }
@@ -313,7 +333,7 @@ impl<M: 'static> Scroll<M> {
 }
 
 impl<M: 'static> Widget<M> for Scroll<M> {
-    fn state(&self) -> Box<dyn Any> {
+    fn state(&self) -> Box<dyn Any + Send> {
         Box::new(ScrollState::default())
     }
 
@@ -350,7 +370,7 @@ impl<M: 'static> Widget<M> for Scroll<M> {
         match event {
             Event::Touch(Touch { finger, at, phase: TouchPhase::Down }) if cx.target.is_none() => {
                 let s: &mut ScrollState = tree.state_mut();
-                s.drag = Some(Drag { finger: *finger, start: *at, start_offset: s.offset, claimed: false });
+                s.drag = Some(Drag { finger: *finger, start: *at, claimed: false });
                 s.page = s.offset;
                 cx.in_scroll = true;
                 let status = forward(&self.child, tree, cx, event);
@@ -361,7 +381,6 @@ impl<M: 'static> Widget<M> for Scroll<M> {
                 Status::Handled
             }
             Event::Touch(t @ Touch { phase: TouchPhase::Move, .. }) => {
-                let view = Rect::new(0, 0, tree.size.w, tree.size.h);
                 let max = Self::max_offset(tree);
                 let s: &mut ScrollState = tree.state_mut();
                 let Some(d) = s.drag.as_mut().filter(|d| d.finger == t.finger) else {
@@ -377,41 +396,33 @@ impl<M: 'static> Widget<M> for Scroll<M> {
                     cx.capture(t.finger);
                 }
                 let s: &mut ScrollState = tree.state_mut();
-                let d = s.drag.as_ref().unwrap();
-                if !d.claimed {
+                if !s.drag.as_ref().unwrap().claimed {
                     return if ours { Status::Handled } else { forward(&self.child, tree, cx, event) };
                 }
-                let offset = (d.start_offset - dy).clamp(0, max);
-                if offset != s.offset {
-                    s.offset = offset;
-                    tree.children[0].offset = Point::new(0, -offset);
-                    cx.motion(view);
-                }
+                // The page turns when the finger lets go.
                 Status::Handled
             }
             Event::Touch(t @ Touch { phase: TouchPhase::Up, .. }) => {
                 let (view_h, max) = (tree.size.h, Self::max_offset(tree));
                 let s: &mut ScrollState = tree.state_mut();
-                let claimed = s.drag.as_ref().is_some_and(|d| d.finger == t.finger && d.claimed);
-                if !claimed {
-                    s.drag = None;
-                    return if ours { Status::Handled } else { forward(&self.child, tree, cx, event) };
-                }
+                let claimed = s.drag.as_ref().filter(|d| d.finger == t.finger && d.claimed).map(|d| d.start.y - t.at.y);
                 s.drag = None;
-                if self.paged {
-                    // A deliberate drag turns the page; a nudge doesn't.
-                    let moved = s.offset - s.page;
-                    let step = (view_h - theme::SPACE_L).max(1);
-                    s.offset = if moved > view_h / 6 {
-                        (s.page + step).min(max)
-                    } else if moved < -view_h / 6 {
-                        (s.page - step).max(0)
-                    } else {
-                        s.page
-                    };
-                }
+                let Some(moved) = claimed else {
+                    return if ours { Status::Handled } else { forward(&self.child, tree, cx, event) };
+                };
+                // A deliberate drag turns the page; a nudge doesn't.
+                let step = (view_h - theme::SPACE_L).max(1);
+                s.offset = if moved > view_h / 6 {
+                    (s.page + step).min(max)
+                } else if moved < -view_h / 6 {
+                    (s.page - step).max(0)
+                } else {
+                    s.page
+                };
                 let offset = s.offset;
                 tree.children[0].offset = Point::new(0, -offset);
+                // Settled on a page: content, not motion.
+                cx.invalidate();
                 Status::Handled
             }
             Event::Cancel(_) if ours => {

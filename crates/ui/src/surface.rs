@@ -102,6 +102,12 @@ impl Painter<'_> {
         Painter { clip: self.clip.intersect(&at), origin: Point::new(at.x, at.y), surface: self.surface }
     }
 
+    /// This painter, drawing only inside `rect` (in its coordinates).
+    pub fn clipped(&mut self, rect: Rect) -> Painter<'_> {
+        let clip = self.clip.intersect(&rect.offset(self.origin.x, self.origin.y));
+        Painter { clip, origin: self.origin, surface: self.surface }
+    }
+
     /// The clip, in this painter's coordinates.
     pub fn clip(&self) -> Rect {
         self.clip.offset(-self.origin.x, -self.origin.y)
@@ -206,6 +212,17 @@ impl Painter<'_> {
 
     /// A line `thickness` wide with round ends, between pixel centres.
     pub fn line(&mut self, from: Point, to: Point, thickness: i32, grey: Grey) {
+        self.stroke(from, to, thickness, grey, true);
+    }
+
+    /// [`Self::line`] without antialiasing: every pixel is the line's or
+    /// untouched. Where lines meet, pixels already drawn don't change
+    /// again, which the panel needs for fast updates that overlap.
+    pub fn solid_line(&mut self, from: Point, to: Point, thickness: i32, grey: Grey) {
+        self.stroke(from, to, thickness, grey, false);
+    }
+
+    fn stroke(&mut self, from: Point, to: Point, thickness: i32, grey: Grey, smooth: bool) {
         let half = thickness as f32 / 2.0;
         let pad = half.ceil() as i32 + 1;
         let bounds = Rect::from_corners(from.x.min(to.x) - pad, from.y.min(to.y) - pad, from.x.max(to.x) + pad + 1, from.y.max(to.y) + pad + 1);
@@ -219,8 +236,20 @@ impl Painter<'_> {
                 let t = if len2 == 0.0 { 0.0 } else { ((px * dx + py * dy) / len2).clamp(0.0, 1.0) };
                 let (ex, ey) = (px - t * dx, py - t * dy);
                 let d = (ex * ex + ey * ey).sqrt() - half;
-                self.blend(x, y, grey, coverage(d));
+                let a = if smooth { coverage(d) } else if d <= 0.0 { 255 } else { 0 };
+                self.blend(x, y, grey, a);
             }
+        }
+    }
+
+    /// Copies `src` here with its top-left corner at `at`.
+    pub fn image(&mut self, src: &Surface, at: Point) {
+        let placed = self.place(Rect::new(at.x, at.y, src.width, src.height));
+        let (ox, oy) = (at.x + self.origin.x, at.y + self.origin.y);
+        for y in placed.y..placed.bottom() {
+            let s = ((y - oy) * src.width + placed.x - ox) as usize;
+            let d = (y * self.surface.width + placed.x) as usize;
+            self.surface.pixels[d..d + placed.w as usize].copy_from_slice(&src.pixels[s..s + placed.w as usize]);
         }
     }
 
@@ -305,6 +334,18 @@ mod tests {
         d.painter().line(Point::new(2, 2), Point::new(17, 17), 2, 0);
         assert_eq!(d.get(10, 10), 0);
         assert_eq!(d.get(15, 5), 255);
+    }
+
+    #[test]
+    fn solid_lines_are_only_the_lines_colour() {
+        let mut s = Surface::new(30, 30, 255);
+        s.painter().solid_line(Point::new(3, 5), Point::new(26, 21), 7, 0);
+        assert!(s.pixels.iter().all(|&v| v == 0 || v == 255));
+        assert!(s.pixels.contains(&0));
+        // Drawn again over itself, nothing changes.
+        let before = s.clone();
+        s.painter().solid_line(Point::new(3, 5), Point::new(26, 21), 7, 0);
+        assert_eq!(s, before);
     }
 
     #[test]

@@ -46,7 +46,8 @@ impl Screen {
         let mut c = Compositor::new(SimPanel::new(WIDTH, HEIGHT));
         let (layer, surface) = c.add_layer(c.screen(), 0);
         let mut ui = Ui::new(demo::app(), WIDTH, HEIGHT);
-        ui.render(&mut surface.lock().unwrap());
+        ui.render();
+        surface.lock().unwrap().copy_from(ui.frame(), Rect::new(0, 0, WIDTH, HEIGHT));
         c.set_visible(layer, true, Kind::Full, Duration::ZERO);
         Screen { c, ui, layer, surface }
     }
@@ -54,7 +55,12 @@ impl Screen {
     /// Runs timers and tasks, shows what changed, and moves the panel on.
     fn step(&mut self, now: Duration) {
         self.ui.tick(now);
-        let damage = self.ui.render(&mut self.surface.lock().unwrap());
+        let damage = self.ui.render();
+        let mut surface = self.surface.lock().unwrap();
+        for (r, _) in &damage {
+            surface.copy_from(self.ui.frame(), *r);
+        }
+        drop(surface);
         for kind in [Kind::Content, Kind::Feedback, Kind::Motion] {
             let rects: Vec<Rect> = damage.iter().filter(|(_, k)| *k == kind).map(|(r, _)| *r).collect();
             if !rects.is_empty() {

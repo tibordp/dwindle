@@ -2,6 +2,12 @@
 # Build dwindle and run it on the Kindle over SSH.
 #
 #   scripts/kindle.sh build            cross-compile (needs cargo-zigbuild)
+#
+# Through dwindle, while it is running:
+#   scripts/kindle.sh update           build, install, arm, reboot into it and wait for it
+#   scripts/kindle.sh shell [cmd]      dwindle's shell
+#
+# Through stock:
 #   scripts/kindle.sh hosted [args]    build, copy to /tmp on the Kindle, run with --hosted
 #   scripts/kindle.sh ssh [cmd]        shell on the Kindle
 #   scripts/kindle.sh log              print the last PID 1 boot log
@@ -12,6 +18,7 @@ set -eu
 
 KINDLE_HOST=${KINDLE_HOST:-192.168.0.64}
 KINDLE_PORT=${KINDLE_PORT:-2222}
+DWINDLE_PORT=${DWINDLE_PORT:-22}
 TARGET=armv7-unknown-linux-musleabihf
 BIN=target/$TARGET/release/dwindle
 
@@ -19,6 +26,11 @@ cd "$(dirname "$0")/.."
 
 k() {
     ssh -p "$KINDLE_PORT" -o BatchMode=yes -o ConnectTimeout=8 "root@$KINDLE_HOST" "$@"
+}
+
+# dwindle's shell on PID 1.
+d() {
+    ssh -p "$DWINDLE_PORT" -o BatchMode=yes -o ConnectTimeout=8 "root@$KINDLE_HOST" "$@"
 }
 
 build() {
@@ -29,6 +41,29 @@ cmd=${1:-}
 [ $# -gt 0 ] && shift
 case "$cmd" in
     build) build ;;
+    update)
+        d status >/dev/null
+        build
+        d install < "$BIN"
+        d arm
+        d reboot || true
+        echo "waiting for dwindle to come back..."
+        sleep 10
+        for _ in $(seq 60); do
+            if d status 2>/dev/null; then
+                exit 0
+            fi
+            # Stock answering means the new build didn't come up.
+            if k true 2>/dev/null; then
+                echo "came up in stock; scripts/kindle.sh log for what happened" >&2
+                exit 1
+            fi
+            sleep 3
+        done
+        echo "no answer from the Kindle" >&2
+        exit 1
+        ;;
+    shell) d "$@" ;;
     hosted)
         build
         k 'cat > /tmp/dwindle && chmod +x /tmp/dwindle' < "$BIN"
@@ -68,7 +103,7 @@ case "$cmd" in
             md5sum /sbin/init'
         ;;
     *)
-        sed -n '2,11p' "$0"
+        sed -n '2,16p' "$0"
         exit 2
         ;;
 esac

@@ -68,6 +68,8 @@ impl Backend for Fake {
         self.log(format!("light {level}"));
     }
 
+    fn set_fast_cpu(&mut self, _: bool) {}
+
     fn light_preference(&self) -> u32 {
         100
     }
@@ -184,10 +186,11 @@ async fn unplugging_usb_power_does_not_sleep_at_once() {
     rig.h.send(Msg::Supply);
     tokio::time::sleep(Duration::from_millis(100)).await;
     // An hour on the cable, then unplugged.
-    rig.ms.fetch_add(3_600_000, Ordering::SeqCst);
+    let unplugged = (rig.ms.fetch_add(3_600_000, Ordering::SeqCst) + 3_600_000) / 1000;
     rig.usb.store(false, Ordering::SeqCst);
     rig.h.send(Msg::Supply);
-    rig.expect(&["at", "sleep"], &["at 3610", "sleep None"]).await;
+    let at = format!("at {}", unplugged + 10);
+    rig.expect(&["at", "sleep"], &[&at, "sleep None"]).await;
     rig.stop();
 }
 

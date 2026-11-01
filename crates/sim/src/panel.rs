@@ -60,7 +60,7 @@ impl SimPanel {
         self.pending.retain_mut(|p| {
             let elapsed = now.saturating_sub(p.started);
             let total = latency(p.update.waveform);
-            if p.update.full && !p.flashed && elapsed >= total / 3 {
+            if p.update.full && p.update.waveform == Waveform::Gc16 && !p.flashed && elapsed >= total / 3 {
                 screen.painter().fill_rect(p.update.rect, 0);
                 p.flashed = true;
             }

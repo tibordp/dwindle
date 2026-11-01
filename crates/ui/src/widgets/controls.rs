@@ -51,7 +51,7 @@ struct TextState {
 }
 
 impl<M: 'static> Widget<M> for Text {
-    fn state(&self) -> Box<dyn Any> {
+    fn state(&self) -> Box<dyn Any + Send> {
         Box::new(TextState::default())
     }
 
@@ -163,11 +163,11 @@ pub struct Button<M> {
     enabled: bool,
 }
 
-pub fn button<M: Clone + 'static>(label: impl Into<String>) -> Button<M> {
+pub fn button<M: Clone + Send + 'static>(label: impl Into<String>) -> Button<M> {
     Button { label: label.into(), on_press: None, primary: false, enabled: true }
 }
 
-impl<M: Clone + 'static> Button<M> {
+impl<M: Clone + Send + 'static> Button<M> {
     pub fn on_press(mut self, msg: M) -> Self {
         self.on_press = Some(msg);
         self
@@ -200,8 +200,8 @@ struct ButtonState {
     label: Option<(bool, TextLayout)>,
 }
 
-impl<M: Clone + 'static> Widget<M> for Button<M> {
-    fn state(&self) -> Box<dyn Any> {
+impl<M: Clone + Send + 'static> Widget<M> for Button<M> {
+    fn state(&self) -> Box<dyn Any + Send> {
         Box::new(ButtonState::default())
     }
 
@@ -271,7 +271,7 @@ struct CheckState {
 }
 
 impl<M: 'static> Widget<M> for Checkbox<M> {
-    fn state(&self) -> Box<dyn Any> {
+    fn state(&self) -> Box<dyn Any + Send> {
         Box::new(CheckState::default())
     }
 
@@ -324,11 +324,11 @@ pub struct ListItem<M> {
     on_press: Option<M>,
 }
 
-pub fn list_item<M: Clone + 'static>(title: impl Into<String>) -> ListItem<M> {
+pub fn list_item<M: Clone + Send + 'static>(title: impl Into<String>) -> ListItem<M> {
     ListItem { title: title.into(), detail: None, on_press: None }
 }
 
-impl<M: Clone + 'static> ListItem<M> {
+impl<M: Clone + Send + 'static> ListItem<M> {
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
         self
@@ -346,8 +346,8 @@ struct ItemState {
     texts: Option<(bool, TextLayout, Option<TextLayout>)>,
 }
 
-impl<M: Clone + 'static> Widget<M> for ListItem<M> {
-    fn state(&self) -> Box<dyn Any> {
+impl<M: Clone + Send + 'static> Widget<M> for ListItem<M> {
+    fn state(&self) -> Box<dyn Any + Send> {
         Box::new(ItemState::default())
     }
 
@@ -413,11 +413,11 @@ pub struct TextInput<M> {
     secret: bool,
 }
 
-pub fn text_input<M: Clone + 'static>(value: impl Into<String>) -> TextInput<M> {
+pub fn text_input<M: Clone + Send + 'static>(value: impl Into<String>) -> TextInput<M> {
     TextInput { value: value.into(), placeholder: String::new(), on_change: None, on_submit: None, purpose: Purpose::Text, secret: false }
 }
 
-impl<M: Clone + 'static> TextInput<M> {
+impl<M: Clone + Send + 'static> TextInput<M> {
     pub fn placeholder(mut self, p: impl Into<String>) -> Self {
         self.placeholder = p.into();
         self
@@ -457,7 +457,7 @@ struct InputState {
 
 const BULLET: char = '•';
 
-impl<M: Clone + 'static> TextInput<M> {
+impl<M: Clone + Send + 'static> TextInput<M> {
     /// The cursor's x in the text, as drawn (dots for a secret field).
     fn cursor_x(&self, s: &InputState, fonts: &mut crate::text::Fonts) -> i32 {
         let editor = s.editor.as_ref().unwrap();
@@ -469,8 +469,8 @@ impl<M: Clone + 'static> TextInput<M> {
     }
 }
 
-impl<M: Clone + 'static> Widget<M> for TextInput<M> {
-    fn state(&self) -> Box<dyn Any> {
+impl<M: Clone + Send + 'static> Widget<M> for TextInput<M> {
+    fn state(&self) -> Box<dyn Any + Send> {
         Box::new(InputState::default())
     }
 

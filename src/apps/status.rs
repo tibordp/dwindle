@@ -1,81 +1,102 @@
 //! The status page: time, battery, USB, Wi-Fi, frontlight and CPU, then
-//! the tail of the log. Redraws every half minute, and as soon as what it
-//! shows changes.
+//! the tail of the log. Looks again every half minute, and as soon as what
+//! it shows changes.
 
 use std::time::Duration;
 
-use crate::ui::display::{Canvas, Rect};
-use crate::ui::text::Font;
-use crate::ui::{Event, Handle, Refresh};
-use crate::{changes, net::{self, wifi}, power::{self, backlight}, sys::clock};
+use dwindle_ui::component::{Component, Task, Update, component};
+use dwindle_ui::text::{FontClass, TextStyle};
+use dwindle_ui::theme;
+use dwindle_ui::widget::Element;
+use dwindle_ui::widgets::{column, rule, text};
+use tokio::sync::broadcast::error::RecvError;
 
-const MARGIN: i32 = 64;
-const TITLE_PX: u32 = 96;
-const BODY_PX: u32 = 40;
-const LOG_PX: u32 = 26;
+use crate::{changes, net::{self, wifi}, power::{self, backlight}, sys::clock};
 
 /// Changes tend to come in bursts (USB coming up is a link, an address
 /// and a charger change); wait this long for the rest before looking.
 const SETTLE: Duration = Duration::from_millis(300);
+/// Log lines shown under the status.
+const LOG_LINES: usize = 22;
 
-pub async fn run(mut ui: Handle) {
-    // Lazy: the page needn't be right while nobody can see it, and a
-    // redraw is no reason to stay awake or keep the light up.
-    let every = power::Timer::new("status");
-    let mut tick = None;
-    let mut changes = changes::subscribe();
-    let mut shown = false;
-    let mut drawn = String::new();
-    loop {
-        let changed = tokio::select! {
-            event = ui.next() => match event {
-                None => return,
-                Some(Event::Shown | Event::Resumed) => {
-                    shown = true;
-                    false
-                }
-                Some(Event::Hidden) => {
-                    shown = false;
-                    tick = None;
-                    continue;
-                }
-                Some(Event::Touch(_)) => continue,
-            },
-            _ = async { tick.as_mut().unwrap().await }, if tick.is_some() => false,
-            _ = changes.recv(), if shown => true,
-        };
-        if changed {
-            tokio::time::sleep(SETTLE).await;
-            while changes.try_recv().is_ok() {}
-            if watched() == drawn {
-                continue;
-            }
-        }
-        drawn = watched();
-        let lines = lines();
-        ui.draw(move |frame| {
-            frame.paint(|canvas, font| paint(canvas, font, &lines));
-            frame.refresh_all(Refresh::Partial);
-        })
-        .await;
-        // Again on the next half minute, so the clock is never far off.
-        let into = clock::now().rem_euclid(30) as u64;
-        tick = Some(every.after(Duration::from_secs(30 - into)));
+struct Status;
+
+#[derive(Default)]
+struct Page {
+    lines: Vec<String>,
+    log: Vec<String>,
+}
+
+impl Page {
+    fn read(&mut self) {
+        self.lines = lines();
+        self.log = crate::sys::log::recent(LOG_LINES)
+            .into_iter()
+            // "[   12.345] text" -> "12.345 text": the padding costs a fifth of the width.
+            .map(|line| match line.strip_prefix('[').and_then(|l| l.split_once(']')) {
+                Some((time, text)) => format!("{}{text}", time.trim()),
+                None => line,
+            })
+            .collect();
     }
 }
 
-/// What a change notice redraws for. The rest (battery voltage, CPU speed)
-/// changes all the time and waits for the next half minute.
-fn watched() -> String {
-    let battery = power::battery().map(|b| (b.capacity, b.status));
-    format!(
-        "{} {} {:?} {:?} {:?}",
-        net::usb_connected(),
-        wifi::status(),
-        power::usb_power().ok(),
-        battery.ok(),
-        backlight::get().ok()
-    )
+/// The next half minute, or a change, whichever comes first.
+fn later() -> Task<()> {
+    Task::future(async {
+        // Lazy: the page needn't be right while nobody can see it, and
+        // looking again is no reason to stay awake or keep the light up.
+        let into = clock::now().rem_euclid(30) as u64;
+        let half_minute = power::Timer::new("status").after(Duration::from_secs(30 - into));
+        let mut changes = changes::subscribe();
+        let change = async {
+            loop {
+                match changes.recv().await {
+                    Ok(_) | Err(RecvError::Lagged(_)) => break,
+                    Err(RecvError::Closed) => std::future::pending::<()>().await,
+                }
+            }
+            tokio::time::sleep(SETTLE).await;
+        };
+        tokio::select! {
+            _ = half_minute => {}
+            () = change => {}
+        }
+    })
+}
+
+impl Component for Status {
+    type State = Page;
+    type Msg = ();
+    type Out = ();
+
+    fn mount(&self, page: &mut Page) -> Task<()> {
+        page.read();
+        later()
+    }
+
+    fn update(&self, page: &mut Page, _: ()) -> Update<(), ()> {
+        page.read();
+        Update::task(later())
+    }
+
+    fn view(&self, page: &Page) -> Element<()> {
+        let log = TextStyle { grey: theme::DARK, ..TextStyle::new(FontClass::Mono, 26.0) };
+        column(
+            [text("dwindle").style(theme::title()).into()]
+                .into_iter()
+                .chain(page.lines.iter().map(|l| text(l.clone()).lines(1).into()))
+                .chain([rule().strong().into()])
+                .chain(page.log.iter().map(|l| text(l.clone()).style(log).lines(1).into())),
+        )
+        .spacing(theme::SPACE_XS)
+        .padding(theme::SPACE_L)
+        .into()
+    }
+}
+
+pub fn root() -> Element<()> {
+    component(Status)
 }
 
 fn lines() -> Vec<String> {
@@ -105,35 +126,4 @@ fn lines() -> Vec<String> {
     let up = clock::since_boot().as_secs();
     lines.push(format!("up {}h {:02}m", up / 3600, up / 60 % 60));
     lines
-}
-
-fn paint(canvas: &mut Canvas, font: &mut Font, lines: &[String]) {
-    let (width, height) = (canvas.width as i32, canvas.height as i32);
-    canvas.fill(Rect { top: 0, left: 0, width: canvas.width, height: canvas.height }, 0xFF);
-
-    let mut y = MARGIN + font.ascent(TITLE_PX);
-    font.draw(canvas, MARGIN, y, "dwindle", TITLE_PX, 0x00);
-    y += font.line_height(TITLE_PX) / 2;
-    for line in lines {
-        y += font.line_height(BODY_PX);
-        let line = font.fit(line, BODY_PX, width - 2 * MARGIN);
-        font.draw(canvas, MARGIN, y, line, BODY_PX, 0x00);
-    }
-
-    y += font.line_height(BODY_PX) / 2;
-    canvas.fill(Rect { top: y as u32, left: MARGIN as u32, width: (width - 2 * MARGIN) as u32, height: 3 }, 0x00);
-
-    let log_line = font.line_height(LOG_PX);
-    let rows = ((height - MARGIN - y - log_line / 2) / log_line).max(0) as usize;
-    y += log_line / 2;
-    for line in crate::sys::log::recent(rows) {
-        y += log_line;
-        // "[   12.345] text" -> "12.345 text": the padding costs a fifth of the width.
-        let line = match line.strip_prefix('[').and_then(|l| l.split_once(']')) {
-            Some((time, text)) => format!("{}{text}", time.trim()),
-            None => line,
-        };
-        let line = font.fit(&line, LOG_PX, width - 2 * MARGIN);
-        font.draw(canvas, MARGIN, y, line, LOG_PX, 0x40);
-    }
 }

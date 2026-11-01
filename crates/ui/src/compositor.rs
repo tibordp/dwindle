@@ -9,9 +9,12 @@
 //! - Feedback and Motion go out fast in black and white (DU, A2) and are
 //!   remembered as rough; once nothing has touched them for [`SETTLE`],
 //!   they are redrawn at quality.
-//! - Partial updates are counted per [`TILE`]; a content update over a tile
+//! - Quality updates are counted per [`TILE`]; a content update over a tile
 //!   that has had [`GHOST_LIMIT`] of them flashes instead (GC16), which
-//!   clears the ghosting.
+//!   clears the ghosting. Fast updates don't count: their cleanup does.
+//! - While [held](Compositor::hold) (the system asleep), nothing reaches the
+//!   panel; layers keep painting, and [`Compositor::release`] shows them all
+//!   with one flash.
 //!
 //! Time is passed in, so all of this runs on a fake clock in tests.
 
@@ -57,7 +60,8 @@ pub enum Waveform {
 pub struct PanelUpdate {
     pub rect: Rect,
     pub waveform: Waveform,
-    /// Drive every pixel (a flash), not only the ones that changed.
+    /// Drive every pixel, not only those whose value changed: with GC16
+    /// that's a flash.
     pub full: bool,
 }
 
@@ -67,6 +71,8 @@ pub trait Panel {
     /// Starts showing `update.rect` of the framebuffer. It's copied when the
     /// update starts, so the framebuffer may change right after.
     fn update(&mut self, update: PanelUpdate);
+    /// Waits until every update has finished on the panel.
+    fn wait_idle(&mut self) {}
 }
 
 pub type LayerId = u32;
@@ -102,10 +108,14 @@ pub struct Compositor<P: Panel> {
     ghosts: Vec<u16>,
     tiles_x: i32,
     focused: Option<LayerId>,
+    /// Nothing goes to the panel.
+    held: bool,
 }
 
-/// Merges rectangles that overlap, or whose union wastes little.
-fn merge(mut rects: Vec<Rect>) -> Vec<Rect> {
+/// Merges rectangles whose union wastes little. Overlapping isn't enough:
+/// a stroke's segments overlap at their joints, and their union would be
+/// the whole stroke's bounds, slow on the panel and in everyone's way.
+pub fn merge(mut rects: Vec<Rect>) -> Vec<Rect> {
     rects.retain(|r| !r.is_empty());
     let mut merged = true;
     while merged {
@@ -114,7 +124,7 @@ fn merge(mut rects: Vec<Rect>) -> Vec<Rect> {
             for j in i + 1..rects.len() {
                 let (a, b) = (rects[i], rects[j]);
                 let u = a.union(&b);
-                if a.intersects(&b) || u.area() * 3 <= (a.area() + b.area()) * 4 {
+                if u.area() * 3 <= (a.area() + b.area()) * 4 {
                     rects[i] = u;
                     rects.swap_remove(j);
                     merged = true;
@@ -141,6 +151,7 @@ impl<P: Panel> Compositor<P> {
             ghosts: vec![0; (tiles_x * tiles_y) as usize],
             tiles_x,
             focused: None,
+            held: false,
         }
     }
 
@@ -223,6 +234,21 @@ impl<P: Panel> Compositor<P> {
         self.refresh(self.screen, Kind::Full, now);
     }
 
+    /// Sends nothing to the panel until [`Self::release`]: for while the
+    /// system sleeps, when the panel must be left alone.
+    pub fn hold(&mut self) {
+        self.held = true;
+        self.rough.clear();
+        self.settle_at = None;
+    }
+
+    /// Shows everything again, with a flash: whatever the panel went
+    /// through while held, it's right afterwards.
+    pub fn release(&mut self, now: Duration) {
+        self.held = false;
+        self.full_refresh(now);
+    }
+
     /// Cleans up rough regions that have settled. Returns when to call it
     /// again, if anything is waiting.
     pub fn tick(&mut self, now: Duration) -> Option<Duration> {
@@ -232,9 +258,25 @@ impl<P: Panel> Compositor<P> {
         }
         self.settle_at = None;
         for rect in merge(std::mem::take(&mut self.rough)) {
+            self.compose(rect);
             self.issue(rect, Kind::Content);
         }
         None
+    }
+
+    /// Cleans up every rough region now, without waiting for quiet: before
+    /// the screen is left alone for a while (a suspend).
+    pub fn flush(&mut self) {
+        self.settle_at = None;
+        for rect in merge(std::mem::take(&mut self.rough)) {
+            self.compose(rect);
+            self.issue(rect, Kind::Content);
+        }
+    }
+
+    /// Whether a layer is showing.
+    pub fn is_visible(&self, id: LayerId) -> bool {
+        self.layers.iter().any(|l| l.id == id && l.visible)
     }
 
     /// Whether anything shown fast still waits for its cleanup.
@@ -246,12 +288,23 @@ impl<P: Panel> Compositor<P> {
     /// and updates the panel.
     fn refresh(&mut self, rect: Rect, kind: Kind, now: Duration) {
         let rect = rect.intersect(&self.screen);
-        if rect.is_empty() {
+        if rect.is_empty() || self.held {
             return;
         }
         self.compose(rect);
         match kind {
             Kind::Feedback | Kind::Motion => {
+                // Sent as the black and white it can show. The controller
+                // takes what was last sent as what the panel shows; were it
+                // sent greys, the cleanup would find them unchanged and
+                // skip them, leaving the black-and-white approximation up.
+                let fb = self.panel.framebuffer();
+                for y in rect.y..rect.bottom() {
+                    let at = (y * fb.width + rect.x) as usize;
+                    for p in &mut fb.pixels[at..at + rect.w as usize] {
+                        *p = if *p >= 128 { 255 } else { 0 };
+                    }
+                }
                 self.rough.push(rect);
                 self.settle_at = Some(now + SETTLE);
             }
@@ -264,6 +317,13 @@ impl<P: Panel> Compositor<P> {
             }
         }
         self.issue(rect, kind);
+    }
+
+    /// `rect`, out to whole tiles.
+    fn whole_tiles(&self, rect: Rect) -> Rect {
+        let (x0, y0) = (rect.x / TILE * TILE, rect.y / TILE * TILE);
+        let (x1, y1) = ((rect.right() + TILE - 1) / TILE * TILE, (rect.bottom() + TILE - 1) / TILE * TILE);
+        Rect::from_corners(x0, y0, x1, y1).intersect(&self.screen)
     }
 
     fn compose(&mut self, rect: Rect) {
@@ -297,21 +357,28 @@ impl<P: Panel> Compositor<P> {
         })
     }
 
+    /// Sends `rect` of the framebuffer to the panel.
     fn issue(&mut self, rect: Rect, kind: Kind) {
         let worn = self.tiles(rect).any(|(t, _)| self.ghosts[t] >= GHOST_LIMIT);
-        let (waveform, full) = match kind {
-            Kind::Feedback => (Waveform::Du, false),
-            Kind::Motion => (Waveform::A2, false),
-            Kind::Content if worn => (Waveform::Gc16, true),
-            Kind::Content => (Waveform::Gl16, false),
-            Kind::Full => (Waveform::Gc16, true),
+        let (rect, waveform, full) = match kind {
+            Kind::Feedback => (rect, Waveform::Du, false),
+            Kind::Motion => (rect, Waveform::A2, false),
+            Kind::Content if worn => {
+                // Out to whole tiles, so the flash clears every tile that
+                // asked for it.
+                let tiles = self.whole_tiles(rect);
+                self.compose(tiles);
+                (tiles, Waveform::Gc16, true)
+            }
+            Kind::Content => (rect, Waveform::Gl16, false),
+            Kind::Full => (rect, Waveform::Gc16, true),
         };
         let tiles: Vec<(usize, bool)> = self.tiles(rect).collect();
         for (t, covered) in tiles {
-            if !full {
-                self.ghosts[t] = self.ghosts[t].saturating_add(1);
-            } else if covered {
+            if waveform == Waveform::Gc16 && covered {
                 self.ghosts[t] = 0;
+            } else if kind == Kind::Content {
+                self.ghosts[t] = self.ghosts[t].saturating_add(1);
             }
         }
         self.panel.update(PanelUpdate { rect, waveform, full });
@@ -399,8 +466,20 @@ mod tests {
         assert_eq!(c.tick(ms(700)), None);
         let cleanup = take(&mut c);
         assert_eq!(cleanup.len(), 2, "{cleanup:?}");
-        assert!(cleanup.iter().all(|u| u.waveform == Waveform::Gl16));
+        assert!(cleanup.iter().all(|u| u.waveform == Waveform::Gl16 && !u.full));
         assert!(!c.is_rough());
+    }
+
+    #[test]
+    fn fast_updates_send_black_and_white_and_the_cleanup_the_greys() {
+        let mut c = compositor();
+        let (id, s) = app(&mut c);
+        lock(&s).painter().fill_rect(Rect::new(0, 0, 10, 10), 0x44);
+        lock(&s).painter().fill_rect(Rect::new(10, 0, 10, 10), 0xcc);
+        c.present(id, &[Rect::new(0, 0, 20, 10)], Kind::Feedback, ms(0));
+        assert_eq!((c.panel().fb.get(5, 5), c.panel().fb.get(15, 5)), (0, 255));
+        c.tick(ms(1000));
+        assert_eq!((c.panel().fb.get(5, 5), c.panel().fb.get(15, 5)), (0x44, 0xcc));
     }
 
     #[test]
@@ -409,7 +488,7 @@ mod tests {
         let (id, _) = app(&mut c);
         c.present(id, &[Rect::new(0, 0, 50, 50)], Kind::Feedback, ms(0));
         c.present(id, &[Rect::new(0, 0, 50, 50)], Kind::Content, ms(10));
-        take(&mut c);
+        assert_eq!(take(&mut c)[1], PanelUpdate { rect: Rect::new(0, 0, 50, 50), waveform: Waveform::Gl16, full: false });
         assert!(!c.is_rough());
         assert_eq!(c.tick(ms(1000)), None);
         assert!(take(&mut c).is_empty());
@@ -429,11 +508,46 @@ mod tests {
         // The flash cleared it.
         c.present(id, &[r], Kind::Content, ms(0));
         assert!(!take(&mut c)[0].full);
-        // Feedback never flashes, however worn.
+        // Fast updates neither flash nor wear: their cleanup does, once.
         for _ in 0..GHOST_LIMIT * 2 {
-            c.present(id, &[r], Kind::Feedback, ms(0));
+            c.present(id, &[r], Kind::Motion, ms(0));
         }
-        assert!(take(&mut c).iter().all(|u| u.waveform == Waveform::Du));
+        assert!(take(&mut c).iter().all(|u| u.waveform == Waveform::A2));
+        c.tick(ms(1000));
+        assert_eq!(take(&mut c), [PanelUpdate { rect: r, waveform: Waveform::Gl16, full: false }]);
+    }
+
+    #[test]
+    fn nothing_reaches_a_held_panel_and_release_shows_it_all() {
+        let mut c = compositor();
+        let (id, s) = app(&mut c);
+        c.present(id, &[Rect::new(0, 0, 50, 50)], Kind::Feedback, ms(0));
+        take(&mut c);
+        c.hold();
+        lock(&s).painter().fill_rect(Rect::new(0, 0, 10, 10), 0);
+        c.present(id, &[Rect::new(0, 0, 10, 10)], Kind::Content, ms(10));
+        assert_eq!(c.tick(ms(1000)), None, "no cleanup while held");
+        assert!(take(&mut c).is_empty());
+        c.release(ms(2000));
+        assert_eq!(take(&mut c), [PanelUpdate { rect: c.screen(), waveform: Waveform::Gc16, full: true }]);
+        assert_eq!(c.panel().fb.get(5, 5), 0);
+    }
+
+    #[test]
+    fn a_flash_covers_whole_tiles_so_it_clears_them() {
+        let mut c = compositor();
+        let (id, _) = app(&mut c);
+        // Not aligned to tiles, like a button.
+        let r = Rect::new(10, 10, 100, 40);
+        for _ in 0..GHOST_LIMIT {
+            c.present(id, &[r], Kind::Content, ms(0));
+        }
+        take(&mut c);
+        c.present(id, &[r], Kind::Content, ms(0));
+        assert_eq!(take(&mut c), [PanelUpdate { rect: Rect::new(0, 0, 128, 64), waveform: Waveform::Gc16, full: true }]);
+        // Cleared: the next ones don't flash.
+        c.present(id, &[r], Kind::Content, ms(0));
+        assert_eq!(take(&mut c)[0].waveform, Waveform::Gl16);
     }
 
     #[test]

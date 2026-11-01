@@ -51,6 +51,8 @@ pub(crate) trait Backend: Send + 'static {
     fn suspend(&mut self, after: Option<Duration>) -> io::Result<bool>;
     fn usb_power(&self) -> bool;
     fn set_light(&mut self, level: u32);
+    /// Keeps the CPU at full speed, or lets the governor choose.
+    fn set_fast_cpu(&mut self, fast: bool);
     /// The level the user chose, at startup.
     fn light_preference(&self) -> u32;
 }
@@ -118,6 +120,8 @@ pub(crate) struct Controller<B: Backend> {
     steps: Vec<(String, Arc<dyn Step>)>,
     /// Whether this controller owns the frontlight (it doesn't hosted).
     owns_light: bool,
+    /// As last set; hosted, the CPU is left alone.
+    fast_cpu: Option<bool>,
     preference: u32,
     light: Option<u32>,
     /// Whether the sleep steps ran and the wake steps haven't yet.
@@ -140,6 +144,7 @@ impl<B: Backend> Controller<B> {
             fire: HashMap::new(),
             steps: Vec::new(),
             owns_light: owner,
+            fast_cpu: None,
             preference,
             light: None,
             steps_down: false,
@@ -163,6 +168,10 @@ impl<B: Backend> Controller<B> {
             }
             self.set_light(if self.steps_down { Light::Off } else { plan.light });
             self.handle.shared.low_latency.store(plan.low_latency, Ordering::Relaxed);
+            if self.owns_light && self.fast_cpu != Some(plan.fast_cpu) {
+                self.backend.set_fast_cpu(plan.fast_cpu);
+                self.fast_cpu = Some(plan.fast_cpu);
+            }
             self.publish(now, plan.light);
             if let Some(alarm) = plan.sleep {
                 self.sleep(alarm);
@@ -375,5 +384,11 @@ impl Backend for System {
 
     fn light_preference(&self) -> u32 {
         settings::get(&keys::LIGHT)
+    }
+
+    fn set_fast_cpu(&mut self, fast: bool) {
+        if let Err(e) = super::hw::set_fast_cpu(fast) {
+            log!("power: cpu speed: {e}");
+        }
     }
 }

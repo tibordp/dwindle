@@ -22,6 +22,12 @@ use crate::widgets::reveal;
 /// The squares frames are compared in.
 const TILE: i32 = 16;
 
+// An app runs as a tokio task, which may move between threads.
+const _: () = {
+    const fn send<T: Send>() {}
+    send::<Ui>();
+};
+
 pub struct Ui {
     root: Element<()>,
     tree: Tree,
@@ -34,8 +40,12 @@ pub struct Ui {
     timers: Vec<(NodeId, Duration)>,
     hints: Vec<(Rect, Kind)>,
     dirty: bool,
+    /// Something changed beyond the marked areas: paint the whole frame.
+    whole: bool,
     /// The last frame handed out.
     shown: Surface,
+    /// The one before, painted over for the next.
+    spare: Surface,
     waker: Waker,
 }
 
@@ -55,8 +65,10 @@ impl Ui {
             timers: Vec::new(),
             hints: Vec::new(),
             dirty: true,
+            whole: true,
             // Nothing shown yet: the first frame is all damage.
             shown: Surface::new(width, height, 0x01),
+            spare: Surface::new(width, height, theme::PAPER),
             waker: Waker::noop().clone(),
         }
     }
@@ -98,6 +110,7 @@ impl Ui {
         self.captures = shell.captures;
         self.timers.extend(shell.timers);
         self.hints.extend(shell.hints);
+        self.whole |= shell.whole;
         self.dirty = true;
         if let Some(focus) = shell.focus {
             self.set_focus(focus, false, now);
@@ -120,6 +133,7 @@ impl Ui {
             self.dispatch(Some(new), &Event::Focus(true), now);
         }
         self.dirty = true;
+        self.whole = true;
     }
 
     pub fn touch(&mut self, touch: Touch, now: Duration) {
@@ -193,12 +207,18 @@ impl Ui {
                 break;
             }
             self.dirty = true;
+            self.whole = true;
         }
     }
 
-    /// Lays out and paints if anything changed, copies what changed into
-    /// `target`, and returns it as damage with its kind.
-    pub fn render(&mut self, target: &mut Surface) -> Vec<(Rect, Kind)> {
+    /// The frame last rendered.
+    pub fn frame(&self) -> &Surface {
+        &self.shown
+    }
+
+    /// Lays out and paints if anything changed, and returns what changed
+    /// as damage with its kind; [`Self::frame`] has the pixels.
+    pub fn render(&mut self) -> Vec<(Rect, Kind)> {
         if !self.dirty {
             return Vec::new();
         }
@@ -209,63 +229,162 @@ impl Ui {
         if std::mem::take(&mut self.reveal) && let Some(f) = self.focus {
             reveal(&mut self.tree, f);
         }
-        let mut frame = Surface::new(self.size.w, self.size.h, theme::PAPER);
+        let hints = std::mem::take(&mut self.hints);
+        if !std::mem::take(&mut self.whole) && !hints.is_empty() {
+            let damage = self.repaint(&hints);
+            return damage;
+        }
+        // The frame before last becomes the next one.
+        let mut frame = std::mem::replace(&mut self.spare, Surface::new(0, 0, 0));
+        if frame.width != self.size.w || frame.height != self.size.h {
+            frame = Surface::new(self.size.w, self.size.h, theme::PAPER);
+        }
         {
             let mut p = frame.painter();
+            p.fill(theme::PAPER);
             let mut cx = PaintCx { fonts: &mut self.fonts, focus: self.focus, focus_visible: self.focus_visible };
             self.root.widget().paint(&self.tree, &mut cx, &mut p);
         }
-        let damage = diff(&self.shown, &frame, &std::mem::take(&mut self.hints));
-        for (r, _) in &damage {
-            target.copy_from(&frame, *r);
-        }
-        self.shown = frame;
+        let damage = diff(&self.shown, &frame, &hints);
+        self.spare = std::mem::replace(&mut self.shown, frame);
         damage
     }
 }
 
-/// What differs between two frames, in tiles merged into rectangles, each
-/// with the kind of change it is.
-fn diff(old: &Surface, new: &Surface, hints: &[(Rect, Kind)]) -> Vec<(Rect, Kind)> {
-    let (tw, th) = ((new.width + TILE - 1) / TILE, (new.height + TILE - 1) / TILE);
-    let kind_of = |tile: Rect| {
-        let hinted = |k: Kind| hints.iter().any(|(r, hk)| *hk == k && r.intersects(&tile));
-        if hinted(Kind::Motion) {
-            Kind::Motion
-        } else if hinted(Kind::Feedback) {
-            Kind::Feedback
-        } else {
-            Kind::Content
-        }
-    };
-    // Runs of changed tiles along each row of tiles.
-    let mut runs: Vec<(Rect, Kind)> = Vec::new();
-    for ty in 0..th {
-        let mut run: Option<(Rect, Kind)> = None;
-        for tx in 0..tw {
-            let tile = Rect::new(tx * TILE, ty * TILE, TILE, TILE).intersect(&new.bounds());
-            let changed = (tile.y..tile.bottom()).any(|y| {
-                let a = (y * new.width + tile.x) as usize;
-                old.pixels[a..a + tile.w as usize] != new.pixels[a..a + tile.w as usize]
-            });
-            let kind = changed.then(|| kind_of(tile));
-            run = match (run, kind) {
-                (Some((r, k)), Some(nk)) if k == nk => Some((r.union(&tile), k)),
-                (prev, next) => {
-                    runs.extend(prev);
-                    next.map(|k| (tile, k))
+impl Ui {
+    /// Paints only the marked areas again, in the last frame, and returns
+    /// what changed in them: for changes that are nothing but feedback or
+    /// motion, a stroke or a press, where painting and comparing the whole
+    /// frame would cost far more than the change.
+    fn repaint(&mut self, hints: &[(Rect, Kind)]) -> Vec<(Rect, Kind)> {
+        let bounds = self.shown.bounds();
+        let mut damage = Vec::new();
+        for kind in [Kind::Motion, Kind::Feedback] {
+            let areas: Vec<Rect> = hints.iter().filter(|(_, k)| *k == kind).map(|(r, _)| r.intersect(&bounds)).collect();
+            for area in crate::compositor::merge(areas) {
+                let mut before = Surface::new(area.w, area.h, 0);
+                before.copy_rect(&self.shown, area, Point::default());
+                {
+                    let mut p = self.shown.painter();
+                    let mut p = p.clipped(area);
+                    p.fill_rect(area, theme::PAPER);
+                    let mut cx = PaintCx { fonts: &mut self.fonts, focus: self.focus, focus_visible: self.focus_visible };
+                    self.root.widget().paint(&self.tree, &mut cx, &mut p);
                 }
-            };
+                if let Some(changed) = changed_within(&before, &self.shown, area) {
+                    damage.push((changed, kind));
+                }
+            }
         }
-        runs.extend(run);
+        damage
     }
-    // Runs over the same columns in successive rows become one rectangle.
-    let mut out: Vec<(Rect, Kind)> = Vec::new();
-    for (r, k) in runs {
-        match out.iter_mut().find(|(o, ok)| *ok == k && o.x == r.x && o.w == r.w && o.bottom() == r.y) {
-            Some((o, _)) => o.h += r.h,
-            None => out.push((r, k)),
+}
+
+/// The bounds of what differs between `before` (a copy of `area`) and
+/// `area` of `now`.
+fn changed_within(before: &Surface, now: &Surface, area: Rect) -> Option<Rect> {
+    let mut bounds: Option<Rect> = None;
+    for y in 0..area.h {
+        let a = &before.pixels[(y * area.w) as usize..][..area.w as usize];
+        let b = &now.pixels[((area.y + y) * now.width + area.x) as usize..][..area.w as usize];
+        if same(a, b) {
+            continue;
         }
+        let first = a.iter().zip(b).position(|(p, q)| p != q).unwrap_or(0) as i32;
+        let last = a.iter().zip(b).rposition(|(p, q)| p != q).unwrap_or(0) as i32;
+        let row = Rect::new(area.x + first, area.y + y, last - first + 1, 1);
+        bounds = Some(bounds.map_or(row, |r| r.union(&row)));
+    }
+    bounds
+}
+
+/// Whether two runs of pixels are equal, compared eight bytes at a time:
+/// the C library's `memcmp` (musl's, on the device) goes byte by byte.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    let (wa, wb) = (a.chunks_exact(8), b.chunks_exact(8));
+    let tails = wa.remainder() == wb.remainder();
+    tails && wa.zip(wb).all(|(x, y)| u64::from_ne_bytes(x.try_into().unwrap()) == u64::from_ne_bytes(y.try_into().unwrap()))
+}
+
+/// What differs between two frames, with the kind of change it is.
+///
+/// Content is found in tiles, merged into rectangles. Changes in tiles that
+/// an area marked as feedback or motion touches are that kind instead, as
+/// exactly as they changed: those go out as many small fast updates
+/// (strokes, a key pressed), and on the panel overlapping ones wait for
+/// each other, so they must stay as small as they are.
+fn diff(old: &Surface, new: &Surface, hints: &[(Rect, Kind)]) -> Vec<(Rect, Kind)> {
+    let (w, h) = (new.width, new.height);
+    let (tw, th) = ((w + TILE - 1) / TILE, (h + TILE - 1) / TILE);
+    // Whole rows compare fast; only rows that differ are looked at closely.
+    // Per tile: the bounds of what changed in it.
+    let mut changed: Vec<Option<Rect>> = vec![None; (tw * th) as usize];
+    for y in 0..h {
+        let at = (y * w) as usize;
+        let (a, b) = (&old.pixels[at..at + w as usize], &new.pixels[at..at + w as usize]);
+        if same(a, b) {
+            continue;
+        }
+        let row = (y / TILE * tw) as usize;
+        for (tx, (ca, cb)) in a.chunks(TILE as usize).zip(b.chunks(TILE as usize)).enumerate() {
+            if same(ca, cb) {
+                continue;
+            }
+            let first = ca.iter().zip(cb).position(|(p, q)| p != q).unwrap_or(0) as i32;
+            let last = ca.iter().zip(cb).rposition(|(p, q)| p != q).unwrap_or(0) as i32;
+            let span = Rect::new(tx as i32 * TILE + first, y, last - first + 1, 1);
+            let tile = &mut changed[row + tx];
+            *tile = Some(tile.map_or(span, |r| r.union(&span)));
+        }
+    }
+    // Changes in a tile a marked area touches are that area's kind, as
+    // exactly as they changed. Anything else in the same tile goes out fast
+    // too, and is cleaned up at quality with the rest.
+    let mut fast: Vec<(Rect, Kind)> = Vec::new();
+    for (i, tile) in changed.iter_mut().enumerate() {
+        let Some(c) = *tile else { continue };
+        let at = Rect::new(i as i32 % tw * TILE, i as i32 / tw * TILE, TILE, TILE);
+        let kind = [Kind::Motion, Kind::Feedback].into_iter().find(|k| hints.iter().any(|(r, hk)| hk == k && r.intersects(&at)));
+        if let Some(kind) = kind {
+            fast.push((c, kind));
+            *tile = None;
+        }
+    }
+    let mut out: Vec<(Rect, Kind)> = Vec::new();
+    // Rectangles that reach the row above, to grow down into this one.
+    let mut open: Vec<usize> = Vec::new();
+    for ty in 0..th {
+        let mut runs: Vec<(Rect, Kind)> = Vec::new();
+        for tx in 0..tw {
+            if changed[(ty * tw + tx) as usize].is_none() {
+                continue;
+            }
+            let tile = Rect::new(tx * TILE, ty * TILE, TILE, TILE).intersect(&new.bounds());
+            let kind = Kind::Content;
+            match runs.last_mut() {
+                Some((r, k)) if *k == kind && r.right() == tile.x => *r = r.union(&tile),
+                _ => runs.push((tile, kind)),
+            }
+        }
+        let mut next = Vec::new();
+        for (r, k) in runs {
+            let above = open.iter().copied().find(|&i| out[i].1 == k && out[i].0.x == r.x && out[i].0.w == r.w);
+            match above {
+                Some(i) => {
+                    out[i].0.h += r.h;
+                    next.push(i);
+                }
+                None => {
+                    next.push(out.len());
+                    out.push((r, k));
+                }
+            }
+        }
+        open = next;
+    }
+    for kind in [Kind::Motion, Kind::Feedback] {
+        let rects: Vec<Rect> = fast.iter().filter(|(_, k)| *k == kind).map(|(r, _)| *r).collect();
+        out.extend(crate::compositor::merge(rects).into_iter().map(|r| (r, kind)));
     }
     out
 }

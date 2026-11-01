@@ -98,7 +98,8 @@ Not storage, but what dwindle hands to and reads from the kernel:
   `/sys/class/rtc/rtc0/wakealarm`,
   `/sys/class/power_supply/max77696-{battery,charger}`,
   `/sys/class/power_supply/max77696-uic/present`,
-  `/sys/devices/system/cpu/cpu0/cpufreq`,
+  `/sys/devices/system/cpu/cpu0/cpufreq` (the governor; `scaling_min_freq`
+  raised to `cpuinfo_max_freq` for two seconds after a touch),
   `/sys/class/backlight/max77696-bl`.
 - Networking: `/sys/class/net/<if>` (`address`, `carrier`,
   `statistics/*`), netlink sockets (route, generic/nl80211, uevents).
