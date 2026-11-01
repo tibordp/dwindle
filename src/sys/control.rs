@@ -1,5 +1,5 @@
-//! Ways out: a dead-man timer, a long press on the power button, and reaping
-//! orphans (the kernel can still spawn helpers, which get reparented to us).
+//! Ways out: a dead-man timer, the power button's presses, and reaping orphans
+//! (the kernel can still spawn helpers, which get reparented to us).
 
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -97,7 +97,9 @@ pub fn spawn_deadman(mode: Mode, after: Option<Duration>) {
 /// press runs `on_press` (if given) on the watcher thread. It must return
 /// quickly; the press that wakes the system arrives after the wake, and
 /// telling it apart is up to `on_press`.
-pub fn spawn_power_button(mode: Mode, path: &'static str, hold: Duration, on_press: Option<fn()>) {
+/// Watches the power button: `on_press` for a short press, when it's let go,
+/// and `on_hold` as soon as it has been held for `hold`.
+pub fn spawn_power_button(path: &'static str, hold: Duration, on_press: fn(), on_hold: fn()) {
     std::thread::Builder::new()
         .name("powerbutton".into())
         .spawn(move || {
@@ -108,16 +110,17 @@ pub fn spawn_power_button(mode: Mode, path: &'static str, hold: Duration, on_pre
                     return;
                 }
             };
-            log!("power button: watching {path}, hold {}s to reboot", hold.as_secs());
-            if let Err(e) = watch(&mut device, mode, hold, on_press) {
+            log!("power button: watching {path}");
+            if let Err(e) = watch(&mut device, hold, on_press, on_hold) {
                 log!("power button: {e}");
             }
         })
         .expect("spawn powerbutton");
 }
 
-fn watch(device: &mut input::Device, mode: Mode, hold: Duration, on_press: Option<fn()>) -> io::Result<()> {
-    let mut pressed_at: Option<Instant> = None;
+fn watch(device: &mut input::Device, hold: Duration, on_press: fn(), on_hold: fn()) -> io::Result<()> {
+    let start = Instant::now();
+    let mut press = Press::default();
     loop {
         // Wake up regularly while the button is down, to notice a long hold.
         if device.poll(Some(Duration::from_millis(100)))? {
@@ -126,22 +129,44 @@ fn watch(device: &mut input::Device, mode: Mode, hold: Duration, on_press: Optio
                     continue;
                 }
                 log!("power button: value {}", ev.value);
-                match ev.value {
-                    1 => pressed_at = Some(Instant::now()),
-                    0 => {
-                        if let (Some(t), Some(on_press)) = (pressed_at.take(), on_press) {
-                            if t.elapsed() < hold {
-                                on_press();
-                            }
-                        }
-                    }
-                    _ => {}
+                if press.event(ev.value, start.elapsed(), hold) {
+                    on_press();
                 }
             }
         }
-        if pressed_at.is_some_and(|t| t.elapsed() >= hold) {
-            bail(mode, "power button held");
+        if press.held(start.elapsed(), hold) {
+            log!("power button: held");
+            on_hold();
         }
+    }
+}
+
+/// The button being down, until it's let go or counts as held.
+#[derive(Default)]
+struct Press {
+    since: Option<Duration>,
+}
+
+impl Press {
+    /// Takes a key event; returns whether it finished a short press.
+    fn event(&mut self, value: i32, now: Duration, hold: Duration) -> bool {
+        match value {
+            1 => {
+                self.since = Some(now);
+                false
+            }
+            0 => self.since.take().is_some_and(|at| now.saturating_sub(at) < hold),
+            _ => false,
+        }
+    }
+
+    /// Whether it has now been down for `hold`; true once for each press.
+    fn held(&mut self, now: Duration, hold: Duration) -> bool {
+        let held = self.since.is_some_and(|at| now.saturating_sub(at) >= hold);
+        if held {
+            self.since = None;
+        }
+        held
     }
 }
 
@@ -158,4 +183,34 @@ pub fn spawn_reaper() {
             }
         })
         .expect("spawn reaper");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOLD: Duration = Duration::from_secs(1);
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    #[test]
+    fn a_short_press_counts_when_it_is_let_go() {
+        let mut p = Press::default();
+        assert!(!p.event(1, ms(0), HOLD));
+        assert!(!p.held(ms(500), HOLD));
+        assert!(p.event(0, ms(600), HOLD));
+        assert!(!p.held(ms(5000), HOLD), "it's over");
+    }
+
+    #[test]
+    fn a_long_press_counts_once_while_held_and_not_again_when_let_go() {
+        let mut p = Press::default();
+        p.event(1, ms(0), HOLD);
+        assert!(!p.held(ms(900), HOLD));
+        assert!(p.held(ms(1000), HOLD));
+        assert!(!p.held(ms(1100), HOLD));
+        assert!(!p.event(0, ms(4000), HOLD), "no sleep on letting go");
+    }
 }

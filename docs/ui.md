@@ -162,7 +162,8 @@ what they painted to stay up, through suspend too.
 - **A kiosk app can claim the top edge too.** The way out is then SSH,
   which fits the shell being the admin interface.
 - The power button always suspends immediately, whatever is on screen;
-  holding it for 3 s reboots.
+  holding it for a second offers the power menu, over whatever is on screen.
+  Held for very long, the hardware resets the device, however stuck it is.
 
 ### Suspend
 

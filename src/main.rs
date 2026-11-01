@@ -14,7 +14,7 @@ use dwindle::{admin::ssh, apps, log, net::{self, dhcp, wifi}, power, settings, s
 const POWER_BUTTON: &str = "/dev/input/event0";
 const TOUCHSCREEN: &str = "/dev/input/event1";
 const FRAMEBUFFER: &str = "/dev/fb0";
-const POWER_HOLD: Duration = Duration::from_secs(3);
+const POWER_HOLD: Duration = Duration::from_secs(1);
 const LOG_DIR: &str = "/var/local/dwindle";
 const SETTINGS: &str = "/var/local/dwindle/settings";
 const SSH_PORT: u16 = 22;
@@ -77,10 +77,12 @@ fn main() {
         }
     }
 
-    // A short press sleeps (and wakes from a quiet wake); under stock,
-    // stock owns the button.
-    let on_press: Option<fn()> = if pid1 { Some(power::button) } else { None };
-    control::spawn_power_button(mode, POWER_BUTTON, POWER_HOLD, on_press);
+    // A short press sleeps (and wakes from a quiet wake), a long one offers
+    // the power menu; under stock, stock owns the button. Very long, the
+    // hardware resets the device, however stuck it is.
+    if pid1 {
+        control::spawn_power_button(POWER_BUTTON, POWER_HOLD, power::button, ui::power_menu);
+    }
 
     net::watch_links();
 

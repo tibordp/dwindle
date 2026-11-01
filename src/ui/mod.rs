@@ -683,7 +683,7 @@ impl Host {
             touch::Phase::Up => TouchPhase::Up,
         };
         let touch = Touch { finger: t.finger as u32, at: Point::new(t.x, t.y), phase };
-        if self.c.is_visible(self.sheet.id) {
+        if self.c.is_visible(self.sheet.id) || self.c.is_visible(self.power.id) {
             return self.deliver(touch);
         }
         match self.edge.touch(touch) {
@@ -845,6 +845,15 @@ pub fn names() -> Vec<&'static str> {
 /// [`App::repaints_for_sleep`] paints for it as this changes.
 pub fn sleeping() -> watch::Receiver<bool> {
     SLEEPING.subscribe()
+}
+
+/// Offers the power menu, over whatever is on screen: the power button held.
+pub fn power_menu() {
+    power::wake_up();
+    power::activity();
+    if let Err(e) = send(Msg::System(Action::PowerMenu)) {
+        log!("ui: power menu: {e}");
+    }
 }
 
 /// Opens the system sheet, or closes it.
