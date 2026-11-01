@@ -1,21 +1,25 @@
-//! A window on the Mac that behaves like the Kindle's panel, at half size.
-//! The mouse is a finger; D toggles outlines of each update, coloured by
+//! A window on the Mac that behaves like the Kindle's panel, at half size,
+//! running a demo app. The mouse is a finger and the keyboard is a
+//! hardware keyboard; D toggles outlines of each update, coloured by
 //! waveform (DU red, A2 orange, GL16 green, GC16 blue).
 //!
-//! `dwindle-sim --script DIR` runs a fixed sequence of touches on a fake
+//! `dwindle-sim --script DIR` runs a fixed sequence of input on a fake
 //! clock instead, saving what the panel shows at a few moments as PGM
 //! files in DIR.
 
 mod demo;
 mod panel;
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use dwindle_ui::compositor::Compositor;
-use dwindle_ui::geom::Point;
-use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
+use dwindle_ui::compositor::{Compositor, Kind, LayerId, SharedSurface};
+use dwindle_ui::geom::{Point, Rect};
+use dwindle_ui::input::{Key as UiKey, KeyEvent, Modifiers, Touch, TouchPhase};
+use dwindle_ui::runtime::Ui;
+use minifb::{InputCallback, Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
 
-use self::demo::{Demo, Touch};
 use self::panel::{SimPanel, colour, halved};
 
 const WIDTH: i32 = 1072;
@@ -29,39 +33,115 @@ fn main() {
     }
 }
 
+/// The app on its layer, showing what it renders.
+struct Screen {
+    c: Compositor<SimPanel>,
+    ui: Ui,
+    layer: LayerId,
+    surface: SharedSurface,
+}
+
+impl Screen {
+    fn new() -> Screen {
+        let mut c = Compositor::new(SimPanel::new(WIDTH, HEIGHT));
+        let (layer, surface) = c.add_layer(c.screen(), 0);
+        let mut ui = Ui::new(demo::app(), WIDTH, HEIGHT);
+        ui.render(&mut surface.lock().unwrap());
+        c.set_visible(layer, true, Kind::Full, Duration::ZERO);
+        Screen { c, ui, layer, surface }
+    }
+
+    /// Runs timers and tasks, shows what changed, and moves the panel on.
+    fn step(&mut self, now: Duration) {
+        self.ui.tick(now);
+        let damage = self.ui.render(&mut self.surface.lock().unwrap());
+        for kind in [Kind::Content, Kind::Feedback, Kind::Motion] {
+            let rects: Vec<Rect> = damage.iter().filter(|(_, k)| *k == kind).map(|(r, _)| *r).collect();
+            if !rects.is_empty() {
+                self.c.present(self.layer, &rects, kind, now);
+            }
+        }
+        self.c.tick(now);
+        self.c.panel().advance(now);
+    }
+
+    fn touch(&mut self, phase: TouchPhase, at: Point, now: Duration) {
+        self.ui.touch(Touch { finger: 0, at, phase }, now);
+    }
+}
+
+/// Characters typed, from the window's text input.
+struct Typed(Rc<RefCell<Vec<char>>>);
+
+impl InputCallback for Typed {
+    fn add_char(&mut self, c: u32) {
+        if let Some(c) = char::from_u32(c).filter(|c| !c.is_control()) {
+            self.0.borrow_mut().push(c);
+        }
+    }
+}
+
+fn special(key: Key) -> Option<UiKey> {
+    Some(match key {
+        Key::Backspace => UiKey::Backspace,
+        Key::Delete => UiKey::Delete,
+        Key::Enter => UiKey::Enter,
+        Key::Tab => UiKey::Tab,
+        Key::Escape => UiKey::Escape,
+        Key::Left => UiKey::Left,
+        Key::Right => UiKey::Right,
+        Key::Up => UiKey::Up,
+        Key::Down => UiKey::Down,
+        Key::Home => UiKey::Home,
+        Key::End => UiKey::End,
+        _ => return None,
+    })
+}
+
 fn window() {
     let (w, h) = ((WIDTH / 2) as usize, (HEIGHT / 2) as usize);
     let mut window = Window::new("dwindle", w, h, WindowOptions::default()).expect("window");
     window.set_target_fps(60);
+    let typed = Rc::new(RefCell::new(Vec::new()));
+    window.set_input_callback(Box::new(Typed(typed.clone())));
     let start = Instant::now();
-    let mut c = Compositor::new(SimPanel::new(WIDTH, HEIGHT));
-    let mut demo = Demo::new(&mut c, Duration::ZERO);
+    let mut screen = Screen::new();
     let mut buffer = vec![0u32; w * h];
     let mut outlines = false;
     let mut down = false;
     let mut last = Point::default();
-    while window.is_open() && !window.is_key_down(Key::Escape) {
+    while window.is_open() {
         let now = start.elapsed();
-        if window.is_key_pressed(Key::D, KeyRepeat::No) {
-            outlines = !outlines;
+        let shift = window.is_key_down(Key::LeftShift) || window.is_key_down(Key::RightShift);
+        let alt = window.is_key_down(Key::LeftAlt) || window.is_key_down(Key::RightAlt);
+        for key in window.get_keys_pressed(KeyRepeat::Yes) {
+            if key == Key::D && window.is_key_down(Key::LeftCtrl) {
+                outlines = !outlines;
+            } else if let Some(k) = special(key) {
+                let mut e = KeyEvent::press(k);
+                e.modifiers = Modifiers { shift, alt, ..Modifiers::default() };
+                screen.ui.key(e, now);
+            }
+        }
+        for c in typed.borrow_mut().drain(..) {
+            screen.ui.key(KeyEvent::char(c), now);
         }
         let pressed = window.get_mouse_down(MouseButton::Left);
         if let Some((x, y)) = window.get_mouse_pos(MouseMode::Clamp) {
             let p = Point::new(x as i32 * 2, y as i32 * 2);
             match (down, pressed) {
-                (false, true) => demo.touch(&mut c, Touch::Down(p), now),
-                (true, true) if p != last => demo.touch(&mut c, Touch::Move(p), now),
-                (true, false) => demo.touch(&mut c, Touch::Up(p), now),
+                (false, true) => screen.touch(TouchPhase::Down, p, now),
+                (true, true) if p != last => screen.touch(TouchPhase::Move, p, now),
+                (true, false) => screen.touch(TouchPhase::Up, p, now),
                 _ => {}
             }
             last = p;
         }
         down = pressed;
-        c.tick(now);
-        c.panel().advance(now);
-        render(&c.panel().screen, &mut buffer, w);
+        screen.step(now);
+        render(&screen.c.panel().screen, &mut buffer, w);
         if outlines {
-            for shown in &c.panel().recent {
+            for shown in &screen.c.panel().recent {
                 outline(&mut buffer, w, h, halved(shown.update.rect), colour(shown.update.waveform));
             }
         }
@@ -79,7 +159,7 @@ fn render(screen: &dwindle_ui::surface::Surface, out: &mut [u32], w: usize) {
     }
 }
 
-fn outline(out: &mut [u32], w: usize, h: usize, r: dwindle_ui::geom::Rect, c: u32) {
+fn outline(out: &mut [u32], w: usize, h: usize, r: Rect, c: u32) {
     let mut set = |x: i32, y: i32| {
         if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
             out[y as usize * w + x as usize] = c;
@@ -95,31 +175,46 @@ fn outline(out: &mut [u32], w: usize, h: usize, r: dwindle_ui::geom::Rect, c: u3
     }
 }
 
-/// Touches on a fake clock, saving the panel at moments worth seeing.
+enum Input {
+    Touch(TouchPhase, Point),
+    Type(&'static str),
+}
+
+/// Input on a fake clock, saving the panel at moments worth seeing.
 fn script(dir: &str) {
-    let mut c = Compositor::new(SimPanel::new(WIDTH, HEIGHT));
+    let mut screen = Screen::new();
     let ms = Duration::from_millis;
-    let mut demo = Demo::new(&mut c, ms(0));
-    let button = Point::new(200, 575);
-    let events: Vec<(u64, Touch)> = vec![
-        (1000, Touch::Down(button)),
-        (1400, Touch::Up(button)),
-        (2500, Touch::Down(Point::new(200, 1000))),
-        (2550, Touch::Move(Point::new(400, 1100))),
-        (2600, Touch::Move(Point::new(700, 1000))),
-        (2650, Touch::Up(Point::new(700, 1000))),
+    let press = Point::new(180, 356);
+    let field = Point::new(500, 636);
+    let list = Point::new(500, 1300);
+    let events: Vec<(u64, Input)> = vec![
+        (500, Input::Touch(TouchPhase::Down, press)),
+        (700, Input::Touch(TouchPhase::Up, press)),
+        (1500, Input::Touch(TouchPhase::Down, field)),
+        (1500, Input::Touch(TouchPhase::Up, field)),
+        (1600, Input::Type("Ana")),
+        (2500, Input::Touch(TouchPhase::Down, list)),
+        (2550, Input::Touch(TouchPhase::Move, Point::new(500, 1150))),
+        (2600, Input::Touch(TouchPhase::Move, Point::new(500, 1000))),
+        (2650, Input::Touch(TouchPhase::Up, Point::new(500, 1000))),
     ];
-    let saves = [(900, "1-start"), (1200, "2-pressed"), (1500, "3-released-rough"), (2200, "4-cleaned"), (2750, "5-drawn-rough"), (3500, "6-drawn-clean")];
+    let saves = [(490, "1-start"), (650, "2-pressed"), (1400, "3-clean"), (1750, "4-typed-rough"), (2620, "5-dragging"), (3600, "6-paged")];
     let mut events = events.into_iter().peekable();
     for t in (0..=3600).step_by(10) {
         let now = ms(t);
         while let Some((_, e)) = events.next_if(|(at, _)| *at <= t) {
-            demo.touch(&mut c, e, now);
+            match e {
+                Input::Touch(phase, at) => screen.touch(phase, at, now),
+                Input::Type(s) => s.chars().for_each(|c| screen.ui.key(KeyEvent::char(c), now)),
+            }
         }
-        c.tick(now);
-        c.panel().advance(now);
+        // Let the scan's thread finish before the list is dragged.
+        if t == 2000 {
+            std::thread::sleep(ms(1600));
+        }
+        screen.step(now);
         if let Some((_, name)) = saves.iter().find(|(at, _)| *at == t) {
-            let s = &c.panel().screen;
+            let s = &screen.c.panel().screen;
             let mut out = format!("P5\n{} {}\n255\n", s.width, s.height).into_bytes();
             out.extend_from_slice(&s.pixels);
             std::fs::write(format!("{dir}/{name}.pgm"), out).expect("write");

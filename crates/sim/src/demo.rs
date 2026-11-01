@@ -1,183 +1,189 @@
-//! A screen drawn by hand on a layer, to see the compositor and the panel
-//! at work until the toolkit exists: a button (feedback, then content), a
-//! checkbox, a button that flashes the screen, and an area to draw in
-//! (motion).
+//! A demo app built from components, to try the toolkit in the simulator:
+//! buttons, a checkbox, a text field, and a list filled by a task that
+//! takes a while, in a paged scroll container.
 
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
-use dwindle_ui::compositor::{Compositor, Kind, LayerId, Panel, SharedSurface};
-use dwindle_ui::geom::{Point, Rect};
-use dwindle_ui::surface::Painter;
-use dwindle_ui::text::{FontClass, Fonts, Span, TextStyle};
+use dwindle_ui::component::{Component, Task, Update, component};
+use dwindle_ui::text::Span;
+use dwindle_ui::theme;
+use dwindle_ui::widget::{Element, Keyed};
+use dwindle_ui::widgets::{Align, button, checkbox, column, expand, list_item, rich, row, scroll, text, text_input};
 
-const MARGIN: i32 = 48;
-const RADIUS: i32 = 12;
-const BODY: TextStyle = TextStyle::new(FontClass::Sans, 42.0);
+pub struct Demo;
 
-const BUTTON: Rect = Rect::new(MARGIN, 520, 440, 110);
-const FLASH: Rect = Rect::new(1072 - MARGIN - 440, 520, 440, 110);
-const CHECK: Rect = Rect::new(MARGIN, 680, 80, 80);
-const COUNT: Rect = Rect::new(MARGIN, 800, 976, 60);
-const SKETCH: Rect = Rect::new(MARGIN, 900, 976, 500);
-
-#[derive(Clone, Copy, PartialEq)]
-enum Target {
-    Button,
-    Flash,
-    Check,
-}
-
-fn target(p: Point) -> Option<Target> {
-    [(BUTTON, Target::Button), (FLASH, Target::Flash), (CHECK, Target::Check)].into_iter().find(|(r, _)| r.contains(p)).map(|(_, t)| t)
-}
-
-fn rect_of(t: Target) -> Rect {
-    match t {
-        Target::Button => BUTTON,
-        Target::Flash => FLASH,
-        Target::Check => CHECK,
-    }
-}
-
-pub struct Demo {
-    fonts: Fonts,
-    layer: LayerId,
-    surface: SharedSurface,
+#[derive(Default)]
+pub struct State {
     presses: u32,
-    checked: bool,
-    pressed: Option<Target>,
-    pen: Option<Point>,
+    ticked: bool,
+    name: String,
+    picked: Option<String>,
 }
 
-pub enum Touch {
-    Down(Point),
-    Move(Point),
-    Up(Point),
+#[derive(Clone)]
+pub enum Msg {
+    Press,
+    Reset,
+    Tick(bool),
+    Name(String),
+    Picked(String),
 }
 
-impl Demo {
-    pub fn new<P: Panel>(c: &mut Compositor<P>, now: Duration) -> Demo {
-        let (layer, surface) = c.add_layer(c.screen(), 0);
-        let mut demo = Demo { fonts: Fonts::new(), layer, surface, presses: 0, checked: false, pressed: None, pen: None };
-        demo.paint_all();
-        c.set_visible(layer, true, Kind::Full, now);
-        demo
-    }
+impl Component for Demo {
+    type State = State;
+    type Msg = Msg;
+    type Out = ();
 
-    fn label(&mut self, p: &mut Painter, spans: &[Span], area: Rect, centred: bool) {
-        let text = self.fonts.layout(spans, Some(area.w as f32), Some(1));
-        let x = if centred { area.x + (area.w - text.width()) / 2 } else { area.x };
-        let y = area.y + (area.h - text.height()) / 2;
-        self.fonts.draw(p, &text, Point::new(x, y));
-    }
-
-    fn paint_button(&mut self, p: &mut Painter, t: Target) {
-        let r = rect_of(t);
-        let down = self.pressed == Some(t);
-        let (fill, ink) = if down { (0, 255) } else { (255, 0) };
-        p.fill_rect(r, 255);
-        match t {
-            Target::Check => {
-                p.fill_rounded(r, RADIUS, fill);
-                p.stroke_rounded(r, RADIUS, 3, 0);
-                if self.checked != down {
-                    let i = if down { 255 } else { 0 };
-                    p.line(Point::new(r.x + 18, r.y + 42), Point::new(r.x + 34, r.y + 58), 8, i);
-                    p.line(Point::new(r.x + 34, r.y + 58), Point::new(r.x + 62, r.y + 22), 8, i);
-                }
-            }
-            _ => {
-                p.fill_rounded(r, RADIUS, fill);
-                p.stroke_rounded(r, RADIUS, 3, 0);
-                let label = if t == Target::Button { "Press me" } else { "Flash" };
-                self.label(p, &[Span::new(label, TextStyle { grey: ink, ..BODY.bold() })], r, true);
-            }
+    fn update(&self, s: &mut State, msg: Msg) -> Update<Msg, ()> {
+        match msg {
+            Msg::Press => s.presses += 1,
+            Msg::Reset => s.presses = 0,
+            Msg::Tick(t) => s.ticked = t,
+            Msg::Name(n) => s.name = n,
+            Msg::Picked(p) => s.picked = Some(p),
         }
+        Update::none()
     }
 
-    fn paint_count(&mut self, p: &mut Painter) {
-        p.fill_rect(COUNT, 255);
-        let text = format!("Pressed {} times; the box is {}", self.presses, if self.checked { "ticked" } else { "clear" });
-        self.label(p, &[Span::new(text, BODY)], COUNT, false);
+    fn view(&self, s: &State) -> Element<Msg> {
+        let body = theme::body();
+        let greeting = if s.name.is_empty() { "Type your name above.".to_owned() } else { format!("Hello, {}!", s.name) };
+        column([
+            text("dwindle").style(theme::title()).into(),
+            rich([
+                Span::new("Buttons invert with a ", body),
+                Span::new("fast", body.bold()),
+                Span::new(" update and are cleaned up once things are quiet. The list ", body),
+                Span::new("pages", body.italic()),
+                Span::new(" when dragged. D shows the updates.", body),
+            ])
+            .into(),
+            row([
+                button("Press me").primary().on_press(Msg::Press).into(),
+                button("Reset").on_press(Msg::Reset).enabled(s.presses > 0).into(),
+            ])
+            .spacing(theme::SPACE_M)
+            .into(),
+            checkbox("A checkbox", s.ticked).on_toggle(Msg::Tick).into(),
+            text(format!("Pressed {} times; the box is {}.", s.presses, if s.ticked { "ticked" } else { "clear" })).into(),
+            text_input(&s.name).placeholder("Your name").on_change(Msg::Name).into(),
+            text(greeting).into(),
+            text(match &s.picked {
+                Some(p) => format!("Picked {p}"),
+                None => "Pick a network:".to_owned(),
+            })
+            .into(),
+            expand(component(Networks { on_pick: Msg::Picked })).into(),
+        ])
+        .spacing(theme::SPACE_M)
+        .padding(theme::SPACE_L)
+        .align(Align::Stretch)
+        .into()
+    }
+}
+
+/// Scans by itself when it appears and when asked; tells its parent only
+/// which network was picked.
+struct Networks {
+    on_pick: fn(String) -> Msg,
+}
+
+#[derive(Default)]
+struct Found {
+    networks: Vec<(String, i32)>,
+    scanning: bool,
+}
+
+#[derive(Clone)]
+enum NMsg {
+    Scan,
+    Scanned(Vec<(String, i32)>),
+    Pick(String),
+}
+
+fn scan(found: &mut Found) -> Task<NMsg> {
+    found.scanning = true;
+    Task::future(async {
+        Sleep::new(Duration::from_millis(1500)).await;
+        let names = ["domus", "Café Ljubljana", "eduroam", "Free Wi-Fi", "Žabica", "Пчела", "Καφενείο"];
+        let mut list: Vec<(String, i32)> = (0..30).map(|i| (format!("{} {}", names[i % names.len()], i / names.len() + 1), -40 - (i as i32 * 7) % 50)).collect();
+        list.sort_by_key(|(_, s)| -s);
+        NMsg::Scanned(list)
+    })
+}
+
+impl Component for Networks {
+    type State = Found;
+    type Msg = NMsg;
+    type Out = Msg;
+
+    fn mount(&self, found: &mut Found) -> Task<NMsg> {
+        scan(found)
     }
 
-    fn paint_all(&mut self) {
-        let surface = self.surface.clone();
-        let mut s = surface.lock().unwrap();
-        let mut p = s.painter();
-        p.fill(255);
-        let title = self.fonts.layout(&[Span::new("dwindle simulator", TextStyle::new(FontClass::Sans, 64.0).bold())], None, None);
-        self.fonts.draw(&mut p, &title, Point::new(MARGIN, MARGIN));
-        let intro = [
-            Span::new("Press the button: it inverts with a ", BODY),
-            Span::new("fast", BODY.bold()),
-            Span::new(" black-and-white update, and is cleaned up at quality once things are quiet. ", BODY),
-            Span::new("Draw below", BODY.italic()),
-            Span::new(" for motion updates. Press D for the update outlines.", BODY),
-        ];
-        let text = self.fonts.layout(&intro, Some((1072 - 2 * MARGIN) as f32), None);
-        self.fonts.draw(&mut p, &text, Point::new(MARGIN, 150));
-        for t in [Target::Button, Target::Flash, Target::Check] {
-            self.paint_button(&mut p, t);
+    fn update(&self, found: &mut Found, msg: NMsg) -> Update<NMsg, Msg> {
+        match msg {
+            NMsg::Scan => return Update::task(scan(found)),
+            NMsg::Scanned(list) => {
+                found.scanning = false;
+                found.networks = list;
+            }
+            NMsg::Pick(name) => return Update::emit((self.on_pick)(name)),
         }
-        self.label(&mut p, &[Span::new("A checkbox", BODY)], Rect::new(CHECK.right() + 24, CHECK.y, 600, CHECK.h), false);
-        self.paint_count(&mut p);
-        p.stroke_rounded(SKETCH, RADIUS, 3, 0x88);
+        Update::none()
     }
 
-    fn with_painter(&mut self, f: impl FnOnce(&mut Demo, &mut Painter)) {
-        let surface = self.surface.clone();
-        let mut s = surface.lock().unwrap();
-        let mut p = s.painter();
-        f(self, &mut p);
+    fn view(&self, found: &Found) -> Element<NMsg> {
+        let items = found.networks.iter().map(|(name, dbm)| list_item(name.clone()).detail(format!("{dbm} dBm")).on_press(NMsg::Pick(name.clone())).key(name));
+        column([
+            button(if found.scanning { "Scanning…" } else { "Scan" }).on_press(NMsg::Scan).enabled(!found.scanning).into(),
+            expand(scroll(column(items))).into(),
+        ])
+        .spacing(theme::SPACE_S)
+        .align(Align::Start)
+        .into()
     }
+}
 
-    pub fn touch<P: Panel>(&mut self, c: &mut Compositor<P>, touch: Touch, now: Duration) {
-        match touch {
-            Touch::Down(p) => {
-                if let Some(t) = target(p) {
-                    self.pressed = Some(t);
-                    self.with_painter(|d, pa| d.paint_button(pa, t));
-                    c.present(self.layer, &[rect_of(t)], Kind::Feedback, now);
-                } else if SKETCH.inset(8).contains(p) {
-                    self.pen = Some(p);
-                }
-            }
-            Touch::Move(p) => {
-                if let Some(from) = self.pen {
-                    let to = Point::new(p.x.clamp(SKETCH.x + 8, SKETCH.right() - 9), p.y.clamp(SKETCH.y + 8, SKETCH.bottom() - 9));
-                    self.with_painter(|_, pa| pa.line(from, to, 6, 0));
-                    let r = Rect::from_corners(from.x.min(to.x) - 4, from.y.min(to.y) - 4, from.x.max(to.x) + 5, from.y.max(to.y) + 5);
-                    c.present(self.layer, &[r], Kind::Motion, now);
-                    self.pen = Some(to);
-                }
-                if let Some(t) = self.pressed.filter(|t| !rect_of(*t).contains(p)) {
-                    // Slid off: no press after all.
-                    self.pressed = None;
-                    self.with_painter(|d, pa| d.paint_button(pa, t));
-                    c.present(self.layer, &[rect_of(t)], Kind::Feedback, now);
-                }
-            }
-            Touch::Up(p) => {
-                self.pen = None;
-                let Some(t) = self.pressed.take() else { return };
-                let inside = rect_of(t).contains(p);
-                if inside && t == Target::Check {
-                    self.checked = !self.checked;
-                }
-                if inside && t == Target::Button {
-                    self.presses += 1;
-                }
-                self.with_painter(|d, pa| {
-                    d.paint_button(pa, t);
-                    d.paint_count(pa);
-                });
-                c.present(self.layer, &[rect_of(t)], Kind::Feedback, now);
-                c.present(self.layer, &[COUNT], Kind::Content, now);
-                if inside && t == Target::Flash {
-                    c.full_refresh(now);
-                }
-            }
+pub fn app() -> Element<()> {
+    component(Demo)
+}
+
+/// A delay, finished by a thread: the toolkit doesn't need an async
+/// runtime, and the simulator doesn't have one.
+struct Sleep {
+    done: Arc<AtomicBool>,
+    started: bool,
+    after: Duration,
+}
+
+impl Sleep {
+    fn new(after: Duration) -> Sleep {
+        Sleep { done: Arc::default(), started: false, after }
+    }
+}
+
+impl Future for Sleep {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<()> {
+        if self.done.load(Ordering::SeqCst) {
+            return Poll::Ready(());
         }
+        if !self.started {
+            self.started = true;
+            let (done, after, waker) = (self.done.clone(), self.after, cx.waker().clone());
+            std::thread::spawn(move || {
+                std::thread::sleep(after);
+                done.store(true, Ordering::SeqCst);
+                waker.wake();
+            });
+        }
+        Poll::Pending
     }
 }

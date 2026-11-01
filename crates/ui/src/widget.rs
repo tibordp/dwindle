@@ -1,0 +1,489 @@
+//! The widget tree. Every render builds a tree of [`Element`]s: cheap
+//! descriptions of what should be on screen. The runtime reconciles it with
+//! the retained [`Tree`], which holds what persists between renders: each
+//! widget's state (a cursor, a scroll offset, a pressed button, a
+//! component's own state) and its layout. A node keeps its state while the
+//! same kind of widget stays at the same position, or under the same key.
+
+use std::any::{Any, TypeId};
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use crate::compositor::Kind;
+use crate::geom::{Point, Rect};
+use crate::input::{Finger, KeyEvent, Purpose, Touch};
+use crate::surface::Painter;
+use crate::text::Fonts;
+
+/// Identifies a node of the retained tree, for as long as it lives.
+pub type NodeId = u64;
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Size {
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Size {
+    pub const fn new(w: i32, h: i32) -> Size {
+        Size { w, h }
+    }
+}
+
+/// Large enough to mean "as much as you like", small enough to add to.
+pub const UNBOUNDED: i32 = i32::MAX / 4;
+
+/// The sizes a widget may take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Constraints {
+    pub min: Size,
+    pub max: Size,
+}
+
+impl Constraints {
+    pub const fn tight(size: Size) -> Constraints {
+        Constraints { min: size, max: size }
+    }
+
+    /// Anything up to `max`.
+    pub const fn loose(max: Size) -> Constraints {
+        Constraints { min: Size::new(0, 0), max }
+    }
+
+    pub fn constrain(&self, s: Size) -> Size {
+        Size::new(s.w.clamp(self.min.w, self.max.w.max(self.min.w)), s.h.clamp(self.min.h, self.max.h.max(self.min.h)))
+    }
+
+    /// Smaller by `w` and `h`, for padding.
+    pub fn shrink(&self, w: i32, h: i32) -> Constraints {
+        let sub = |v: i32, d: i32| if v >= UNBOUNDED { v } else { (v - d).max(0) };
+        Constraints {
+            min: Size::new(sub(self.min.w, w), sub(self.min.h, h)),
+            max: Size::new(sub(self.max.w, w), sub(self.max.h, h)),
+        }
+    }
+
+    pub fn loosen(&self) -> Constraints {
+        Constraints::loose(self.max)
+    }
+
+    pub fn bounded_width(&self) -> Option<i32> {
+        (self.max.w < UNBOUNDED).then_some(self.max.w)
+    }
+
+    pub fn bounded_height(&self) -> Option<i32> {
+        (self.max.h < UNBOUNDED).then_some(self.max.h)
+    }
+}
+
+/// What a widget is told. Touch positions are in its own coordinates.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    Touch(Touch),
+    /// The finger's touch was taken over (by a scroll container) or lost.
+    Cancel(Finger),
+    Key(KeyEvent),
+    /// A timer the widget asked for is due.
+    Timer,
+    /// It gained or lost focus.
+    Focus(bool),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Ignored,
+    Handled,
+}
+
+/// What a widget is.
+pub trait Widget<M: 'static>: 'static {
+    /// Its state in the retained tree, when it first appears.
+    fn state(&self) -> Box<dyn Any> {
+        Box::new(())
+    }
+
+    fn children(&self) -> &[Element<M>] {
+        &[]
+    }
+
+    /// Brings `tree` up to date with this element. Containers keep the
+    /// default; a component renders here.
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(self.children());
+    }
+
+    /// Sizes itself within `c`, laying out and placing its children.
+    fn layout(&self, tree: &mut Tree, cx: &mut LayoutCx, c: Constraints) -> Size;
+
+    /// Paints itself; `p` is in its own coordinates and clipped to it.
+    fn paint(&self, tree: &Tree, cx: &mut PaintCx, p: &mut Painter) {
+        for (e, t) in self.children().iter().zip(&tree.children) {
+            paint_child(e, t, cx, p);
+        }
+    }
+
+    fn event(&self, tree: &mut Tree, cx: &mut EventCx<M>, event: &Event) -> Status {
+        forward(self.children(), tree, cx, event)
+    }
+
+    /// Runs whatever asynchronous work its subtree has waiting.
+    fn poll(&self, tree: &mut Tree, cx: &mut PollCx<M>) {
+        for (e, t) in self.children().iter().zip(tree.children.iter_mut()) {
+            e.widget().poll(t, cx);
+        }
+    }
+
+    /// How much of the free space along a row or column it takes.
+    fn flex(&self) -> u32 {
+        0
+    }
+
+    /// Whether it can take focus.
+    fn focusable(&self) -> bool {
+        false
+    }
+
+    /// What it wants from a keyboard, if it takes text.
+    fn purpose(&self) -> Option<Purpose> {
+        None
+    }
+}
+
+/// A widget, as a view built it.
+pub struct Element<M> {
+    widget: Box<dyn Widget<M>>,
+    tag: TypeId,
+    key: Option<u64>,
+}
+
+impl<M: 'static> Element<M> {
+    pub fn new<W: Widget<M>>(widget: W) -> Element<M> {
+        Element { widget: Box::new(widget), tag: TypeId::of::<W>(), key: None }
+    }
+
+    /// Ties this element's state to `key` among its siblings, rather than
+    /// to its position: for lists whose items move.
+    pub fn key(mut self, key: impl Hash) -> Element<M> {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut h);
+        self.key = Some(h.finish());
+        self
+    }
+
+    pub fn widget(&self) -> &dyn Widget<M> {
+        &*self.widget
+    }
+}
+
+/// `.key(…)` on anything that becomes an element.
+pub trait Keyed<M: 'static>: Into<Element<M>> {
+    fn key(self, key: impl Hash) -> Element<M> {
+        self.into().key(key)
+    }
+}
+
+impl<M: 'static, T: Into<Element<M>>> Keyed<M> for T {}
+
+/// A node of the retained tree.
+pub struct Tree {
+    pub id: NodeId,
+    tag: TypeId,
+    key: Option<u64>,
+    pub state: Box<dyn Any>,
+    pub children: Vec<Tree>,
+    /// Where it sits in its parent, and its size, as last laid out.
+    pub offset: Point,
+    pub size: Size,
+    pub focusable: bool,
+    pub purpose: Option<Purpose>,
+}
+
+impl Tree {
+    pub fn new<M: 'static>(e: &Element<M>) -> Tree {
+        let mut tree = Tree {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            tag: e.tag,
+            key: e.key,
+            state: e.widget.state(),
+            children: Vec::new(),
+            offset: Point::default(),
+            size: Size::default(),
+            focusable: e.widget.focusable(),
+            purpose: e.widget.purpose(),
+        };
+        e.widget.diff(&mut tree);
+        tree
+    }
+
+    /// Brings this node up to date with `e`: the same kind of widget keeps
+    /// its state, another starts afresh.
+    pub fn diff<M: 'static>(&mut self, e: &Element<M>) {
+        if self.tag != e.tag || self.key != e.key {
+            *self = Tree::new(e);
+            return;
+        }
+        self.focusable = e.widget.focusable();
+        self.purpose = e.widget.purpose();
+        e.widget.diff(self);
+    }
+
+    /// Matches children by key where they have one, else by position.
+    pub fn diff_children<M: 'static>(&mut self, elements: &[Element<M>]) {
+        let mut old: Vec<Option<Tree>> = std::mem::take(&mut self.children).into_iter().map(Some).collect();
+        for (i, e) in elements.iter().enumerate() {
+            let found = match e.key {
+                Some(k) => old.iter().position(|t| t.as_ref().is_some_and(|t| t.key == Some(k) && t.tag == e.tag)),
+                None => old.get(i).and_then(Option::as_ref).is_some_and(|t| t.key.is_none() && t.tag == e.tag).then_some(i),
+            };
+            let tree = match found.and_then(|j| old[j].take()) {
+                Some(mut t) => {
+                    t.diff(e);
+                    t
+                }
+                None => Tree::new(e),
+            };
+            self.children.push(tree);
+        }
+    }
+
+    pub fn state<T: 'static>(&self) -> &T {
+        self.state.downcast_ref().expect("widget state of another type")
+    }
+
+    pub fn state_mut<T: 'static>(&mut self) -> &mut T {
+        self.state.downcast_mut().expect("widget state of another type")
+    }
+
+    /// In its parent's coordinates.
+    pub fn bounds(&self) -> Rect {
+        Rect::new(self.offset.x, self.offset.y, self.size.w, self.size.h)
+    }
+
+    pub fn contains(&self, id: NodeId) -> bool {
+        self.id == id || self.children.iter().any(|c| c.contains(id))
+    }
+
+    /// The ids from this node down to `id`, if it's in this subtree.
+    pub fn path(&self, id: NodeId) -> Option<Vec<NodeId>> {
+        if self.id == id {
+            return Some(vec![id]);
+        }
+        self.children.iter().find_map(|c| c.path(id)).map(|mut p| {
+            p.insert(0, self.id);
+            p
+        })
+    }
+
+    /// Where `id`'s top-left corner is, in this node's coordinates.
+    pub fn position(&self, id: NodeId) -> Option<Point> {
+        if self.id == id {
+            return Some(Point::default());
+        }
+        self.children.iter().find_map(|c| c.position(id).map(|p| Point::new(p.x + c.offset.x, p.y + c.offset.y)))
+    }
+
+    /// Every focusable node, in tree order.
+    pub fn focusables(&self, out: &mut Vec<NodeId>) {
+        if self.focusable {
+            out.push(self.id);
+        }
+        for c in &self.children {
+            c.focusables(out);
+        }
+    }
+
+    pub fn find(&self, id: NodeId) -> Option<&Tree> {
+        if self.id == id {
+            return Some(self);
+        }
+        self.children.iter().find_map(|c| c.find(id))
+    }
+}
+
+pub struct LayoutCx<'a> {
+    pub fonts: &'a mut Fonts,
+}
+
+/// Lays out a child and records its size; the caller places it.
+pub fn layout_child<M: 'static>(e: &Element<M>, t: &mut Tree, cx: &mut LayoutCx, c: Constraints) -> Size {
+    let size = e.widget().layout(t, cx, c);
+    t.size = size;
+    size
+}
+
+pub struct PaintCx<'a> {
+    pub fonts: &'a mut Fonts,
+    pub focus: Option<NodeId>,
+    /// Focus moved by keyboard, so it shows (like CSS's `:focus-visible`).
+    pub focus_visible: bool,
+}
+
+impl PaintCx<'_> {
+    pub fn shows_focus(&self, id: NodeId) -> bool {
+        self.focus_visible && self.focus == Some(id)
+    }
+
+    pub fn has_focus(&self, id: NodeId) -> bool {
+        self.focus == Some(id)
+    }
+}
+
+pub fn paint_child<M: 'static>(e: &Element<M>, t: &Tree, cx: &mut PaintCx, p: &mut Painter) {
+    let mut child = p.child(t.bounds());
+    e.widget().paint(t, cx, &mut child);
+}
+
+/// What event handling asks of the runtime.
+#[derive(Default)]
+pub struct Shell {
+    pub now: Duration,
+    pub captures: Vec<(Finger, NodeId)>,
+    /// `Some(None)` to drop focus.
+    pub focus: Option<Option<NodeId>>,
+    pub timers: Vec<(NodeId, Duration)>,
+    /// Screen areas whose change is feedback or motion, not content.
+    pub hints: Vec<(Rect, Kind)>,
+}
+
+pub struct EventCx<'a, M> {
+    pub(crate) shell: &'a mut Shell,
+    pub(crate) fonts: &'a mut Fonts,
+    pub(crate) out: &'a mut Vec<M>,
+    /// The widget's top-left corner on screen.
+    pub(crate) origin: Point,
+    /// The node the event is for, if not decided by position.
+    pub(crate) target: Option<NodeId>,
+    pub(crate) node: NodeId,
+    pub(crate) in_scroll: bool,
+}
+
+impl<M> EventCx<'_, M> {
+    pub fn publish(&mut self, msg: M) {
+        self.out.push(msg);
+    }
+
+    pub fn now(&self) -> Duration {
+        self.shell.now
+    }
+
+    pub fn fonts(&mut self) -> &mut Fonts {
+        self.fonts
+    }
+
+    /// The finger's further touches come here, wherever they go.
+    pub fn capture(&mut self, finger: Finger) {
+        self.shell.captures.retain(|(f, _)| *f != finger);
+        self.shell.captures.push((finger, self.node));
+    }
+
+    pub fn focus(&mut self) {
+        self.shell.focus = Some(Some(self.node));
+    }
+
+    pub fn blur(&mut self) {
+        self.shell.focus = Some(None);
+    }
+
+    /// An [`Event::Timer`] for this widget, `after` from now.
+    pub fn timer(&mut self, after: Duration) {
+        self.shell.timers.push((self.node, self.shell.now + after));
+    }
+
+    /// The change in `rect` (in this widget's coordinates) is feedback:
+    /// shown fast, cleaned up later.
+    pub fn feedback(&mut self, rect: Rect) {
+        self.shell.hints.push((rect.offset(self.origin.x, self.origin.y), Kind::Feedback));
+    }
+
+    pub fn motion(&mut self, rect: Rect) {
+        self.shell.hints.push((rect.offset(self.origin.x, self.origin.y), Kind::Motion));
+    }
+
+    /// Whether a scroll container is above: presses wait a moment, in case
+    /// the touch becomes a scroll.
+    pub fn in_scroll(&self) -> bool {
+        self.in_scroll
+    }
+
+    pub fn id(&self) -> NodeId {
+        self.node
+    }
+
+    /// The node this event is aimed at, if any.
+    pub fn target(&self) -> Option<NodeId> {
+        self.target
+    }
+
+    /// For a widget that wraps others' messages (a component).
+    pub fn with_out<N, R>(&mut self, out: &mut Vec<N>, f: impl FnOnce(&mut EventCx<N>) -> R) -> R {
+        let mut cx = EventCx {
+            shell: &mut *self.shell,
+            fonts: &mut *self.fonts,
+            out,
+            origin: self.origin,
+            target: self.target,
+            node: self.node,
+            in_scroll: self.in_scroll,
+        };
+        f(&mut cx)
+    }
+}
+
+/// `event` translated into a child at `offset`.
+fn shifted(event: &Event, offset: Point) -> Event {
+    match event {
+        Event::Touch(t) => Event::Touch(Touch { at: Point::new(t.at.x - offset.x, t.at.y - offset.y), ..*t }),
+        e => e.clone(),
+    }
+}
+
+/// Hands `event` to a child.
+pub fn event_child<M: 'static>(e: &Element<M>, t: &mut Tree, cx: &mut EventCx<M>, event: &Event) -> Status {
+    let (origin, node) = (cx.origin, cx.node);
+    cx.origin = Point::new(origin.x + t.offset.x, origin.y + t.offset.y);
+    cx.node = t.id;
+    let status = e.widget().event(t, cx, &shifted(event, t.offset));
+    cx.origin = origin;
+    cx.node = node;
+    status
+}
+
+/// The usual routing: an event aimed at a node goes down the branch that
+/// holds it; a touch goes to the children under it, topmost first.
+pub fn forward<M: 'static>(children: &[Element<M>], tree: &mut Tree, cx: &mut EventCx<M>, event: &Event) -> Status {
+    if let Some(target) = cx.target {
+        return match children.iter().zip(tree.children.iter_mut()).find(|(_, t)| t.contains(target)) {
+            Some((e, t)) => event_child(e, t, cx, event),
+            None => Status::Ignored,
+        };
+    }
+    let Event::Touch(touch) = event else { return Status::Ignored };
+    for (e, t) in children.iter().zip(tree.children.iter_mut()).rev() {
+        if t.bounds().contains(touch.at) && event_child(e, t, cx, event) == Status::Handled {
+            return Status::Handled;
+        }
+    }
+    Status::Ignored
+}
+
+/// Whether `event` is aimed at this very widget (not a descendant).
+pub fn for_me<M>(cx: &EventCx<M>) -> bool {
+    cx.target.is_none_or(|t| t == cx.node)
+}
+
+pub struct PollCx<'a, 'w, M> {
+    pub(crate) task: &'a mut std::task::Context<'w>,
+    pub(crate) out: &'a mut Vec<M>,
+    /// Whether anything changed, so the screen needs another look.
+    pub(crate) changed: &'a mut bool,
+}
+
+impl<'w, M> PollCx<'_, 'w, M> {
+    pub fn with_out<N, R>(&mut self, out: &mut Vec<N>, f: impl FnOnce(&mut PollCx<N>) -> R) -> R {
+        let mut cx = PollCx { task: &mut *self.task, out, changed: &mut *self.changed };
+        f(&mut cx)
+    }
+}

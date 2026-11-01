@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use parley::fontique::{Blob, FontInfoOverride};
 use parley::{
-    Alignment, AlignmentOptions, FontContext, FontFamily, FontStyle, FontWeight, Layout, LayoutContext,
+    Alignment, AlignmentOptions, FontContext, FontFamily, FontStyle, FontWeight, Layout, LayoutContext, PlainEditor,
     PositionedLayoutItem, StyleProperty,
 };
 use swash::FontRef;
@@ -215,7 +215,20 @@ impl Fonts {
     /// glyph positions are rounded to whole pixels.
     pub fn draw(&mut self, painter: &mut Painter, text: &TextLayout, at: Point) {
         let Fonts { scale, glyphs, curve, .. } = self;
-        for line in text.layout.lines() {
+        draw_layout(scale, glyphs, curve, painter, &text.layout, at);
+    }
+}
+
+fn draw_layout(
+    scale: &mut ScaleContext,
+    glyphs: &mut HashMap<GlyphKey, Glyph>,
+    curve: &[u8; 256],
+    painter: &mut Painter,
+    layout: &Layout<Grey>,
+    at: Point,
+) {
+    {
+        for line in layout.lines() {
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(run) = item else { continue };
                 let grey = run.style().brush;
@@ -259,6 +272,100 @@ impl Fonts {
                     painter.mask(Point::new(x, y), glyph.width, &glyph.coverage, grey);
                 }
             }
+        }
+    }
+}
+
+/// A change to an [`Editor`]'s text or cursor.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    Insert(String),
+    Backspace,
+    Delete,
+    Left,
+    Right,
+    WordLeft,
+    WordRight,
+    Home,
+    End,
+    /// To the character nearest this point, in the text's coordinates.
+    To(Point),
+}
+
+/// A line of editable text, with a cursor.
+pub struct Editor {
+    inner: PlainEditor<Grey>,
+}
+
+impl Editor {
+    pub fn new(style: TextStyle) -> Editor {
+        let mut inner = PlainEditor::new(style.size);
+        let styles = inner.edit_styles();
+        styles.insert(StyleProperty::FontFamily(FontFamily::named(style.class.family())));
+        styles.insert(StyleProperty::Brush(style.grey));
+        if style.bold {
+            styles.insert(StyleProperty::FontWeight(FontWeight::BOLD));
+        }
+        if style.italic {
+            styles.insert(StyleProperty::FontStyle(FontStyle::Italic));
+        }
+        inner.set_width(None);
+        Editor { inner }
+    }
+
+    pub fn text(&self) -> &str {
+        self.inner.raw_text()
+    }
+
+    /// Replaces the text; the cursor goes to its end.
+    pub fn set_text(&mut self, fonts: &mut Fonts, text: &str) {
+        self.inner.set_text(text);
+        self.inner.driver(&mut fonts.fcx, &mut fonts.lcx).move_to_text_end();
+    }
+
+    /// The cursor, as a byte index into the text.
+    pub fn cursor(&self) -> usize {
+        self.inner.raw_selection().focus().index()
+    }
+
+    pub fn edit(&mut self, fonts: &mut Fonts, edit: Edit) {
+        let mut d = self.inner.driver(&mut fonts.fcx, &mut fonts.lcx);
+        match edit {
+            Edit::Insert(s) => d.insert_or_replace_selection(&s),
+            Edit::Backspace => d.backdelete(),
+            Edit::Delete => d.delete(),
+            Edit::Left => d.move_left(),
+            Edit::Right => d.move_right(),
+            Edit::WordLeft => d.move_word_left(),
+            Edit::WordRight => d.move_word_right(),
+            Edit::Home => d.move_to_text_start(),
+            Edit::End => d.move_to_text_end(),
+            Edit::To(p) => d.move_to_point(p.x as f32, p.y as f32),
+        }
+    }
+
+    /// Lays the text out again if it changed; before measuring or drawing.
+    pub fn refresh(&mut self, fonts: &mut Fonts) {
+        self.inner.refresh_layout(&mut fonts.fcx, &mut fonts.lcx);
+    }
+
+    /// The text's size on one line, as of the last [`Self::refresh`].
+    pub fn size(&self) -> (i32, i32) {
+        self.inner.try_layout().map_or((0, 0), |l| (l.width().ceil() as i32, l.height().ceil() as i32))
+    }
+
+    /// Where the cursor is drawn: its left edge, top and height.
+    pub fn cursor_at(&self) -> (i32, i32, i32) {
+        match self.inner.cursor_geometry(1.0) {
+            Some(b) => (b.x0.round() as i32, b.y0.round() as i32, (b.y1 - b.y0).round() as i32),
+            None => (0, 0, self.size().1),
+        }
+    }
+
+    pub fn draw(&self, fonts: &mut Fonts, painter: &mut Painter, at: Point) {
+        let Fonts { scale, glyphs, curve, .. } = fonts;
+        if let Some(layout) = self.inner.try_layout() {
+            draw_layout(scale, glyphs, curve, painter, layout, at);
         }
     }
 }

@@ -236,7 +236,7 @@ pub enum Msg {
     Pick(Vec<u8>),
 }
 
-impl<M> Component for NetworkPicker<M> {
+impl<M: 'static> Component for NetworkPicker<M> {
     type State = State;
     type Msg = Msg;
     type Out = M;
@@ -260,17 +260,20 @@ impl<M> Component for NetworkPicker<M> {
         Update::none()
     }
 
-    fn view(&self, state: &State) -> impl View<Msg> {
-        column((
-            row((
-                text("Networks").size(Size::Large),
-                button(if state.scanning { "Scanning…" } else { "Scan" }).enabled(!state.scanning).on_press(Msg::Scan),
-            )),
-            scroll(column(state.networks.iter().map(|b| {
-                list_item(b.name()).detail(format!("{} dBm", b.signal_dbm)).on_press(Msg::Pick(b.ssid())).key(b.bssid)
-            }))),
-            state.error.as_deref().map(text),
-        ))
+    fn view(&self, state: &State) -> Element<Msg> {
+        let networks = state.networks.iter().map(|b| {
+            list_item(b.name()).detail(format!("{} dBm", b.signal_dbm)).on_press(Msg::Pick(b.ssid())).key(b.bssid)
+        });
+        column([
+            row([
+                text("Networks").style(theme::title()).into(),
+                button(if state.scanning { "Scanning…" } else { "Scan" }).enabled(!state.scanning).on_press(Msg::Scan).into(),
+            ])
+            .into(),
+            expand(scroll(column(networks))).into(),
+            text(state.error.clone().unwrap_or_default()).into(),
+        ])
+        .into()
     }
 }
 
@@ -290,8 +293,12 @@ fn scan(state: &mut State) -> Task<Msg> {
 - **Outputs** go to the parent through callbacks (`on_pick` above);
   everything else stays inside.
 - **Local re-render:** when a component's state changes, only its `view`
-  runs again. Props that are `PartialEq` and unchanged skip `view`
-  altogether. Damage stays local as a result.
+  runs again. **(planned)** Props that are `PartialEq` and unchanged skip
+  `view` altogether; for now a parent's render renders its components too.
+- **Views are elements:** `view` returns an `Element<Msg>`, and every widget
+  turns into one with `.into()` (or `.key(…)` in lists). Under the hood the
+  runtime reconciles each new element tree against the retained one, by
+  widget type and position or key, as React does with fibers.
 - **External events** (Wi-Fi status, a followed setting) arrive through
   subscriptions, so `update` stays the only place state changes.
 - **Widgets keep their own interaction state** (cursor, selection, scroll
@@ -304,8 +311,20 @@ fn scan(state: &mut State) -> Task<Msg> {
 
 ### Widgets for the MVP
 
-Text (rich), button, checkbox, text field, list item, row, column, grid,
-scroll container, canvas (raw touches and drawing).
+Text (rich), button, checkbox, text field (single line), list item, row,
+column, grid, expand, space, scroll container (paged or free), and
+**(planned)** canvas (raw touches and drawing).
+
+### Frames and damage
+
+The runtime lays out and paints the app's whole frame after anything
+changes, and compares it with the last one in 16 px tiles: whatever
+differs is the damage, merged into rectangles. Damage is therefore exactly
+as small as the visible change, whatever caused it, and no widget has to
+track what it invalidated. Widgets mark the areas whose change is feedback
+(a press, a keystroke) or motion (a drag); changed tiles there go out with
+that kind, everything else as content. **(planned)** Repainting only what
+changed, should painting the whole frame prove too slow on the device.
 
 ## Layout
 
@@ -444,10 +463,11 @@ The look will be judged once it can be seen, and is easy to change.
 ## Order of work
 
 1. ~~Spike cosmic-text against parley~~: parley.
-2. Workspace and `dwindle-ui`'s foundations: surfaces, the rasterizer, text,
-   the compositor core with the update kinds, fast-then-clean and
-   ghosting, input routing. The simulator.
-3. The component runtime, layout, the MVP widgets and the theme.
+2. ~~Workspace and `dwindle-ui`'s foundations: surfaces, the rasterizer,
+   text, the compositor core with the update kinds, fast-then-clean and
+   ghosting, input routing. The simulator.~~
+3. ~~The component runtime, layout, the MVP widgets and the theme.~~ Not
+   yet: canvas, subscriptions, skipping unchanged props.
 4. The compositor on the device: the EPDC backend, layers, the suspend
    sequence. The existing status and sketch apps ported onto it.
 5. The on-screen keyboard and the app shift.

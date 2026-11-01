@@ -1,0 +1,421 @@
+use std::cell::Cell;
+use std::future::{pending, ready};
+
+use super::*;
+use crate::component::{Component, Task, Update, component};
+use crate::widget::Keyed;
+use crate::widgets::{button, checkbox, column, list_item, scroll, text, text_input};
+
+const W: i32 = 600;
+const H: i32 = 800;
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+fn touch(ui: &mut Ui, phase: TouchPhase, at: Point, now: Duration) {
+    ui.touch(Touch { finger: 0, at, phase }, now);
+}
+
+fn tap(ui: &mut Ui, at: Point, now: Duration) {
+    touch(ui, TouchPhase::Down, at, now);
+    touch(ui, TouchPhase::Up, at, now);
+}
+
+/// The middle of the `n`th focusable widget, on screen.
+fn centre(ui: &Ui, n: usize) -> Point {
+    let mut order = Vec::new();
+    ui.tree.focusables(&mut order);
+    let id = order[n];
+    let at = ui.tree.position(id).unwrap();
+    let t = ui.tree.find(id).unwrap();
+    Point::new(at.x + t.size.w / 2, at.y + t.size.h / 2)
+}
+
+fn screen() -> Surface {
+    Surface::new(W, H, 255)
+}
+
+/// Renders and returns the damage, after a first render that shows all.
+fn start(root: Element<()>) -> (Ui, Surface) {
+    let mut ui = Ui::new(root, W, H);
+    let mut s = screen();
+    ui.render(&mut s);
+    (ui, s)
+}
+
+#[derive(Default)]
+struct Counter;
+
+#[derive(Default)]
+struct Count {
+    n: u32,
+    ticked: bool,
+}
+
+#[derive(Clone)]
+enum CMsg {
+    Inc,
+    Tick(bool),
+}
+
+impl Component for Counter {
+    type State = Count;
+    type Msg = CMsg;
+    type Out = ();
+
+    fn update(&self, s: &mut Count, msg: CMsg) -> Update<CMsg, ()> {
+        match msg {
+            CMsg::Inc => s.n += 1,
+            CMsg::Tick(t) => s.ticked = t,
+        }
+        Update::none()
+    }
+
+    fn view(&self, s: &Count) -> Element<CMsg> {
+        column([
+            text(format!("count {}", s.n)).into(),
+            button("Add").on_press(CMsg::Inc).into(),
+            checkbox("Tick", s.ticked).on_toggle(CMsg::Tick).into(),
+        ])
+        .spacing(20)
+        .padding(20)
+        .into()
+    }
+}
+
+#[test]
+fn a_tap_publishes_and_only_what_changed_is_damaged() {
+    let (mut ui, mut s) = start(component(Counter));
+    let add = centre(&ui, 0);
+    touch(&mut ui, TouchPhase::Down, add, ms(0));
+    let pressed = ui.render(&mut s);
+    assert!(!pressed.is_empty() && pressed.iter().all(|(_, k)| *k == Kind::Feedback), "{pressed:?}");
+    touch(&mut ui, TouchPhase::Up, add, ms(50));
+    let released = ui.render(&mut s);
+    // The button goes back (feedback), and the count changes (content).
+    assert!(released.iter().any(|(_, k)| *k == Kind::Feedback));
+    let content: Vec<Rect> = released.iter().filter(|(_, k)| *k == Kind::Content).map(|(r, _)| *r).collect();
+    assert!(!content.is_empty() && content.iter().all(|r| r.y < add.y - 40), "only the text above: {content:?}");
+    assert_eq!(live::<Counter>(&ui.tree).unwrap().n, 1);
+    // Nothing changed, nothing to show.
+    assert!(ui.render(&mut s).is_empty());
+}
+
+#[test]
+fn ticking_a_checkbox_damages_only_the_checkbox() {
+    let (mut ui, mut s) = start(component(Counter));
+    let tick = centre(&ui, 1);
+    tap(&mut ui, tick, ms(0));
+    let damage = ui.render(&mut s);
+    let all = damage.iter().fold(Rect::default(), |a, (r, _)| a.union(r));
+    assert!(all.y <= tick.y && all.bottom() >= tick.y && all.h <= 2 * theme::TOUCH, "{all:?}");
+}
+
+/// A component with its own state, telling its parent about changes.
+struct Toggle {
+    on_flip: fn(bool) -> PMsg,
+}
+
+#[derive(Default)]
+struct Flip(bool);
+
+impl Component for Toggle {
+    type State = Flip;
+    type Msg = ();
+    type Out = PMsg;
+
+    fn update(&self, s: &mut Flip, _: ()) -> Update<(), PMsg> {
+        s.0 = !s.0;
+        Update::emit((self.on_flip)(s.0))
+    }
+
+    fn view(&self, s: &Flip) -> Element<()> {
+        button(if s.0 { "on" } else { "off" }).on_press(()).into()
+    }
+}
+
+struct Parent;
+
+#[derive(Default)]
+struct Flips(u32, bool);
+
+#[derive(Clone)]
+enum PMsg {
+    Flipped(bool),
+}
+
+impl Component for Parent {
+    type State = Flips;
+    type Msg = PMsg;
+    type Out = ();
+
+    fn update(&self, s: &mut Flips, msg: PMsg) -> Update<PMsg, ()> {
+        let PMsg::Flipped(on) = msg;
+        s.0 += 1;
+        s.1 = on;
+        Update::none()
+    }
+
+    fn view(&self, s: &Flips) -> Element<PMsg> {
+        column([text(format!("flips {}", s.0)).into(), component(Toggle { on_flip: PMsg::Flipped })]).into()
+    }
+}
+
+fn live<C: Component>(tree: &Tree) -> Option<&C::State> {
+    use crate::component::state_of;
+    state_of::<C>(tree).or_else(|| tree.children.iter().find_map(|c| live::<C>(c)))
+}
+
+#[test]
+fn a_component_keeps_its_state_and_tells_its_parent() {
+    let (mut ui, mut s) = start(component(Parent));
+    let b = centre(&ui, 0);
+    tap(&mut ui, b, ms(0));
+    ui.render(&mut s);
+    tap(&mut ui, b, ms(10));
+    ui.render(&mut s);
+    tap(&mut ui, b, ms(20));
+    ui.render(&mut s);
+    let parent = live::<Parent>(&ui.tree).unwrap();
+    assert_eq!((parent.0, parent.1), (3, true), "told each time, with the new value");
+    // The parent re-rendered three times; the toggle kept its own state.
+    assert!(live::<Toggle>(&ui.tree).unwrap().0);
+}
+
+/// Loads something when it appears.
+struct Loader {
+    job: fn() -> Task<String>,
+}
+
+#[derive(Default)]
+struct Loaded(Option<String>);
+
+impl Component for Loader {
+    type State = Loaded;
+    type Msg = String;
+    type Out = ();
+
+    fn mount(&self, _: &mut Loaded) -> Task<String> {
+        (self.job)()
+    }
+
+    fn update(&self, s: &mut Loaded, msg: String) -> Update<String, ()> {
+        s.0 = Some(msg);
+        Update::none()
+    }
+
+    fn view(&self, s: &Loaded) -> Element<String> {
+        text(s.0.clone().unwrap_or("loading".into())).into()
+    }
+}
+
+#[test]
+fn tasks_report_back_as_messages() {
+    let (mut ui, mut s) = start(component(Loader { job: || Task::future(ready("done".to_owned())) }));
+    ui.tick(ms(0));
+    assert!(!ui.render(&mut s).is_empty());
+    assert_eq!(live::<Loader>(&ui.tree).unwrap().0.as_deref(), Some("done"));
+}
+
+thread_local! {
+    static ALIVE: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Counts itself alive, as a running task would hold something.
+struct Guard;
+
+impl Guard {
+    fn new() -> Guard {
+        ALIVE.with(|a| a.set(a.get() + 1));
+        Guard
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        ALIVE.with(|a| a.set(a.get() - 1));
+    }
+}
+
+fn forever() -> Task<String> {
+    let guard = Guard::new();
+    Task::future(async move {
+        let _guard = guard;
+        pending::<String>().await
+    })
+}
+
+struct Host;
+
+#[derive(Default)]
+struct Shown(bool);
+
+impl Component for Host {
+    type State = Shown;
+    type Msg = ();
+    type Out = ();
+
+    fn update(&self, s: &mut Shown, _: ()) -> Update<(), ()> {
+        s.0 = !s.0;
+        Update::none()
+    }
+
+    fn view(&self, s: &Shown) -> Element<()> {
+        let mut children = vec![button("toggle").on_press(()).into()];
+        if s.0 {
+            children.push(component(Loader { job: forever }));
+        }
+        column(children).into()
+    }
+}
+
+#[test]
+fn leaving_the_tree_cancels_tasks() {
+    let (mut ui, mut s) = start(component(Host));
+    let b = centre(&ui, 0);
+    tap(&mut ui, b, ms(0));
+    ui.render(&mut s);
+    assert_eq!(ALIVE.with(Cell::get), 1);
+    tap(&mut ui, b, ms(10));
+    ui.render(&mut s);
+    assert_eq!(ALIVE.with(Cell::get), 0);
+}
+
+struct List;
+
+#[derive(Default)]
+struct Picks {
+    picked: Option<u32>,
+}
+
+impl Component for List {
+    type State = Picks;
+    type Msg = u32;
+    type Out = ();
+
+    fn update(&self, s: &mut Picks, n: u32) -> Update<u32, ()> {
+        s.picked = Some(n);
+        Update::none()
+    }
+
+    fn view(&self, _: &Picks) -> Element<u32> {
+        scroll(column((0..40).map(|i| list_item(format!("item {i}")).on_press(i).key(i)))).into()
+    }
+}
+
+#[test]
+fn a_drag_in_a_scroll_container_scrolls_instead_of_pressing() {
+    let (mut ui, mut s) = start(component(List));
+    let at = centre(&ui, 2);
+    touch(&mut ui, TouchPhase::Down, at, ms(0));
+    // Inside a scroll container the press waits a moment.
+    assert!(ui.render(&mut s).is_empty());
+    touch(&mut ui, TouchPhase::Move, Point::new(at.x, at.y - 200), ms(40));
+    let moved = ui.render(&mut s);
+    assert!(!moved.is_empty() && moved.iter().all(|(_, k)| *k == Kind::Motion), "{moved:?}");
+    ui.tick(ms(200));
+    touch(&mut ui, TouchPhase::Up, Point::new(at.x, at.y - 200), ms(250));
+    ui.render(&mut s);
+    assert_eq!(live::<List>(&ui.tree).unwrap().picked, None);
+    // It settled a page further down.
+    assert!(centre(&ui, 2).y < at.y - H / 2, "{:?}", centre(&ui, 2));
+}
+
+#[test]
+fn a_held_press_in_a_scroll_container_shows_after_the_delay() {
+    let (mut ui, mut s) = start(component(List));
+    let at = centre(&ui, 1);
+    touch(&mut ui, TouchPhase::Down, at, ms(0));
+    assert!(ui.render(&mut s).is_empty());
+    assert_eq!(ui.tick(ms(50)), Some(crate::widgets::PRESS_DELAY));
+    ui.tick(crate::widgets::PRESS_DELAY);
+    let shown = ui.render(&mut s);
+    assert!(!shown.is_empty() && shown.iter().all(|(_, k)| *k == Kind::Feedback));
+    touch(&mut ui, TouchPhase::Up, at, ms(300));
+    ui.render(&mut s);
+    assert_eq!(live::<List>(&ui.tree).unwrap().picked, Some(1));
+}
+
+struct Form;
+
+#[derive(Default)]
+struct Fields {
+    name: String,
+    submitted: bool,
+}
+
+#[derive(Clone)]
+enum FMsg {
+    Name(String),
+    Submit,
+}
+
+impl Component for Form {
+    type State = Fields;
+    type Msg = FMsg;
+    type Out = ();
+
+    fn update(&self, s: &mut Fields, msg: FMsg) -> Update<FMsg, ()> {
+        match msg {
+            FMsg::Name(n) => s.name = n,
+            FMsg::Submit => s.submitted = true,
+        }
+        Update::none()
+    }
+
+    fn view(&self, s: &Fields) -> Element<FMsg> {
+        column([
+            text_input(&s.name).placeholder("Name").on_change(FMsg::Name).on_submit(FMsg::Submit).into(),
+            button("Go").on_press(FMsg::Submit).into(),
+            text(format!("hello {}", s.name)).into(),
+        ])
+        .spacing(20)
+        .into()
+    }
+}
+
+#[test]
+fn typing_into_a_field_goes_through_the_app() {
+    let (mut ui, mut s) = start(component(Form));
+    assert_eq!(ui.purpose(), None);
+    let field = centre(&ui, 0);
+    tap(&mut ui, field, ms(0));
+    assert_eq!(ui.purpose(), Some(Purpose::Text));
+    for c in "Ana".chars() {
+        ui.key(KeyEvent::char(c), ms(10));
+    }
+    ui.key(KeyEvent::press(Key::Backspace), ms(20));
+    ui.key(KeyEvent::char('n'), ms(30));
+    let damage = ui.render(&mut s);
+    assert!(damage.iter().any(|(_, k)| *k == Kind::Feedback), "keystrokes are feedback: {damage:?}");
+    assert_eq!(live::<Form>(&ui.tree).unwrap().name, "Ann");
+    ui.key(KeyEvent::press(Key::Enter), ms(40));
+    assert!(live::<Form>(&ui.tree).unwrap().submitted);
+}
+
+#[test]
+fn tab_moves_focus_and_a_tap_elsewhere_leaves_the_field() {
+    let (mut ui, mut s) = start(component(Form));
+    let field = centre(&ui, 0);
+    tap(&mut ui, field, ms(0));
+    let first = ui.focused();
+    ui.key(KeyEvent::press(Key::Tab), ms(10));
+    assert_ne!(ui.focused(), first, "on to the button");
+    assert_eq!(ui.purpose(), None);
+    ui.render(&mut s);
+    tap(&mut ui, field, ms(20));
+    assert_eq!(ui.focused(), first);
+    tap(&mut ui, Point::new(W - 5, H - 5), ms(30));
+    assert_eq!(ui.focused(), None);
+}
+
+#[test]
+fn damage_merges_into_rectangles_by_kind() {
+    let a = Surface::new(64, 64, 255);
+    let mut b = a.clone();
+    b.painter().fill_rect(Rect::new(0, 0, 40, 10), 0);
+    b.painter().fill_rect(Rect::new(48, 48, 10, 10), 0);
+    let d = diff(&a, &b, &[(Rect::new(40, 40, 24, 24), Kind::Feedback)]);
+    assert_eq!(d, vec![(Rect::new(0, 0, 48, 16), Kind::Content), (Rect::new(48, 48, 16, 16), Kind::Feedback)]);
+}

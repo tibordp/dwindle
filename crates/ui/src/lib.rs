@@ -1,9 +1,23 @@
 //! dwindle's UI, independent of the device, so it builds and runs on the
-//! Mac too: whole-pixel geometry, grey surfaces and their rasterizer, text
-//! in font classes, and the compositor's core behind a `Panel` trait. See
-//! `docs/ui.md` for the design.
+//! Mac too:
+//!
+//! - `geom`, `surface`, `text`: whole-pixel geometry, grey surfaces and
+//!   their rasterizer, rich text in font classes.
+//! - `compositor`: the compositor's core, behind a `Panel` trait.
+//! - `widget`, `component`, `widgets`, `runtime`: the toolkit, with
+//!   components that keep their own state, and the runtime that runs one
+//!   as an app.
+//! - `theme`, `input`: the look, and what input looks like.
+//!
+//! See `docs/ui.md` for the design.
 
+pub mod component;
 pub mod compositor;
 pub mod geom;
+pub mod input;
+pub mod runtime;
 pub mod surface;
 pub mod text;
+pub mod theme;
+pub mod widget;
+pub mod widgets;
