@@ -82,8 +82,8 @@ anyone, so it can't carry anyone's key.
   That's weak, and accepted: it's a throwaway host key on a 3.0 kernel with no
   secure boot.
 
-Wi-Fi is there, but knows no networks; joining is for the settings UI, once
-there is one. mDNS is there too, under the default name, so it's `dwindle.local`
+Wi-Fi is there, but knows no networks; the settings app joins one until the next
+boot. mDNS is there too, under the default name, so it's `dwindle.local`
 on the cable without having to remember an address.
 
 ## Open

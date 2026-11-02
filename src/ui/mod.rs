@@ -608,6 +608,15 @@ impl Host {
                     self.show(0, now);
                 }
             }
+            Action::Settings => {
+                self.close_sheet();
+                let names = NAMES.get().map(Vec::as_slice).unwrap_or(&[]);
+                if let Some(i) = names.iter().position(|n| *n == crate::apps::SETTINGS)
+                    && i != self.front
+                {
+                    self.show(i, now);
+                }
+            }
             Action::PowerMenu => self.open_power(now),
             Action::CancelPower => self.close_power(),
             Action::Reboot => self.leave("Restarting", true, |mode| control::bail(mode, "reboot from the system sheet"), now),

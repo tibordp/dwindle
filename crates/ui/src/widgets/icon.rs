@@ -16,6 +16,7 @@ pub enum Icon {
     Wifi { on: bool, connected: bool },
     Gear,
     Power,
+    Back,
     /// A pen stroke this wide.
     Pen(i32),
     Eraser,
@@ -69,6 +70,10 @@ impl Icon {
             Icon::Power => {
                 arc(p, c, 24.0, PI / 5.0, 2.0 * PI - PI / 5.0, ink);
                 p.line(at(0, -30), at(0, -4), STROKE, ink);
+            }
+            Icon::Back => {
+                p.line(at(10, -22), at(-12, 0), STROKE + 1, ink);
+                p.line(at(-12, 0), at(10, 22), STROKE + 1, ink);
             }
             Icon::Pen(width) => p.line(at(-18, 18), at(18, -18), width, ink),
             Icon::Eraser => {

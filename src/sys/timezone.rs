@@ -21,6 +21,11 @@ pub fn parse(text: &str) -> Result<TimeZone, String> {
     NO_FILES.parse_posix_tz(text).map_err(|_| invalid())
 }
 
+/// Every name in the database.
+pub fn names() -> impl Iterator<Item = &'static str> {
+    jiff_tzdb::available()
+}
+
 /// The zone setting as parsed last, as parsing it isn't free.
 static CURRENT: Mutex<Option<(String, TimeZone)>> = Mutex::new(None);
 

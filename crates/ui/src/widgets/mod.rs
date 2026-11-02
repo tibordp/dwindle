@@ -13,7 +13,7 @@ pub use self::controls::{
 pub use self::dialog::{Dialog, Modal, dialog, modal};
 pub use self::icon::{Icon, IconButton, icon_button};
 pub use self::layout::{
-    Align, Corner, Expand, Flex, Grid, Rule, SLOP, Scroll, Space, Track, column, corner, expand, grid, reveal, row, rule, scroll, space,
+    Align, Corner, Expand, Flex, Grid, Page, Rule, SLOP, Scroll, Space, Track, column, corner, expand, grid, page, reveal, row, rule, scroll, space,
 };
 pub use self::level::{Meter, Slider, meter, slider};
 pub use self::sketchpad::{Sketchpad, sketchpad};

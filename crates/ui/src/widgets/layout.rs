@@ -176,6 +176,34 @@ impl<M: 'static> Widget<M> for Expand<M> {
     }
 }
 
+/// One screenful of an app with several. Going to a page with another `id` starts
+/// it afresh, its scroll positions and fields too, and shows it with one full
+/// refresh of the screen: everything has changed, and partial updates would
+/// leave ghosts of what was there.
+pub struct Page<M> {
+    id: u64,
+    child: [Element<M>; 1],
+}
+
+pub fn page<M: 'static>(id: u64, child: impl Into<Element<M>>) -> Element<M> {
+    Element::new(Page { id, child: [child.into()] }).key(id)
+}
+
+impl<M: 'static> Widget<M> for Page<M> {
+    fn children(&self) -> &[Element<M>] {
+        &self.child
+    }
+
+    fn page_id(&self) -> Option<u64> {
+        Some(self.id)
+    }
+
+    fn layout(&self, tree: &mut Tree, cx: &mut LayoutCx, c: Constraints) -> Size {
+        tree.children[0].offset = Point::default();
+        layout_child(&self.child[0], &mut tree.children[0], cx, c)
+    }
+}
+
 /// A widget filling its space, with another over its top right corner.
 pub struct Corner<M> {
     /// The content, and what's over it.

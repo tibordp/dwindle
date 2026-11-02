@@ -24,11 +24,12 @@ pub const POWER_WIDTH: i32 = 860;
 pub const POWER_HEIGHT: i32 = 656;
 
 /// Steps of the frontlight, above off.
-const LIGHT_STEPS: u32 = 12;
+pub(super) const LIGHT_STEPS: u32 = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Home,
+    Settings,
     PowerMenu,
     CancelPower,
     /// Arm, and reboot into dwindle.
@@ -41,12 +42,12 @@ pub enum Action {
 
 /// The frontlight level for a step: the eye sees steps in the square root,
 /// so low levels get the most steps.
-fn level_of(step: u32, max: u32) -> u32 {
+pub(super) fn level_of(step: u32, max: u32) -> u32 {
     (max as u64 * (step * step) as u64 / (LIGHT_STEPS * LIGHT_STEPS) as u64) as u32
 }
 
 /// The step nearest a level.
-fn step_of(level: u32, max: u32) -> u32 {
+pub(super) fn step_of(level: u32, max: u32) -> u32 {
     (0..=LIGHT_STEPS).min_by_key(|&s| level_of(s, max).abs_diff(level)).unwrap_or(0)
 }
 
@@ -137,8 +138,7 @@ impl Component for Sheet {
         let icons = [
             icon_button(Icon::Home).on_press(Msg::Out(Action::Home)).into(),
             icon_button(Icon::Wifi { on, connected }).lit(on).on_press(Msg::Wifi(!on)).into(),
-            // There's no settings app yet.
-            icon_button(Icon::Gear).enabled(false).into(),
+            icon_button(Icon::Gear).on_press(Msg::Out(Action::Settings)).into(),
             icon_button(Icon::Power).on_press(Msg::Out(Action::PowerMenu)).into(),
         ];
         column([

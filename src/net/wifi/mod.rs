@@ -116,6 +116,25 @@ fn names(networks: &[Network]) -> String {
     networks.iter().map(Network::name).collect::<Vec<_>>().join(", ")
 }
 
+/// The networks to look for: `trying` in place of any remembered one of its name.
+fn with_trying(trying: Option<&Network>, remembered: Vec<Network>) -> Vec<Network> {
+    let others = remembered.into_iter().filter(|n| trying.is_none_or(|t| t.ssid != n.ssid));
+    trying.cloned().into_iter().chain(others).collect()
+}
+
+/// Why the last network asked for couldn't be joined, until the next one is.
+static LAST_FAILURE: Mutex<Option<String>> = Mutex::new(None);
+
+/// Why the last network asked for couldn't be joined.
+pub fn last_failure() -> Option<String> {
+    LAST_FAILURE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn set_last_failure(why: Option<String>) {
+    *LAST_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = why;
+    changes::notify(Change::Wifi);
+}
+
 /// A secured link, waiting for or holding a lease. Each is a new one, so
 /// a lease for an old one is told apart.
 #[derive(Clone, PartialEq)]
@@ -130,8 +149,9 @@ static LINK: LazyLock<watch::Sender<Option<Link>>> = LazyLock::new(|| watch::cha
 
 enum Request {
     Scan(oneshot::Sender<io::Result<Vec<Bss>>>),
-    /// Join this one now, rather than whichever is strongest.
-    Join(Vec<u8>),
+    /// Try this one now, rather than whichever is strongest, and remember it
+    /// if it works.
+    Join(Network),
     /// The networks changed.
     Reload,
     Info(oneshot::Sender<String>),
@@ -154,7 +174,9 @@ pub async fn scan() -> io::Result<Vec<Bss>> {
     }
 }
 
-/// Remembers a network (or its new passphrase) and joins it.
+/// Joins a network, and remembers it (or its new passphrase) if that works: a
+/// mistyped passphrase doesn't cost one that's known to be right. Deriving the key
+/// takes a while, so this blocks. [`last_failure`] says if it doesn't work out.
 pub fn join(ssid: &[u8], passphrase: &[u8]) -> io::Result<()> {
     if ssid.is_empty() || ssid.len() > 32 {
         return Err(io::Error::other("an SSID is 1 to 32 bytes"));
@@ -163,17 +185,20 @@ pub fn join(ssid: &[u8], passphrase: &[u8]) -> io::Result<()> {
         return Err(io::Error::other("a WPA2 passphrase is 8 to 63 characters"));
     }
     let pmk = wpa::pmk(passphrase, ssid);
-    settings::write(|tx| {
-        tx.set_at(&keys::WIFI_PMK, &[&settings::name(ssid)], Some(pmk));
-        tx.set(&keys::WIFI_ENABLED, true);
-    })
-    .map_err(io::Error::other)?;
-    send(Request::Join(ssid.to_vec()))
+    set_last_failure(None);
+    send(Request::Join(Network { ssid: ssid.to_vec(), pmk }))?;
+    settings::set(&keys::WIFI_ENABLED, true);
+    Ok(())
 }
 
 /// Whether the radio is on: off, it leaves its network and stops looking.
 pub fn set_enabled(on: bool) {
     settings::set(&keys::WIFI_ENABLED, on);
+}
+
+/// The names of the remembered networks.
+pub fn remembered() -> Vec<String> {
+    networks().iter().map(Network::name).collect()
 }
 
 /// Forgets a network, or with `None` all of them, leaving it if it's the
@@ -371,6 +396,8 @@ struct Radio {
     networks: Vec<Network>,
     /// The network being joined or joined.
     current: Option<Network>,
+    /// One asked for and not known to work yet, so not remembered yet.
+    trying: Option<Network>,
     /// The one `wifi join` asked for, until joined.
     prefer: Option<Vec<u8>>,
     phase: Phase,
@@ -443,6 +470,7 @@ impl Radio {
             enabled: true,
             networks: Vec::new(),
             current: None,
+            trying: None,
             prefer: None,
             phase: Phase::Idle,
             scanning: false,
@@ -508,13 +536,14 @@ impl Radio {
                     }
                 }
             }
-            Request::Join(ssid) => {
-                log!("wifi: joining {}", String::from_utf8_lossy(&ssid));
-                self.turn(settings::get(&keys::WIFI_ENABLED));
-                self.networks = networks();
+            Request::Join(network) => {
+                log!("wifi: joining {}", network.name());
+                self.turn(true);
+                self.prefer = Some(network.ssid.clone());
+                self.trying = Some(network);
+                self.networks = with_trying(self.trying.as_ref(), networks());
                 self.drop_link();
                 self.current = None;
-                self.prefer = Some(ssid);
                 self.backoff = MIN_BACKOFF;
                 self.search();
             }
@@ -524,6 +553,9 @@ impl Radio {
             Request::Info(tx) => {
                 let caps = self.nl.wiphy().map(|w| w.wpa3()).unwrap_or_else(|e| format!("wiphy: {e}"));
                 let mut text = format!("{IFNAME} {}: {}\n{caps}\n", mac(&self.mac), status());
+                if let Some(why) = last_failure() {
+                    text += &format!("{why}\n");
+                }
                 if !self.networks.is_empty() {
                     text += &format!("remembered: {}\n", names(&self.networks));
                 }
@@ -553,7 +585,7 @@ impl Radio {
     fn reload(&mut self) {
         let was = self.enabled;
         self.turn(settings::get(&keys::WIFI_ENABLED));
-        self.networks = networks();
+        self.networks = with_trying(self.trying.as_ref(), networks());
         if !self.enabled {
             return;
         }
@@ -569,6 +601,19 @@ impl Radio {
         }
         if gone || self.networks.is_empty() || matches!(self.phase, Phase::Idle | Phase::Waiting(_)) {
             self.search();
+        }
+    }
+
+    /// What was asked for didn't work out, if something was: back to what's
+    /// remembered.
+    fn join_failed(&mut self, why: &str) {
+        let Some(network) = self.trying.take() else { return };
+        log!("wifi: couldn't join {}: {why}", network.name());
+        set_last_failure(Some(format!("Couldn't join {}: {why}", network.name())));
+        self.prefer = None;
+        self.networks = networks();
+        if self.current.as_ref() == Some(&network) {
+            self.current = None;
         }
     }
 
@@ -652,6 +697,7 @@ impl Radio {
             Phase::Waiting(at) if now >= *at => self.search(),
             Phase::Associating { since, .. } if now - *since > HANDSHAKE_TIMEOUT => {
                 log!("wifi: no handshake within {}s", HANDSHAKE_TIMEOUT.as_secs());
+                self.join_failed("wrong passphrase?");
                 self.drop_link();
                 self.retry_later();
             }
@@ -697,6 +743,7 @@ impl Radio {
                     log!("wifi: associated with {}", bssid.as_ref().map(mac).unwrap_or_default());
                 } else if matches!(self.phase, Phase::Associating { .. }) {
                     log!("wifi: association refused (status {status}{})", if timed_out { ", timed out" } else { "" });
+                    self.join_failed("the network refused");
                     self.phase = Phase::Idle;
                     self.retry_later();
                 }
@@ -704,6 +751,10 @@ impl Radio {
             Event::Disconnect { reason, by_ap } => {
                 if matches!(self.phase, Phase::Associating { .. } | Phase::Up { .. }) {
                     log!("wifi: disconnected (reason {reason}{})", if by_ap { ", by the AP" } else { "" });
+                    // The AP turns away a wrong key by giving up on the handshake.
+                    if matches!(self.phase, Phase::Associating { .. }) {
+                        self.join_failed("wrong passphrase?");
+                    }
                     self.link_down();
                     self.backoff = MIN_BACKOFF;
                     self.retry_later();
@@ -727,11 +778,15 @@ impl Radio {
             .filter(|(b, _)| b.ie(48).and_then(Rsn::parse).is_some_and(|r| r.supported()))
             .max_by_key(|(b, n)| (self.prefer.as_ref() == Some(&n.ssid), b.signal_dbm));
         let Some((bss, network)) = usable.map(|(b, n)| ((*b).clone(), (*n).clone())) else {
-            if candidates.is_empty() {
+            let seen_trying = candidates.iter().any(|(_, n)| self.trying.as_ref().is_some_and(|t| t.ssid == n.ssid));
+            let why = if seen_trying { "it isn't WPA2-PSK" } else { "it isn't in range" };
+            let names_seen: Vec<Network> = candidates.iter().map(|(_, n)| (*n).clone()).collect();
+            let empty = candidates.is_empty();
+            self.join_failed(why);
+            if empty {
                 log!("wifi: none of {} in range", names(&self.networks));
             } else {
-                let seen: Vec<Network> = candidates.iter().map(|(_, n)| (*n).clone()).collect();
-                log!("wifi: {} found, but not as WPA2-PSK with CCMP (WPA3-only or open?)", names(&seen));
+                log!("wifi: {} found, but not as WPA2-PSK with CCMP (WPA3-only or open?)", names(&names_seen));
             }
             self.retry_later();
             return;
@@ -822,6 +877,7 @@ impl Radio {
             Ok(lease) => lease,
             Err(e) => {
                 log!("wifi: dhcp: {e}");
+                self.join_failed("no address from it");
                 self.drop_link();
                 return self.retry_later();
             }
@@ -844,6 +900,13 @@ impl Radio {
             set_status(Status::Connected { ssid: self.ssid(), ip: lease.ip, signal_dbm });
         }
         if before.is_none() {
+            if let Some(network) = self.trying.take() {
+                let saved = settings::write(|tx| tx.set_at(&keys::WIFI_PMK, &[&settings::name(&network.ssid)], Some(network.pmk)));
+                if let Err(e) = saved {
+                    log!("wifi: remembering {}: {e}", network.name());
+                }
+                self.networks = networks();
+            }
             self.backoff = MIN_BACKOFF;
             if self.prefer.as_ref() == self.current.as_ref().map(|n| &n.ssid) {
                 self.prefer = None;
@@ -876,6 +939,16 @@ mod tests {
     fn hs() -> Handshake {
         let ie = Rsn::station_element(CIPHER_CCMP);
         Handshake::new([0; 32], [1; 6], [2; 6], ie.clone(), Rsn::parse(&ie[2..]).unwrap(), [3; 32])
+    }
+
+    #[test]
+    fn a_network_being_tried_replaces_a_remembered_one_of_its_name() {
+        let net = |ssid: &str, key: u8| Network { ssid: ssid.as_bytes().to_vec(), pmk: [key; 32] };
+        let remembered = || vec![net("home", 1), net("work", 2)];
+        assert!(with_trying(None, remembered()) == remembered());
+        let tried = with_trying(Some(&net("home", 9)), remembered());
+        assert!(tried == [net("home", 9), net("work", 2)], "the old key is out of the way, not gone");
+        assert!(with_trying(Some(&net("cafe", 3)), remembered()) == [net("cafe", 3), net("home", 1), net("work", 2)]);
     }
 
     #[test]

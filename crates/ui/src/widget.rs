@@ -155,6 +155,11 @@ pub trait Widget<M: 'static>: Send + 'static {
     fn modal(&self) -> bool {
         false
     }
+
+    /// Which screenful it is, if it's one: see [`crate::widgets::page`].
+    fn page_id(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// A widget, as a view built it.
@@ -205,6 +210,7 @@ pub struct Tree {
     pub focusable: bool,
     pub purpose: Option<Purpose>,
     pub modal: bool,
+    pub page_id: Option<u64>,
 }
 
 impl Tree {
@@ -220,6 +226,7 @@ impl Tree {
             focusable: e.widget.focusable(),
             purpose: e.widget.purpose(),
             modal: e.widget.modal(),
+            page_id: e.widget.page_id(),
         };
         e.widget.diff(&mut tree);
         tree
@@ -235,6 +242,7 @@ impl Tree {
         self.focusable = e.widget.focusable();
         self.purpose = e.widget.purpose();
         self.modal = e.widget.modal();
+        self.page_id = e.widget.page_id();
         e.widget.diff(self);
     }
 
@@ -299,6 +307,11 @@ impl Tree {
             Some((last, _)) if self.modal => std::slice::from_ref(last),
             _ => &self.children,
         }
+    }
+
+    /// Which screenful this shows, if it says.
+    pub fn page(&self) -> Option<u64> {
+        self.page_id.or_else(|| self.children.iter().find_map(Tree::page))
     }
 
     /// Where an open dialog is, in this node's coordinates.

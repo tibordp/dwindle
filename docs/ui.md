@@ -147,8 +147,7 @@ what they painted to stay up, through suspend too.
     left end, with the light following as the finger moves;
   - a row of icon buttons: **home** (back to the launcher), **Wi-Fi** (turns
     it on and off, filled while on, with all its waves when connected),
-    **settings** (a gear) and **power**. **(planned)** The gear does nothing
-    until there's a settings app.
+    **settings** (a gear, which opens the settings app) and **power**.
 - Power offers its choices in a dialog: reboot (arm, then reboot), power off
   (arm, then power off) and reboot to recovery (reboot without arming, which
   comes up in stock). It's a layer of its own, as the sheet is too short to
@@ -393,7 +392,7 @@ fn scan(state: &mut State) -> Task<Msg> {
 ### Widgets for the MVP
 
 Text (rich), button, icon button, checkbox, text field (single line), list
-item, slider, meter, tail, row, column, grid, corner, expand, space, rule, scroll container
+item, slider, meter, tail, page, row, column, grid, corner, expand, space, rule, scroll container
 (paged), modal dialogs, and a sketchpad (fingers drawing). **(planned)** A general canvas (raw touches
 and drawing).
 
@@ -421,6 +420,13 @@ modal(content, asking).into()
 - Nothing behind it answers. A tap outside does nothing: a dialog is answered
   with its buttons. A finger already down on something behind it when it
   opens gets a cancel when it lifts, so that press doesn't fire.
+
+### Pages
+
+`page(id, content)` is one screenful of an app with several. Going to a page with
+another id starts it afresh, its scroll positions and fields too, and shows it
+with one full refresh of the screen. It's for going somewhere, as in the settings
+app; changes within a page stay partial.
 
 ### Frames and damage
 
@@ -609,7 +615,7 @@ The look will be judged once it can be seen, and is easy to change.
 5. ~~The on-screen keyboard and the app shift.~~ Not yet: long-press
    accents, the terminal variant, telling whether a hardware keyboard is
    attached.
-6. ~~The launcher and the system sheet.~~ Not yet: a settings app for its
-   gear, a kiosk app claiming the top edge.
-7. The first real app: Wi-Fi settings (list networks, enter a passphrase on
-   the on-screen keyboard, join).
+6. ~~The launcher and the system sheet.~~ Not yet: a kiosk app claiming the top
+   edge.
+7. ~~The first real app: settings, with Wi-Fi (list networks, enter a passphrase
+   on the on-screen keyboard, join), the light, power, time and the device.~~

@@ -48,6 +48,8 @@ pub struct Ui<O: 'static = ()> {
     behind: Option<NodeId>,
     /// Where the open dialog is on screen, as last rendered.
     dialog: Option<Rect>,
+    /// Which page shows, as last rendered.
+    page: Option<u64>,
     /// The time of the last event or tick.
     now: Duration,
     reveal: bool,
@@ -82,6 +84,7 @@ impl<O: 'static> Ui<O> {
             focus_visible: false,
             behind: None,
             dialog: None,
+            page: None,
             now: Duration::ZERO,
             reveal: false,
             timers: Vec::new(),
@@ -296,6 +299,10 @@ impl<O: 'static> Ui<O> {
         let dialog = self.tree.dialog().map(|r| r.offset(0, -self.shift));
         let refresh = if dialog == self.dialog { None } else { dialog.into_iter().chain(self.dialog).reduce(|a, b| a.union(&b)) };
         self.dialog = dialog;
+        let page = self.tree.page();
+        let turned = page != self.page && self.page.is_some();
+        self.page = page;
+        let refresh = if turned { Some(Rect::new(0, 0, self.size.w, self.size.h)) } else { refresh };
         if refresh.is_none() && !std::mem::take(&mut self.whole) && !hints.is_empty() {
             let damage = self.repaint(&hints);
             return damage;
@@ -316,9 +323,9 @@ impl<O: 'static> Ui<O> {
         self.spare = std::mem::replace(&mut self.shown, frame);
         self.whole = false;
         if let Some(area) = refresh {
-            // A dialog coming or going is a full refresh of its box, which
-            // takes in everything else that changed there and leaves no
-            // ghost of what was there.
+            // A dialog coming or going is a full refresh of its box, and a new
+            // page of the screen: that takes in everything else that changed
+            // there and leaves no ghost of what was there.
             damage.push((out_to_tiles(area).intersect(&self.shown.bounds()), Kind::Full));
         }
         damage

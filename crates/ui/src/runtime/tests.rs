@@ -809,3 +809,49 @@ fn a_short_tail_starts_at_the_top() {
     let inked: Vec<i32> = (0..H).filter(|&y| (0..W).any(|x| s.get(x, y) < 128)).collect();
     assert!(*inked.first().unwrap() < 60 && *inked.last().unwrap() < 60, "{inked:?}");
 }
+
+/// An app of two pages, with a field on one and a press to go between them.
+struct Paged;
+
+impl Component for Paged {
+    type State = u64;
+    type Msg = ();
+    type Out = ();
+
+    fn update(&self, at: &mut u64, _: ()) -> Update<(), ()> {
+        *at += 1;
+        Update::none()
+    }
+
+    fn view(&self, at: &u64) -> Element<()> {
+        crate::widgets::page(*at, column([button(format!("Page {at}")).on_press(()).into(), text_input("").into()]))
+    }
+}
+
+#[test]
+fn going_to_another_page_is_one_full_refresh_of_the_screen() {
+    let (mut ui, mut s) = start(component(Paged));
+    let go = centre(&ui, 0);
+    touch(&mut ui, TouchPhase::Down, go, ms(0));
+    let pressed = render(&mut ui, &mut s);
+    assert!(pressed.iter().all(|(_, k)| *k == Kind::Feedback), "pressing is only that: {pressed:?}");
+    touch(&mut ui, TouchPhase::Up, go, ms(10));
+    let damage = render(&mut ui, &mut s);
+    let full: Vec<Rect> = damage.iter().filter(|(_, k)| *k == Kind::Full).map(|(r, _)| *r).collect();
+    assert_eq!(full, [Rect::new(0, 0, W, H)], "{damage:?}");
+    assert!(render(&mut ui, &mut s).is_empty());
+}
+
+#[test]
+fn a_page_starts_afresh_and_the_first_one_is_no_change() {
+    let (mut ui, mut s) = start(component(Paged));
+    assert!(ui.page == Some(0));
+    assert_eq!(render(&mut ui, &mut s), vec![], "nothing since the first frame");
+    let field = centre(&ui, 1);
+    tap(&mut ui, field, ms(0));
+    assert_eq!(ui.purpose(), Some(Purpose::Text));
+    ui.key(KeyEvent::press(Key::Tab), ms(5));
+    ui.key(KeyEvent::press(Key::Enter), ms(5));
+    render(&mut ui, &mut s);
+    assert_eq!(ui.purpose(), None, "the field that had focus went with its page");
+}
