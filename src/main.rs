@@ -11,7 +11,7 @@ use dwindle::service::{self, Service};
 use dwindle::sys::control;
 #[cfg(feature = "persistence")]
 use dwindle::settings;
-use dwindle::{admin::ssh, apps, log, net::{self, dhcp, mdns, resolver, sntp, wifi}, power, sys::{self, clock, devices, rng, uevent}, ui};
+use dwindle::{admin::{console, ssh}, apps, log, net::{self, dhcp, mdns, resolver, sntp, wifi}, power, sys::{self, clock, devices, rng, uevent}, ui, usb};
 
 const POWER_BUTTON: &str = "/dev/input/event0";
 const TOUCHSCREEN: &str = "/dev/input/event1";
@@ -80,10 +80,13 @@ fn services(runtime: tokio::runtime::Handle) -> Vec<Service> {
         Service::thread("reaper", control::reap_orphans),
         Service::thread("links", net::watch_links),
         Service::once("usb", || {
-            net::bring_up(&modules());
+            net::bring_up();
+            usb::start();
             Ok(())
         })
-        .on_sleep(net::UsbSleep::default()),
+        .on_sleep(usb::Sleep),
+        Service::keyed("usb-mode", || Some(usb::state()), usb::follow).after("usb"),
+        Service::keyed("console", || usb::serial_up().then_some(()), |()| console::serve()),
         Service::keyed("dhcp", net::usb_index, |_| dhcp::server::serve(net::USB_IF)),
         Service::task("ssh", || ssh::serve(SSH_PORT)),
         Service::thread("wifi", wifi::run).after("usb"),

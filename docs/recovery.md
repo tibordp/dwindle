@@ -82,13 +82,18 @@ anyone, so it can't carry anyone's key.
   That's weak, and accepted: it's a throwaway host key on a 3.0 kernel with no
   secure boot.
 
+**USB** can be a drive instead of a network, from the settings app or the shell's
+`usb` command, showing a computer stock's user store (p4) raw. That's the way to drop
+`DO_FACTORY_RESTORE` or an `update*.bin` on it when nothing else works, or to reformat
+it. It can also be a serial port with the shell on it and no password, as getting
+there takes the screen or a shell already, or just charge. A drive that's been ejected
+comes back when the cable's pulled. What's chosen lasts until the next boot here, which
+is a network; the main build keeps it in the `/usb/mode` setting.
+
 Wi-Fi is there, but knows no networks; the settings app joins one until the next
 boot. mDNS is there too, under the default name, so it's `dwindle.local`
 on the cable without having to remember an address.
 
 ## Open
 
-- **Mass storage**, as a way to drop in a replacement binary: `g_file_storage.ko`
-  is there and `vfat` is in the kernel, though only one gadget runs at a time,
-  so it can't sit alongside USB networking.
 - **Smaller fonts**, by font class, as the design has planned.

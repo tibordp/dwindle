@@ -17,7 +17,7 @@ use crate::net::wifi::{self, nl80211::Bss, wpa::Rsn};
 use crate::power::{self, backlight};
 use crate::settings::{self, Key, keys};
 use crate::ui::Request;
-use crate::{net, sys::clock};
+use crate::{net, sys::clock, usb};
 
 /// Timeouts to choose from, in seconds, and never.
 const TIMEOUTS: [Option<u64>; 7] = [Some(60), Some(120), Some(300), Some(600), Some(1800), Some(3600), None];
@@ -98,6 +98,7 @@ enum Page {
     Zones(String),
     Edit(Field),
     Device,
+    Usb,
 }
 
 /// A network in range, as many APs as have its name reduced to the strongest.
@@ -131,6 +132,8 @@ fn found(bss: Vec<Bss>) -> Vec<Found> {
 #[derive(Clone)]
 enum Asking {
     Forget(String),
+    /// A computer may be using the drive that would go, to become this.
+    Eject(usb::Mode),
     Problem(String),
 }
 
@@ -175,6 +178,9 @@ enum Msg {
     #[cfg(feature = "timezones")]
     SetZone(String),
     Save(Field),
+    SetUsb(usb::Mode),
+    AskedUsb(usb::Mode),
+    SetUsbDone(Result<(), String>),
 }
 
 fn look() -> Task<Msg> {
@@ -282,6 +288,28 @@ impl Component for Settings {
                 }
                 Err(e) => s.asking = Some(Asking::Problem(e)),
             },
+            Msg::AskedUsb(mode) => {
+                if usb::drive_in_use() {
+                    s.asking = Some(Asking::Eject(mode));
+                } else {
+                    return self.update(s, Msg::SetUsb(mode));
+                }
+            }
+            Msg::SetUsb(mode) => {
+                s.asking = None;
+                return Update::task(Task::future(async move {
+                    let set = tokio::task::spawn_blocking(move || usb::choose(mode)).await;
+                    Msg::SetUsbDone(match set {
+                        Ok(result) => result.map_err(|e| e.to_string()),
+                        Err(e) => Err(e.to_string()),
+                    })
+                }));
+            }
+            Msg::SetUsbDone(result) => {
+                if let Err(e) = result {
+                    s.asking = Some(Asking::Problem(format!("Couldn't change USB: {e}")));
+                }
+            }
         }
         Update::none()
     }
@@ -300,6 +328,7 @@ impl Component for Settings {
             Page::Zones(region) => (region.clone(), zones_page(region)),
             Page::Edit(field) => (field.title().to_owned(), edit_page(s, *field)),
             Page::Device => ("Device".to_owned(), device_page()),
+            Page::Usb => ("USB".to_owned(), usb_page()),
         };
         let heading = TextStyle::new(FontClass::Sans, theme::LARGE).bold();
         let header: Element<Msg> = if s.stack.is_empty() {
@@ -314,6 +343,10 @@ impl Component for Settings {
             Asking::Forget(ssid) => {
                 dialog(format!("It won't join {ssid} again until you give it the passphrase.")).title("Forget this network?").button("Keep", Msg::Dismiss).primary("Forget", Msg::Forget(ssid.clone()))
             }
+            Asking::Eject(mode) => dialog("If it's on a computer, eject it there first, or the computer could lose what it's writing.")
+                .title("Stop being a drive?")
+                .button("Wait", Msg::Dismiss)
+                .primary("Stop", Msg::SetUsb(*mode)),
             Asking::Problem(why) => dialog(why.clone()).primary("OK", Msg::Dismiss),
         });
         modal(page(s.stack.len() as u64, content), asking).into()
@@ -334,6 +367,31 @@ fn root_page() -> Element<Msg> {
         entry(Icon::Sun, "Display & power", "brightness, dimming, sleeping".to_owned(), Page::Power),
         entry(Icon::Clock, "Time", clock::format_local(clock::now()), Page::Time),
         entry(Icon::Tablet, "Device", net::hostname(), Page::Device),
+        entry(Icon::Usb, "USB", usb_title(usb::mode()).to_owned(), Page::Usb),
+    ])
+}
+
+fn usb_title(mode: usb::Mode) -> &'static str {
+    match mode {
+        usb::Mode::Network => "Network",
+        usb::Mode::Drive => "Drive",
+        usb::Mode::Serial => "Serial console",
+        usb::Mode::Charge => "Charge only",
+    }
+}
+
+fn usb_page() -> Element<Msg> {
+    let now = usb::mode();
+    let choice = |mode, detail: &str| {
+        let label = if mode == now { format!("{} (now)", usb_title(mode)) } else { usb_title(mode).to_owned() };
+        let item = list_item(label).detail(detail.to_owned());
+        if mode == now { item } else { item.on_press(Msg::AskedUsb(mode)) }.into()
+    };
+    rows([
+        choice(usb::Mode::Network, "the shell, over IP"),
+        choice(usb::Mode::Drive, "shows a computer the user store"),
+        choice(usb::Mode::Serial, "the shell, over a serial port"),
+        choice(usb::Mode::Charge, "nothing for a computer to see"),
     ])
 }
 

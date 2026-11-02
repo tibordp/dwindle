@@ -28,3 +28,4 @@ pub mod service;
 pub mod settings;
 pub mod sys;
 pub mod ui;
+pub mod usb;

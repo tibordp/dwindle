@@ -23,6 +23,9 @@ pub const USB_SLEEP: Key<Option<Duration>> = Key::new(
     "idle seconds before sleeping on USB power, or never (sleeping drops the USB link)",
 );
 
+pub const USB_MODE: Key<crate::usb::Mode> =
+    Key::new("/usb/mode", crate::usb::Mode::Network, "what the USB port is to a computer, each time the cable goes in: network, drive, serial or charge");
+
 pub const WIFI_PMK: Key<Option<[u8; 32]>> =
     Key::new("/wifi/networks/*/pmk", None, "the network's WPA2 key, as wpa_passphrase prints it; `wifi join` makes it").secret();
 
@@ -49,6 +52,7 @@ pub(super) static ALL: &[&dyn Entry] = &[
     &DIM,
     &SLEEP,
     &USB_SLEEP,
+    &USB_MODE,
     &WIFI_ENABLED,
     &WIFI_PMK,
 ];

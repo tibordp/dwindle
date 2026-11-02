@@ -14,7 +14,7 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use crate::changes::{self, Change};
-use crate::{log, net::wifi, power::{self, backlight}, service, settings, sys::{self, clock, control, udc}, ui};
+use crate::{log, net::wifi, power::{self, backlight}, service, settings, sys::{self, clock, control, udc}, ui, usb};
 
 const BINARY: &str = "/sbin/dwindle";
 #[cfg(feature = "persistence")]
@@ -59,6 +59,12 @@ commands:
   light [N|N%|off]    frontlight level, 0-4095 or a percentage; it dims
                       when idle
   cpu [GOVERNOR]      CPU frequency and governor (ondemand, powersave, ...)
+  usb [network|drive|serial|charge]
+                      what the USB port is, or change it, for now and whenever the
+                      cable goes in: a network; a drive showing stock's user store; a
+                      serial port with this shell on it; or nothing but charging. A
+                      drive that's been ejected comes back when the cable's pulled, or
+                      by choosing it again. (A session over USB ends.)
   suspend [SECS]      sleep until the power button, or SECS seconds
                       (USB goes down while asleep; this session ends)
   power               what keeps the system awake, timers, idle timeouts
@@ -117,7 +123,7 @@ starting with a space stays out of it), and the usual Ctrl keys edit.
 /// Every command, for completion; as in [`HELP`].
 const COMMANDS: &[&str] = &[
     "app", "arm", "battery", "cat", "clipboard", "cpu", "date", "dmesg", "help", "insmod", "install", "light", "log", "ls", "power",
-    "poweroff", "ps", "reboot", "rmmod", "screen", "services", "settings", "status", "stay", "suspend", "udc", "wifi", "write",
+    "poweroff", "ps", "reboot", "rmmod", "screen", "services", "settings", "status", "stay", "suspend", "udc", "usb", "wifi", "write",
 ];
 
 /// Files and directories whose path starts with `partial`, relative to
@@ -173,6 +179,7 @@ pub(super) fn complete(words: &[String], partial: &str) -> Vec<String> {
         ["power"] => words(&["dim", "sleep", "usb-sleep"]),
         ["power", _] => words(&["never"]),
         ["screen"] => words(&["dump", "sheet"]),
+        ["usb"] => words(&["network", "drive", "serial", "charge"]),
         ["settings"] => {
             let mut paths = setting_paths(partial);
             paths.extend(words(&["reset"]));
@@ -363,6 +370,14 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
         }
         "dmesg" => sys::kernel_log().map(Output::ok),
         "udc" => blocking(|| Ok(udc::dump())).await.map(Output::ok),
+        "usb" => match args.as_slice() {
+            [] => Ok(Output::ok(format!("{}{}\n", usb::mode(), if usb::ejected() { ", ejected" } else { "" }))),
+            [mode] => match usb::Mode::parse(mode) {
+                Some(mode) => blocking(move || usb::choose(mode)).await.map(|()| Output::ok(String::new())),
+                None => Ok(Output::err("usage: usb [network|drive|serial|charge]\n".into())),
+            },
+            _ => Ok(Output::err("usage: usb [network|drive|serial|charge]\n".into())),
+        },
         "ls" => {
             let path = args.first().copied().unwrap_or("/").to_owned();
             blocking(move || ls(&path)).await

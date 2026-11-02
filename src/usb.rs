@@ -1,0 +1,378 @@
+//! The USB port: what the Kindle is to the computer at the other end of the cable.
+//! The gadget drivers on this kernel run one at a time, so it's one of a network, a
+//! drive, a serial console or nothing at all, and changing means unloading one and
+//! loading another. To the computer that looks like the cable being pulled and plugged
+//! back in. What it is is a setting, kept for every time the cable goes in. A drive the
+//! computer has ejected stays gone until the cable's pulled, then it's offered again.
+
+use std::fs::{self, File};
+use std::io;
+use std::os::fd::AsRawFd;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::time::Duration;
+
+use crate::changes::{self, Change};
+use crate::power::{self, Hold};
+use crate::settings::{self, keys};
+use crate::{log, net, sys};
+
+/// Modules (file, name) in load order, as stock loads them, under whichever gadget.
+/// `fsl_otg_arc` handles cable detection; without `ehci_hcd` registered first the UDC
+/// binds but never connects to the bus.
+const STACK: &[(&str, &str)] = &[
+    ("kernel/drivers/usb/otg/fsl_otg_arc.ko", "fsl_otg_arc"),
+    ("kernel/drivers/usb/host/ehci-hcd.ko", "ehci_hcd"),
+    ("kernel/drivers/usb/gadget/arcotg_udc.ko", "arcotg_udc"),
+];
+
+/// What a computer gets as a drive: stock's user store, which holds a FAT filesystem.
+const DRIVE: &str = "/dev/mmcblk0p4";
+/// As stock loads it. A Mac's eject doesn't reach the driver without these ids.
+const DRIVE_PARAMS: &str = "removable=1 vendor=0x1949 product=0x0004 release=0x0100";
+const SERIAL_PARAMS: &str = "use_acm=1 iProduct=dwindle";
+/// What the drive is backed by. Empty once the computer has ejected it, and missing
+/// while the modules are unloaded.
+const DRIVE_BACKING: &str = "/sys/devices/platform/fsl-usb2-udc/gadget/gadget-lun0/file";
+const BLKFLSBUF: libc::c_ulong = 0x1261;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// USB networking, for the shell and everything else over IP.
+    Network,
+    /// A drive, showing the computer stock's user store.
+    Drive,
+    /// A serial port, with the shell on it.
+    Serial,
+    /// Nothing a computer can see.
+    Charge,
+}
+
+impl Mode {
+    pub fn parse(name: &str) -> Option<Mode> {
+        match name {
+            "network" => Some(Mode::Network),
+            "drive" => Some(Mode::Drive),
+            "serial" => Some(Mode::Serial),
+            "charge" => Some(Mode::Charge),
+            _ => None,
+        }
+    }
+
+    fn gadget(self) -> Option<(&'static str, &'static str, String)> {
+        match self {
+            Mode::Network => Some(("kernel/drivers/usb/gadget/g_ether.ko", "g_ether", net::gadget_params())),
+            Mode::Drive => Some(("kernel/drivers/usb/gadget/g_file_storage.ko", "g_file_storage", format!("file={DRIVE} {DRIVE_PARAMS}"))),
+            Mode::Serial => Some(("kernel/drivers/usb/gadget/g_serial.ko", "g_serial", SERIAL_PARAMS.to_owned())),
+            Mode::Charge => None,
+        }
+    }
+
+    /// Whether there's someone on the other end who'd notice it sleeping: that'd pull a
+    /// drive from under the computer, or end a console.
+    fn stays_awake(self) -> bool {
+        matches!(self, Mode::Drive | Mode::Serial)
+    }
+}
+
+impl std::fmt::Display for Mode {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            Mode::Network => "network",
+            Mode::Drive => "drive",
+            Mode::Serial => "serial",
+            Mode::Charge => "charge",
+        })
+    }
+}
+
+impl settings::Type for Mode {
+    fn parse(text: &str) -> Result<Mode, String> {
+        Mode::parse(text).ok_or_else(|| format!("{text:?} is none of network, drive, serial or charge"))
+    }
+
+    fn format(&self) -> String {
+        self.to_string()
+    }
+}
+
+/// What's loaded, readable while [`PORT`] is held through a change.
+static LOADED: AtomicU8 = AtomicU8::new(Mode::Network as u8);
+/// `g_serial` is there for the console to use.
+static SERIAL_UP: AtomicBool = AtomicBool::new(false);
+
+/// Held for as long as changing takes.
+struct Port {
+    /// Unloaded until the user is back: see [`Sleep`].
+    asleep: bool,
+}
+
+static PORT: Mutex<Port> = Mutex::new(Port { asleep: false });
+/// Kept while there's someone on the other end. Apart from [`PORT`], as it's looked at
+/// from the runtime.
+static AWAKE: Mutex<Option<Hold>> = Mutex::new(None);
+
+fn port() -> std::sync::MutexGuard<'static, Port> {
+    PORT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn modules() -> PathBuf {
+    PathBuf::from("/lib/modules").join(sys::uname_release())
+}
+
+/// Loads the stack and `mode`'s gadget, or just the cable detection if it has none. The
+/// stack is logged and carried on from, as the gadget's what can tell whether it's
+/// working.
+fn load(mode: Mode) -> io::Result<()> {
+    let dir = modules();
+    let stack = if mode.gadget().is_some() { STACK } else { &STACK[..1] };
+    for (file, _) in stack {
+        match sys::load_module(&dir.join(file), "") {
+            Ok(()) => log!("module {file}: loaded"),
+            Err(e) => log!("module {file}: {e}"),
+        }
+    }
+    if let Some((file, _, params)) = mode.gadget() {
+        sys::load_module(&dir.join(file), &params).map_err(|e| io::Error::new(e.kind(), format!("{file}: {e}")))?;
+        log!("module {file}: loaded");
+    }
+    match mode {
+        Mode::Network => net::configure_usb(),
+        Mode::Serial => SERIAL_UP.store(true, Ordering::SeqCst),
+        Mode::Drive | Mode::Charge => {}
+    }
+    changes::notify(Change::Usb);
+    Ok(())
+}
+
+/// Unloads `mode`'s gadget and what's under it, but for `fsl_otg_arc`: the PMIC's cable
+/// detection holds it, and suspend works without unloading it. If the gadget won't go,
+/// everything stays as it was.
+fn unload(mode: Mode) -> io::Result<()> {
+    if mode == Mode::Serial {
+        // The console has the tty open until it hears about this.
+        SERIAL_UP.store(false, Ordering::SeqCst);
+        changes::notify(Change::Usb);
+    }
+    if let Some((_, name, _)) = mode.gadget() {
+        let mut tries = if mode == Mode::Serial { 30 } else { 0 };
+        while let Err(e) = sys::unload_module(name) {
+            if tries == 0 {
+                return Err(io::Error::new(e.kind(), format!("{name}: {e}")));
+            }
+            tries -= 1;
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    if mode == Mode::Drive {
+        if let Err(e) = flush() {
+            log!("usb: flushing {DRIVE}: {e}");
+        }
+    }
+    for (_, name) in STACK[1..].iter().rev() {
+        if let Err(e) = sys::unload_module(name) {
+            log!("module {name}: unload: {e}");
+        }
+    }
+    changes::notify(Change::Usb);
+    Ok(())
+}
+
+/// Puts what the computer wrote on the eMMC and forgets what's cached of the partition,
+/// so that whatever reads it next sees that.
+fn flush() -> io::Result<()> {
+    let drive = File::options().read(true).write(true).open(DRIVE)?;
+    drive.sync_all()?;
+    if unsafe { libc::ioctl(drive.as_raw_fd(), BLKFLSBUF as _) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Whether `device` is mounted, according to the contents of `/proc/mounts`.
+fn mounted(mounts: &str, device: &str) -> bool {
+    mounts.lines().any(|l| l.split_whitespace().next() == Some(device))
+}
+
+/// Both the kernel and the computer writing to a filesystem would wreck it.
+fn check(want: Mode) -> io::Result<()> {
+    if want == Mode::Drive && mounted(&fs::read_to_string("/proc/mounts")?, DRIVE) {
+        return Err(io::Error::other(format!("{DRIVE} is mounted")));
+    }
+    Ok(())
+}
+
+/// The port as it comes up at boot: what's chosen, or a network if that doesn't work.
+pub fn start() {
+    let _port = port();
+    let want = mode();
+    match check(want).and_then(|()| load(want)) {
+        Ok(()) => LOADED.store(want as u8, Ordering::SeqCst),
+        Err(e) => {
+            log!("usb: {want}: {e}");
+            if let Err(e) = load(Mode::Network) {
+                log!("usb: {e}");
+            }
+        }
+    }
+}
+
+fn loaded() -> Mode {
+    match LOADED.load(Ordering::SeqCst) {
+        m if m == Mode::Drive as u8 => Mode::Drive,
+        m if m == Mode::Serial as u8 => Mode::Serial,
+        m if m == Mode::Charge as u8 => Mode::Charge,
+        _ => Mode::Network,
+    }
+}
+
+/// What it is, now and whenever the cable goes in.
+pub fn mode() -> Mode {
+    settings::get(&keys::USB_MODE)
+}
+
+/// Makes it this, now and from now on, and offers a drive that was ejected again. It
+/// blocks for as long as the modules take.
+pub fn choose(mode: Mode) -> io::Result<()> {
+    set(mode)?;
+    if ejected() {
+        reoffer()?;
+    }
+    settings::set(&keys::USB_MODE, mode);
+    Ok(())
+}
+
+/// Whether the computer has ejected the drive.
+pub fn ejected() -> bool {
+    loaded() == Mode::Drive && fs::read_to_string(DRIVE_BACKING).is_ok_and(|file| file.trim().is_empty())
+}
+
+/// Whether taking away the drive could hurt: it's plugged into something that may be
+/// using it.
+pub fn drive_in_use() -> bool {
+    loaded() == Mode::Drive && !ejected() && power::usb_power().unwrap_or(true)
+}
+
+/// Loads the drive afresh, the only way to have it back once it's been ejected.
+fn reoffer() -> io::Result<()> {
+    let port = port();
+    if !port.asleep {
+        unload(Mode::Drive)?;
+        load(Mode::Drive)?;
+    }
+    Ok(())
+}
+
+/// What [`follow`] goes by: whether the cable's in, what's chosen, and whether it's an
+/// ejected drive.
+pub fn state() -> (bool, Mode, bool) {
+    (power::usb_power().unwrap_or(true), mode(), ejected())
+}
+
+/// Whether there's a serial port for the console to offer the shell on.
+pub fn serial_up() -> bool {
+    SERIAL_UP.load(Ordering::SeqCst)
+}
+
+async fn set_on_the_side(want: Mode) -> io::Result<()> {
+    tokio::task::spawn_blocking(move || set(want)).await.map_err(io::Error::other)?
+}
+
+fn stay_awake(mode: Mode, wanted: bool) {
+    let mut awake = AWAKE.lock().unwrap_or_else(|e| e.into_inner());
+    if wanted != awake.is_some() {
+        *awake = wanted.then(|| power::hold(format!("usb {mode}")).awake());
+    }
+}
+
+/// Makes the port what [`state`] says, for as long as that stays as it is. With a drive
+/// in a computer it watches for the eject, since nothing says when that happens.
+pub async fn follow((plugged, mode, was_ejected): (bool, Mode, bool)) -> io::Result<()> {
+    set_on_the_side(mode).await?;
+    if was_ejected && !plugged {
+        tokio::task::spawn_blocking(reoffer).await.map_err(io::Error::other)??;
+        return Ok(());
+    }
+    stay_awake(mode, plugged && mode.stays_awake() && !was_ejected);
+    if plugged && mode == Mode::Drive && !was_ejected {
+        while !ejected() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        log!("usb: the drive was ejected");
+        changes::notify(Change::Usb);
+    }
+    Ok(())
+}
+
+/// Makes the port this. On failure it goes back to what it was.
+fn set(want: Mode) -> io::Result<()> {
+    let port = port();
+    let was = loaded();
+    if was == want {
+        return Ok(());
+    }
+    check(want)?;
+    if !port.asleep {
+        unload(was)?;
+        if let Err(e) = load(want) {
+            log!("usb: {want}: {e}");
+            if let Err(e) = unload(want).and_then(|()| load(was)) {
+                log!("usb: back to {was}: {e}");
+            }
+            return Err(e);
+        }
+    }
+    log!("usb: now {want}");
+    LOADED.store(want as u8, Ordering::SeqCst);
+    changes::notify(Change::Usb);
+    Ok(())
+}
+
+/// The USB side of sleeping. The kernel refuses to suspend while attached to a USB host,
+/// so with USB power present the stack is unloaded until the user is back: the host sees
+/// the Kindle unplugged meanwhile, quiet wakes included.
+#[derive(Default)]
+pub struct Sleep;
+
+impl power::Step for Sleep {
+    fn sleep(&self) {
+        if power::usb_power().unwrap_or(true) {
+            let mut port = port();
+            if let Err(e) = unload(loaded()) {
+                log!("usb: {e}");
+            }
+            port.asleep = true;
+        }
+    }
+
+    fn wake(&self) {
+        let mut port = port();
+        if std::mem::take(&mut port.asleep) {
+            if let Err(e) = load(loaded()) {
+                log!("usb: {e}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modes_go_by_the_names_they_show() {
+        for mode in [Mode::Network, Mode::Drive, Mode::Serial, Mode::Charge] {
+            assert_eq!(Mode::parse(&mode.to_string()), Some(mode));
+        }
+        assert_eq!(Mode::parse("host"), None);
+    }
+
+    #[test]
+    fn a_mounted_partition_is_noticed_only_as_a_device() {
+        let mounts = "/dev/mmcblk0p1 / ext3 ro 0 0\n/dev/mmcblk0p3 /var/local ext3 rw 0 0\n";
+        assert!(mounted(mounts, "/dev/mmcblk0p3"));
+        assert!(!mounted(mounts, DRIVE));
+        assert!(!mounted("tmpfs /dev/mmcblk0p4 tmpfs rw 0 0\n", DRIVE));
+    }
+}

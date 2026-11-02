@@ -171,19 +171,19 @@ struct Client {
     hold: power::Hold,
 }
 
-fn after(what: After) {
+pub(super) fn after(what: After) {
     match what {
         After::Nothing => {}
         After::Reboot => {
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(500)).await;
-                tokio::task::spawn_blocking(|| service::shutdown(Exit::Reboot, "reboot requested over ssh"));
+                tokio::task::spawn_blocking(|| service::shutdown(Exit::Reboot, "reboot requested from the shell"));
             });
         }
         After::PowerOff => {
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(500)).await;
-                tokio::task::spawn_blocking(|| service::shutdown(Exit::PowerOff, "power off requested over ssh"));
+                tokio::task::spawn_blocking(|| service::shutdown(Exit::PowerOff, "power off requested from the shell"));
             });
         }
         After::Suspend(wake) => {

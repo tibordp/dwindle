@@ -14,13 +14,12 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::path::Path;
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::sync::watch;
 
 use crate::changes::{self, Change};
-use crate::{log, power, sys};
+use crate::{log, sys};
 
 /// What this device calls itself on the network and on the screen.
 pub fn hostname() -> String {
@@ -35,16 +34,6 @@ pub const NETMASK: Ipv4Addr = Ipv4Addr::new(255, 255, 255, 0);
 /// Locally administered addresses ("dwn"), device side and host side.
 const DEV_MAC: &str = "02:64:77:6e:00:01";
 const HOST_MAC: &str = "02:64:77:6e:00:02";
-
-/// Gadget modules (file, name) in load order, as stock loads them.
-/// `fsl_otg_arc` handles cable detection; without `ehci_hcd` registered
-/// first the UDC binds but never connects to the bus.
-const GADGET_MODULES: &[(&str, &str)] = &[
-    ("kernel/drivers/usb/otg/fsl_otg_arc.ko", "fsl_otg_arc"),
-    ("kernel/drivers/usb/host/ehci-hcd.ko", "ehci_hcd"),
-    ("kernel/drivers/usb/gadget/arcotg_udc.ko", "arcotg_udc"),
-    ("kernel/drivers/usb/gadget/g_ether.ko", "g_ether"),
-];
 
 const SIOCGIFFLAGS: libc::c_ulong = 0x8913;
 const SIOCSIFFLAGS: libc::c_ulong = 0x8914;
@@ -226,27 +215,16 @@ pub fn add_default_route(dev: &str, gateway: Ipv4Addr) -> io::Result<()> {
     Ok(())
 }
 
-fn load_gadget(modules: &Path) {
-    for (file, name) in GADGET_MODULES {
-        let params = if *name == "g_ether" {
-            format!("dev_addr={DEV_MAC} host_addr={HOST_MAC} iProduct=dwindle")
-        } else {
-            String::new()
-        };
-        match sys::load_module(&modules.join(file), &params) {
-            Ok(()) => log!("module {file}: loaded"),
-            Err(e) => log!("module {file}: {e}"),
-        }
-    }
+/// What `g_ether` is loaded with.
+pub(crate) fn gadget_params() -> String {
+    format!("dev_addr={DEV_MAC} host_addr={HOST_MAC} iProduct=dwindle")
 }
 
-/// Loads the gadget modules and configures `usb0` and `lo`.
-pub fn bring_up(modules: &Path) {
-    load_gadget(modules);
+/// Configures `lo`.
+pub fn bring_up() {
     if let Err(e) = configure("lo", Ipv4Addr::LOCALHOST, Ipv4Addr::new(255, 0, 0, 0)) {
         log!("net: lo: {e}");
     }
-    configure_usb();
 }
 
 /// Watches for links going up or down and addresses changing (the USB
@@ -288,48 +266,6 @@ pub fn watch_links() -> io::Result<()> {
 /// `usb0`, and what's tied to the old one knows nothing of it.
 pub fn usb_index() -> Option<u32> {
     Some(interface_index(USB_IF)).filter(|&i| i != 0)
-}
-
-/// Unloads the USB stack, host side included. The kernel refuses to
-/// suspend while it is attached to a USB host; to the host this looks like
-/// the cable being pulled. `fsl_otg_arc` stays: the PMIC's cable detection
-/// holds it, and suspend works without unloading it.
-pub fn usb_down() {
-    for (_, name) in GADGET_MODULES[1..].iter().rev() {
-        if let Err(e) = sys::unload_module(name) {
-            log!("module {name}: unload: {e}");
-        }
-    }
-}
-
-/// The USB side of sleeping. The kernel refuses to suspend while attached
-/// to a USB host, so with USB power present the stack is unloaded until
-/// the user is back: the host sees the Kindle unplugged meanwhile, quiet
-/// wakes included.
-#[derive(Default)]
-pub struct UsbSleep {
-    down: AtomicBool,
-}
-
-impl power::Step for UsbSleep {
-    fn sleep(&self) {
-        if power::usb_power().unwrap_or(true) {
-            usb_down();
-            self.down.store(true, Ordering::SeqCst);
-        }
-    }
-
-    fn wake(&self) {
-        if self.down.swap(false, Ordering::SeqCst) {
-            usb_up();
-        }
-    }
-}
-
-/// Reloads what [`usb_down`] unloaded and configures the new `usb0`.
-pub fn usb_up() {
-    load_gadget(&Path::new("/lib/modules").join(sys::uname_release()));
-    configure_usb();
 }
 
 /// Whether a USB host has the gadget configured (the link is up).

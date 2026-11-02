@@ -18,7 +18,7 @@ The recovery build doesn't use any of what's on `/var/local`: see
 | `mmcblk0p1` | 450 MiB | root filesystem, ext3, shared with stock | mounted by the kernel (`root=/dev/mmcblk0p1 ro`); remounted rw only to write the files marked *rw* below |
 | `mmcblk0p2` | 64 MiB | the diags partition by name, but stock mounts it at `/usr/share/nh`, for what isn't known; ext3, with almost nothing on it | untouched |
 | `mmcblk0p3` | 64 MiB | `/var/local`, ext3 | mounted at `/var/local` (`MS_NOATIME`); all of dwindle's state |
-| `mmcblk0p4` | 3.0 GiB | stock's user store (books, documents) | untouched, not mounted |
+| `mmcblk0p4` | 3.0 GiB | stock's user store (books, documents) | not mounted; offered raw to a computer when USB is set to be a drive, with `g_file_storage` |
 
 Before p1, in the raw area dwindle never touches:
 
@@ -65,11 +65,13 @@ Read-only except where marked; *rw* means written inside
 
 Kernel modules loaded, relative to `/lib/modules/<release>`:
 
-- USB networking: `kernel/drivers/usb/otg/fsl_otg_arc.ko`,
+- USB: `kernel/drivers/usb/otg/fsl_otg_arc.ko`,
   `kernel/drivers/usb/host/ehci-hcd.ko`,
-  `kernel/drivers/usb/gadget/arcotg_udc.ko`,
-  `kernel/drivers/usb/gadget/g_ether.ko`
-  (unloaded and reloaded around a sleep on USB power).
+  `kernel/drivers/usb/gadget/arcotg_udc.ko`, and one of
+  `kernel/drivers/usb/gadget/g_ether.ko`,
+  `kernel/drivers/usb/gadget/g_file_storage.ko` or
+  `kernel/drivers/usb/gadget/g_serial.ko`, which makes `/dev/ttyGS0` for the shell
+  (unloaded and reloaded around a sleep on USB power, and to change between them).
 - Display and touch: `extra/mxc_epdc_eink.ko`,
   `kernel/drivers/video/mxc/mxc_epdc_fb.ko`,
   `kernel/drivers/input/touchscreen/cyttsp4_{i2c,core,mt_b}.ko`.

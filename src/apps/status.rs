@@ -12,7 +12,7 @@ use dwindle_ui::widgets::{column, expand, rule, tail, text};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::ui::Request;
-use crate::{changes, net::{self, wifi}, power::{self, backlight}, sys::clock};
+use crate::{changes, net::{self, wifi}, power::{self, backlight}, sys::clock, usb};
 
 /// Changes tend to come in bursts (USB coming up is a link, an address
 /// and a charger change); wait this long for the rest before looking.
@@ -113,8 +113,12 @@ fn lines() -> Vec<String> {
         Ok(b) => format!("battery {}% {} {:.2} V", b.capacity, b.status.to_lowercase(), b.voltage_mv as f32 / 1000.0),
         Err(e) => format!("battery: {e}"),
     });
-    let link = if net::usb_connected() { "connected" } else { "not connected" };
-    lines.push(format!("usb {} {link}", net::KINDLE_IP));
+    lines.push(match usb::mode() {
+        usb::Mode::Network => format!("usb {} {}", net::KINDLE_IP, if net::usb_connected() { "connected" } else { "not connected" }),
+        usb::Mode::Drive => "usb drive".to_owned(),
+        usb::Mode::Serial => "usb serial console".to_owned(),
+        usb::Mode::Charge => "usb charge only".to_owned(),
+    });
     lines.push(format!("wifi {}", wifi::status()));
     if let Ok(usb) = power::usb_power() {
         lines.push(if usb { "on usb power".into() } else { "on battery".into() });
