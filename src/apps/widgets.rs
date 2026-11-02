@@ -9,6 +9,8 @@ use dwindle_ui::theme;
 use dwindle_ui::widget::{Element, Keyed};
 use dwindle_ui::widgets::{Align, Dialog, Track, button, checkbox, column, dialog, expand, grid, list_item, modal, rich, row, rule, scroll, text, text_input};
 
+use crate::ui::Request;
+
 struct Widgets;
 
 #[derive(Default)]
@@ -68,9 +70,9 @@ enum Msg {
 impl Component for Widgets {
     type State = State;
     type Msg = Msg;
-    type Out = ();
+    type Out = Request;
 
-    fn update(&self, s: &mut State, msg: Msg) -> Update<Msg, ()> {
+    fn update(&self, s: &mut State, msg: Msg) -> Update<Msg, Request> {
         match msg {
             Msg::Ask(which) => s.asking = Some(which),
             Msg::Answered(a) => {
@@ -157,6 +159,6 @@ impl Component for Widgets {
     }
 }
 
-pub fn root() -> Element<()> {
+pub fn root() -> Element<Request> {
     component(Widgets)
 }

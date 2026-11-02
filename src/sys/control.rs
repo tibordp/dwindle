@@ -7,44 +7,19 @@ use std::time::{Duration, Instant};
 
 use crate::{log, sys::input};
 
-/// What to do when a way out triggers. Hosted runs only exit the process.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    Pid1,
-    Hosted,
-}
-
 #[cfg(feature = "persistence")]
 const DMESG_LOG: &str = "/var/local/dwindle/dmesg.log";
 
-pub fn bail(mode: Mode, why: &str) -> ! {
-    match mode {
-        Mode::Pid1 => {
-            log!("rebooting: {why}");
-            before_leaving();
-            crate::sys::reboot()
-        }
-        Mode::Hosted => {
-            log!("exiting (would reboot as PID 1): {why}");
-            crate::settings::flush();
-            std::process::exit(0)
-        }
-    }
+pub fn bail(why: &str) -> ! {
+    log!("rebooting: {why}");
+    before_leaving();
+    crate::sys::reboot()
 }
 
-pub fn power_off(mode: Mode, why: &str) -> ! {
-    match mode {
-        Mode::Pid1 => {
-            log!("powering off: {why}");
-            before_leaving();
-            crate::sys::power_off()
-        }
-        Mode::Hosted => {
-            log!("exiting (would power off as PID 1): {why}");
-            crate::settings::flush();
-            std::process::exit(0)
-        }
-    }
+pub fn power_off(why: &str) -> ! {
+    log!("powering off: {why}");
+    before_leaving();
+    crate::sys::power_off()
 }
 
 fn before_leaving() {
@@ -81,7 +56,7 @@ pub fn deadman_remaining() -> Option<Duration> {
 }
 
 /// Starts the timer thread; with `None` it stays disarmed until `set_deadman`.
-pub fn spawn_deadman(mode: Mode, after: Option<Duration>) {
+pub fn spawn_deadman(after: Option<Duration>) {
     set_deadman(after);
     std::thread::Builder::new()
         .name("deadman".into())
@@ -89,35 +64,18 @@ pub fn spawn_deadman(mode: Mode, after: Option<Duration>) {
             std::thread::sleep(Duration::from_millis(500));
             let deadline = DEADLINE_MS.load(Ordering::SeqCst);
             if deadline != 0 && now_ms() >= deadline {
-                bail(mode, "dead-man timer expired");
+                bail("dead-man timer expired");
             }
         })
         .expect("spawn deadman");
 }
 
-/// Watches the power button: holding it for `hold` reboots, and a shorter
-/// press runs `on_press` (if given) on the watcher thread. It must return
-/// quickly; the press that wakes the system arrives after the wake, and
-/// telling it apart is up to `on_press`.
 /// Watches the power button: `on_press` for a short press, when it's let go,
 /// and `on_hold` as soon as it has been held for `hold`.
-pub fn spawn_power_button(path: &'static str, hold: Duration, on_press: fn(), on_hold: fn()) {
-    std::thread::Builder::new()
-        .name("powerbutton".into())
-        .spawn(move || {
-            let mut device = match input::Device::open_waiting(path, Duration::from_secs(30)) {
-                Ok(device) => device,
-                Err(e) => {
-                    log!("power button: {path}: {e}");
-                    return;
-                }
-            };
-            log!("power button: watching {path}");
-            if let Err(e) = watch(&mut device, hold, on_press, on_hold) {
-                log!("power button: {e}");
-            }
-        })
-        .expect("spawn powerbutton");
+pub fn watch_power_button(path: &str, hold: Duration, on_press: fn(), on_hold: fn()) -> io::Result<()> {
+    let mut device = input::Device::open_waiting(path, Duration::from_secs(30))?;
+    log!("power button: watching {path}");
+    watch(&mut device, hold, on_press, on_hold)
 }
 
 fn watch(device: &mut input::Device, hold: Duration, on_press: fn(), on_hold: fn()) -> io::Result<()> {
@@ -172,19 +130,16 @@ impl Press {
     }
 }
 
-pub fn spawn_reaper() {
-    std::thread::Builder::new()
-        .name("reaper".into())
-        .spawn(|| loop {
-            let mut status = 0;
-            let pid = unsafe { libc::waitpid(-1, &mut status, 0) };
-            if pid > 0 {
-                log!("reaped pid {pid} (status {status:#x})");
-            } else {
-                std::thread::sleep(Duration::from_secs(1));
-            }
-        })
-        .expect("spawn reaper");
+pub fn reap_orphans() -> io::Result<()> {
+    loop {
+        let mut status = 0;
+        let pid = unsafe { libc::waitpid(-1, &mut status, 0) };
+        if pid > 0 {
+            log!("reaped pid {pid} (status {status:#x})");
+        } else {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
 }
 
 #[cfg(test)]

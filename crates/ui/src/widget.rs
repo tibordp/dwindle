@@ -98,6 +98,18 @@ pub enum Status {
     Handled,
 }
 
+/// Where the tree stands with the system: it's told as this changes. Hidden, it
+/// isn't painted, but goes on running. A tree starts out shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Shown,
+    Hidden,
+    /// The system is about to sleep, and what's painted now stays up through it.
+    Sleeping,
+    /// The system is back.
+    Waking,
+}
+
 /// What a widget is.
 pub trait Widget<M: 'static>: Send + 'static {
     /// Its state in the retained tree, when it first appears.
@@ -133,6 +145,13 @@ pub trait Widget<M: 'static>: Send + 'static {
     fn poll(&self, tree: &mut Tree, cx: &mut PollCx<M>) {
         for (e, t) in self.children().iter().zip(tree.children.iter_mut()) {
             e.widget().poll(t, cx);
+        }
+    }
+
+    /// Passes on a new phase to the components in its subtree.
+    fn phase(&self, tree: &mut Tree, cx: &mut PollCx<M>, phase: Phase) {
+        for (e, t) in self.children().iter().zip(tree.children.iter_mut()) {
+            e.widget().phase(t, cx, phase);
         }
     }
 

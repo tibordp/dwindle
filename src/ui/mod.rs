@@ -12,8 +12,12 @@
 //! and brings the field into view. What's typed goes to the app.
 //!
 //! The system sheet opens over all of them with a swipe down from the top
-//! edge, and is the same kind of thing: see [`crate::apps::sheet`]. While
-//! it's open, a tap elsewhere closes it and goes no further.
+//! edge, and is the same kind of thing. While it's open, a tap elsewhere closes
+//! it and goes no further.
+//!
+//! What's on screen comes from the outside as a [`Shell`], and it asks for what it
+//! can't do itself with [`Request`]s, so nothing here knows about any app. Apps
+//! start when first opened, and may stop when they go to the back ([`Hidden`]).
 //!
 //! Everything else talks to the compositor through the functions at the
 //! bottom ([`switch`], [`redraw`], [`apps`], [`dump`]), and the power
@@ -24,7 +28,7 @@ pub mod touch;
 
 use std::io;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::task::{Wake, Waker};
 use std::time::Duration;
 
@@ -36,27 +40,88 @@ use dwindle_ui::keyboard::{self, Typed};
 use dwindle_ui::runtime::Ui;
 use dwindle_ui::surface::Surface;
 use dwindle_ui::text::{FontClass, Fonts, Span, TextStyle};
-use dwindle_ui::widget::Element;
-use tokio::sync::{Notify, mpsc as tmpsc, oneshot, watch};
+use dwindle_ui::widget::{Element, Phase};
+use tokio::sync::{Notify, mpsc as tmpsc, oneshot};
 
 use self::display::Framebuffer;
 use self::touch::Touchscreen;
-use crate::apps::sheet::{self, Action};
-use crate::sys::control::{self, Mode};
+use crate::service::{self, Exit};
 use crate::sys::input::Device;
 use crate::{log, power, sys::{self, clock}};
 
-/// An app, as the screen knows it.
+/// What an app or a system layer asks of the system, which it can't do itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// Back to the first app.
+    Home,
+    /// Bring this app to the front.
+    Open(&'static str),
+    PowerMenu,
+    CancelPower,
+    /// Arm, and reboot into dwindle.
+    Reboot,
+    /// Arm, and turn off: the next boot, by the power button, is dwindle's.
+    PowerOff,
+    /// Reboot without arming, which comes up in stock.
+    Recovery,
+}
+
+/// What an app shows while the system sleeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asleep {
+    /// Its last picture, and "zzz" in a corner.
+    Zzz,
+    /// Its last picture.
+    Leave,
+    /// Something it paints when told [`Phase::Sleeping`]. The panel waits for that
+    /// before it's left alone, and on [`Phase::Waking`] for the app's usual self.
+    Repaint,
+}
+
+/// What becomes of an app that isn't in front.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hidden {
+    /// It goes on running, told [`Phase::Hidden`], and comes back as it was.
+    Keep,
+    /// It's gone, along with its memory and what it was doing, and starts afresh
+    /// next time.
+    Stop,
+}
+
+/// An app, as the screen knows it. It runs only from when it's first opened,
+/// except the first of them, which is in front at start.
 pub struct App {
     /// What `app NAME` calls it by.
     pub name: &'static str,
-    pub root: fn() -> Element<()>,
-    /// Shows "zzz" in a corner while the system sleeps.
-    pub zzz: bool,
-    /// Paints something else for while the system sleeps, going by
-    /// [`sleeping`]: the panel waits for that before it's left alone, and on
-    /// waking for the app's usual self.
-    pub repaints_for_sleep: bool,
+    pub root: Box<dyn Fn() -> Element<Request> + Send>,
+    pub asleep: Asleep,
+    pub hidden: Hidden,
+}
+
+/// Where a system layer goes.
+#[derive(Clone, Copy)]
+pub enum Place {
+    /// Across the top, this tall.
+    Top(i32),
+    /// In the middle, this big.
+    Middle(i32, i32),
+}
+
+/// A layer of the system's over the apps.
+pub struct SystemLayer {
+    /// What it shows the given time it's opened: a new count can start it afresh.
+    pub root: fn(u64) -> Element<Request>,
+    pub place: Place,
+}
+
+/// Everything on screen but the compositor.
+pub struct Shell {
+    /// The first is in front at start, and what [`Request::Home`] goes back to.
+    pub apps: Vec<App>,
+    /// What the top edge's swipe opens.
+    pub sheet: SystemLayer,
+    /// What holding the power button opens.
+    pub power: SystemLayer,
 }
 
 /// The corner the zzz sits in.
@@ -205,7 +270,7 @@ type Reply<T> = oneshot::Sender<io::Result<T>>;
 /// Who presented a frame.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Who {
-    App(usize),
+    App(LayerId),
     Keyboard,
     Sheet,
     Power,
@@ -216,21 +281,21 @@ enum Msg {
     /// A frame, and what its focused widget wants from a keyboard.
     Present { who: Who, damage: Vec<(Rect, Kind)>, purpose: Option<Purpose> },
     Typed(Typed),
-    System(Action),
+    System(Request),
     ToggleSheet(Reply<()>),
     Switch(String, Reply<()>),
     Redraw(Reply<()>),
-    Apps(Reply<(Vec<&'static str>, &'static str)>),
-    Dump(String, Reply<()>),
+    Apps(Reply<Vec<AppInfo>>),
+    Dump(Reply<Vec<u8>>),
     /// The system is about to sleep; answered once the panel is idle.
     Suspend(Sender<()>),
+    /// The system is going down, for this reason; answered once that's on the panel.
+    GoingDown(&'static str, Sender<()>),
     Resume,
 }
 
 static TX: OnceLock<Sender<Msg>> = OnceLock::new();
 static NAMES: OnceLock<Vec<&'static str>> = OnceLock::new();
-/// Whether the system is going to sleep or asleep, for the apps.
-static SLEEPING: LazyLock<watch::Sender<bool>> = LazyLock::new(|| watch::channel(false).0);
 
 /// Wakes an app's task when one of its component tasks can make progress.
 struct Woken(Notify);
@@ -251,21 +316,25 @@ enum Input<O: 'static> {
     Insets(i32),
     /// New props for the root: the keyboard for another purpose.
     Root(Element<O>),
+    Phase(Phase),
 }
 
 /// Runs one tree, an app's or the keyboard's: painted into its layer and
 /// presented to the compositor whenever it changes, with what it
-/// publishes passed on through `output`. Hidden, it keeps running but
-/// doesn't paint; shown again, or told something the compositor waits on,
-/// it paints and presents even if nothing changed, so the compositor knows
-/// it's ready.
+/// publishes passed on through `output`. It ends when `input` closes. Hidden, it
+/// keeps running but doesn't paint; shown again, or told something the compositor
+/// waits on, it paints and presents even if nothing changed, so the compositor
+/// knows it's ready.
+///
+/// Everything between it and the host is a plain message but the surface, and
+/// [`Input::Root`], which only the system's own layers get.
 #[allow(clippy::too_many_arguments)]
 async fn ui_task<O: Send + 'static>(
     who: Who,
     root: Element<O>,
     surface: SharedSurface,
     mut input: tmpsc::UnboundedReceiver<Input<O>>,
-    mut shown: watch::Receiver<bool>,
+    mut shown: bool,
     tx: Sender<Msg>,
     output: fn(O) -> Option<Msg>,
 ) {
@@ -285,7 +354,7 @@ async fn ui_task<O: Send + 'static>(
                 return;
             }
         }
-        if *shown.borrow_and_update() {
+        if shown {
             // Painting a frame takes a moment; let the runtime move other
             // tasks off this worker meanwhile.
             let damage = tokio::task::block_in_place(|| ui.render());
@@ -311,28 +380,22 @@ async fn ui_task<O: Send + 'static>(
         };
         tokio::select! {
             got = input.recv() => match got {
-                Some(i) => announce |= take(&mut ui, i),
+                Some(i) => announce |= take(&mut ui, i, &mut shown),
                 None => return,
             },
-            changed = shown.changed() => {
-                if changed.is_err() {
-                    return;
-                }
-                announce = *shown.borrow();
-            }
             () = woken.0.notified() => {}
             () = timer => {}
         }
         // Everything else waiting, before painting again.
         while let Ok(i) = input.try_recv() {
-            announce |= take(&mut ui, i);
+            announce |= take(&mut ui, i, &mut shown);
         }
     }
 }
 
 /// Hands `input` to the tree; returns whether the compositor waits to
 /// hear back.
-fn take<O: 'static>(ui: &mut Ui<O>, input: Input<O>) -> bool {
+fn take<O: 'static>(ui: &mut Ui<O>, input: Input<O>, shown: &mut bool) -> bool {
     let now = clock::since_boot();
     match input {
         Input::Touch(t) => ui.touch(t, now),
@@ -346,54 +409,90 @@ fn take<O: 'static>(ui: &mut Ui<O>, input: Input<O>) -> bool {
             ui.set_root(root);
             return true;
         }
+        Input::Phase(phase) => {
+            *shown = match phase {
+                Phase::Shown => true,
+                Phase::Hidden => false,
+                Phase::Sleeping | Phase::Waking => *shown,
+            };
+            ui.phase(phase, now);
+            return *shown;
+        }
     }
     false
 }
 
+/// An app that's running.
 struct Layer {
     id: LayerId,
-    input: tmpsc::UnboundedSender<Input<()>>,
-    shown: watch::Sender<bool>,
-    zzz: bool,
-    repaints_for_sleep: bool,
+    input: tmpsc::UnboundedSender<Input<Request>>,
+}
+
+struct Slot {
+    app: App,
+    layer: Option<Layer>,
+}
+
+/// An app, as the shell lists it.
+pub struct AppInfo {
+    pub name: &'static str,
+    pub running: bool,
+    pub front: bool,
 }
 
 struct Keyboard {
     id: LayerId,
     area: Rect,
     input: tmpsc::UnboundedSender<Input<Typed>>,
-    shown: watch::Sender<bool>,
     /// What it's laid out for, while it's up.
     purpose: Option<Purpose>,
 }
 
-/// A layer of the system's over the apps: the sheet, or the power menu.
+/// A [`SystemLayer`], running.
 struct Overlay {
     id: LayerId,
-    input: tmpsc::UnboundedSender<Input<Action>>,
-    shown: watch::Sender<bool>,
+    input: tmpsc::UnboundedSender<Input<Request>>,
+    root: fn(u64) -> Element<Request>,
+    /// How many times it has opened.
+    opened: u64,
 }
 
 impl Overlay {
-    fn start(c: &mut Compositor<Epdc>, runtime: &tokio::runtime::Handle, who: Who, root: Element<Action>, area: Rect, tx: &Sender<Msg>) -> Overlay {
+    fn start(c: &mut Compositor<Epdc>, runtime: &tokio::runtime::Handle, who: Who, layer: SystemLayer, tx: &Sender<Msg>) -> Overlay {
+        let screen = c.screen();
+        let area = match layer.place {
+            Place::Top(h) => Rect::new(0, 0, screen.w, h),
+            Place::Middle(w, h) => Rect::new((screen.w - w) / 2, (screen.h - h) / 2, w, h),
+        };
         let (id, surface) = c.add_layer(area, 60);
         let (input, rx) = tmpsc::unbounded_channel();
-        let (shown, shown_rx) = watch::channel(false);
-        runtime.spawn(ui_task(who, root, surface, rx, shown_rx, tx.clone(), |a| Some(Msg::System(a))));
-        Overlay { id, input, shown }
+        runtime.spawn(ui_task(who, (layer.root)(0), surface, rx, false, tx.clone(), |r| Some(Msg::System(r))));
+        Overlay { id, input, root: layer.root, opened: 0 }
+    }
+
+    fn open(&mut self, c: &mut Compositor<Epdc>, now: Duration) {
+        self.opened += 1;
+        let _ = self.input.send(Input::Root((self.root)(self.opened)));
+        let _ = self.input.send(Input::Phase(Phase::Shown));
+        c.set_visible(self.id, true, Kind::Full);
+        c.wait_for(&[self.id], now);
+    }
+
+    fn close(&self, c: &mut Compositor<Epdc>) {
+        let _ = self.input.send(Input::Phase(Phase::Hidden));
+        c.set_visible(self.id, false, Kind::Full);
     }
 }
 
 struct Host {
     c: Compositor<Epdc>,
-    mode: Mode,
-    apps: Vec<Layer>,
+    runtime: tokio::runtime::Handle,
+    tx: Sender<Msg>,
+    apps: Vec<Slot>,
     front: usize,
     zzz: (LayerId, SharedSurface),
     keyboard: Keyboard,
     sheet: Overlay,
-    /// How many times the sheet has opened; it starts afresh each time.
-    opened: u64,
     power: Overlay,
     edge: TopEdge,
     /// The system is about to sleep, once the app in front has painted for
@@ -406,16 +505,10 @@ struct Host {
 /// Runs the screen on the calling thread: opens the panel and the
 /// touchscreen, starts the apps, the first in front. Returns only if the
 /// panel can't be opened.
-pub fn run(fb_path: &str, touch_path: &'static str, apps: Vec<App>, runtime: tokio::runtime::Handle, mode: Mode) {
-    let fb = match Framebuffer::open(fb_path) {
-        Ok(fb) => fb,
-        Err(e) => {
-            log!("ui: cannot open {fb_path}: {e}");
-            return;
-        }
-    };
+pub fn run(fb_path: &str, touch_path: &'static str, shell: Shell, runtime: tokio::runtime::Handle) -> io::Result<()> {
+    let fb = Framebuffer::open(fb_path).map_err(|e| io::Error::other(format!("cannot open {fb_path}: {e}")))?;
     let (w, h) = (fb.width() as i32, fb.height() as i32);
-    let names: Vec<&'static str> = apps.iter().map(|a| a.name).collect();
+    let names: Vec<&'static str> = shell.apps.iter().map(|a| a.name).collect();
     log!("ui: {w}x{h} (rotate {}), apps: {}", fb.var.rotate, names.join(", "));
     let _ = NAMES.set(names);
     let (tx, rx) = mpsc::channel();
@@ -426,33 +519,22 @@ pub fn run(fb_path: &str, touch_path: &'static str, apps: Vec<App>, runtime: tok
     let panel = outbox.clone();
     std::thread::Builder::new().name("panel".into()).spawn(move || panel_thread(fb, panel)).expect("spawn panel");
     let mut c = Compositor::new(Epdc { screen: Surface::new(w, h, 255), outbox });
-    let screen = c.screen();
-    let mut layers = Vec::new();
-    for (index, app) in apps.into_iter().enumerate() {
-        let (id, surface) = c.add_layer(screen, 0);
-        let (input, rx) = tmpsc::unbounded_channel();
-        let (shown, shown_rx) = watch::channel(index == 0);
-        runtime.spawn(ui_task(Who::App(index), (app.root)(), surface, rx, shown_rx, tx.clone(), |()| None));
-        layers.push(Layer { id, input, shown, zzz: app.zzz, repaints_for_sleep: app.repaints_for_sleep });
-    }
     let area = Rect::new(0, h - keyboard::HEIGHT, w, keyboard::HEIGHT);
     let (id, surface) = c.add_layer(area, 50);
     let (input, keys) = tmpsc::unbounded_channel();
-    let (shown, shown_rx) = watch::channel(false);
-    runtime.spawn(ui_task(Who::Keyboard, keyboard::keyboard(Purpose::Text), surface, keys, shown_rx, tx.clone(), |t| Some(Msg::Typed(t))));
-    let keyboard = Keyboard { id, area, input, shown, purpose: None };
-    let sheet = Overlay::start(&mut c, &runtime, Who::Sheet, sheet::root(0), Rect::new(0, 0, w, sheet::HEIGHT), &tx);
-    let (pw, ph) = (sheet::POWER_WIDTH, sheet::POWER_HEIGHT);
-    let power = Overlay::start(&mut c, &runtime, Who::Power, sheet::power_menu(), Rect::new((w - pw) / 2, (h - ph) / 2, pw, ph), &tx);
+    runtime.spawn(ui_task(Who::Keyboard, keyboard::keyboard(Purpose::Text), surface, keys, false, tx.clone(), |t| Some(Msg::Typed(t))));
+    let keyboard = Keyboard { id, area, input, purpose: None };
+    let sheet = Overlay::start(&mut c, &runtime, Who::Sheet, shell.sheet, &tx);
+    let power = Overlay::start(&mut c, &runtime, Who::Power, shell.power, &tx);
     let zzz = c.add_layer(ZZZ, 100);
     let edge = TopEdge::default();
-    let mut host = Host { c, mode, apps: layers, front: 0, zzz, keyboard, sheet, opened: 0, power, edge, going_down: None, fingers: Vec::new() };
-    if let Some(first) = host.apps.first().map(|a| a.id) {
-        host.c.set_visible(first, true, Kind::Full);
-        host.c.wait_for(&[first], clock::since_boot());
-        host.c.focus(Some(first));
+    let apps = shell.apps.into_iter().map(|app| Slot { app, layer: None }).collect();
+    let mut host = Host { c, runtime, tx, apps, front: 0, zzz, keyboard, sheet, power, edge, going_down: None, fingers: Vec::new() };
+    if !host.apps.is_empty() {
+        host.bring_to_front(0, clock::since_boot());
     }
     host.run(rx);
+    Ok(())
 }
 
 impl Host {
@@ -493,7 +575,7 @@ impl Host {
             }
             Msg::Present { who, damage, purpose } => {
                 let id = match who {
-                    Who::App(app) => self.apps[app].id,
+                    Who::App(id) => id,
                     Who::Keyboard => self.keyboard.id,
                     Who::Sheet => self.sheet.id,
                     Who::Power => self.power.id,
@@ -505,7 +587,7 @@ impl Host {
                         self.c.present(id, &rects, kind);
                     }
                 }
-                if who == Who::App(self.front) {
+                if self.front_id() == Some(id) {
                     self.keyboard_for(purpose, now);
                     if self.going_down.is_some() {
                         self.ready_for_sleep(now);
@@ -526,7 +608,7 @@ impl Host {
                     Typed::Key(k) => Input::Key(k),
                     Typed::Hide => Input::Blur,
                 };
-                let _ = self.apps[self.front].input.send(input);
+                self.tell_front(input);
             }
             Msg::Switch(name, reply) => {
                 let names = NAMES.get().map(Vec::as_slice).unwrap_or(&[]);
@@ -544,105 +626,121 @@ impl Host {
                 let _ = reply.send(Ok(()));
             }
             Msg::Apps(reply) => {
-                let names = NAMES.get().cloned().unwrap_or_default();
-                let front = names.get(self.front).copied().unwrap_or("");
-                let _ = reply.send(Ok((names, front)));
+                let list = self.apps.iter().enumerate().map(|(i, s)| AppInfo { name: s.app.name, running: s.layer.is_some(), front: i == self.front }).collect();
+                let _ = reply.send(Ok(list));
             }
-            Msg::Dump(path, reply) => {
+            Msg::Dump(reply) => {
                 self.c.commit(now);
-                let _ = reply.send(dump_pgm(&self.c.panel().screen, &path));
+                let _ = reply.send(Ok(pgm(&self.c.panel().screen)));
             }
             Msg::Suspend(done) => {
                 self.close_sheet();
                 self.going_down = Some((done, now));
-                if self.apps[self.front].repaints_for_sleep {
+                if self.front_asleep() == Some(Asleep::Repaint) {
                     self.going_down = self.going_down.take().map(|(done, _)| (done, now + SLEEP_PAINT));
-                    SLEEPING.send_replace(true);
+                    self.tell_front(Input::Phase(Phase::Sleeping));
                 } else {
                     self.ready_for_sleep(now);
                 }
             }
+            Msg::GoingDown(message, done) => {
+                self.going_down(message, now);
+                let _ = done.send(());
+            }
             Msg::Resume => {
                 self.c.set_visible(self.zzz.0, false, Kind::Content);
-                SLEEPING.send_replace(false);
-                let front = &self.apps[self.front];
-                if front.repaints_for_sleep {
-                    self.c.wait_for(&[front.id], now);
+                if self.front_asleep() == Some(Asleep::Repaint) {
+                    self.tell_front(Input::Phase(Phase::Waking));
+                    if let Some(id) = self.front_id() {
+                        self.c.wait_for(&[id], now);
+                    }
                 }
                 self.c.release(now);
             }
         }
     }
 
+    fn front_id(&self) -> Option<LayerId> {
+        self.apps.get(self.front)?.layer.as_ref().map(|l| l.id)
+    }
+
+    fn front_asleep(&self) -> Option<Asleep> {
+        self.apps.get(self.front).map(|s| s.app.asleep)
+    }
+
+    fn tell_front(&self, input: Input<Request>) {
+        if let Some(layer) = self.apps.get(self.front).and_then(|s| s.layer.as_ref()) {
+            let _ = layer.input.send(input);
+        }
+    }
+
     fn open_sheet(&mut self, now: Duration) {
-        self.opened += 1;
-        let _ = self.sheet.input.send(Input::Root(sheet::root(self.opened)));
-        let _ = self.sheet.shown.send(true);
-        self.c.set_visible(self.sheet.id, true, Kind::Full);
-        self.c.wait_for(&[self.sheet.id], now);
+        self.sheet.open(&mut self.c, now);
     }
 
     fn close_sheet(&mut self) {
         self.close_power();
-        let _ = self.sheet.shown.send(false);
-        self.c.set_visible(self.sheet.id, false, Kind::Full);
+        self.sheet.close(&mut self.c);
     }
 
     fn open_power(&mut self, now: Duration) {
-        let _ = self.power.input.send(Input::Root(sheet::power_menu()));
-        let _ = self.power.shown.send(true);
-        self.c.set_visible(self.power.id, true, Kind::Full);
-        self.c.wait_for(&[self.power.id], now);
+        self.power.open(&mut self.c, now);
     }
 
     fn close_power(&mut self) {
-        let _ = self.power.shown.send(false);
-        self.c.set_visible(self.power.id, false, Kind::Full);
+        self.power.close(&mut self.c);
     }
 
-    fn system(&mut self, action: Action, now: Duration) {
-        match action {
-            Action::Home => {
+    fn system(&mut self, request: Request, now: Duration) {
+        match request {
+            Request::Home => {
                 self.close_sheet();
                 if self.front != 0 {
                     self.show(0, now);
                 }
             }
-            Action::Settings => {
+            Request::Open(name) => {
                 self.close_sheet();
-                let names = NAMES.get().map(Vec::as_slice).unwrap_or(&[]);
-                if let Some(i) = names.iter().position(|n| *n == crate::apps::SETTINGS)
+                if let Some(i) = self.apps.iter().position(|s| s.app.name == name)
                     && i != self.front
                 {
                     self.show(i, now);
                 }
             }
-            Action::PowerMenu => self.open_power(now),
-            Action::CancelPower => self.close_power(),
-            Action::Reboot => self.leave("Restarting", true, |mode| control::bail(mode, "reboot from the system sheet"), now),
-            Action::PowerOff => self.leave("Powered off", true, |mode| control::power_off(mode, "power off from the system sheet"), now),
-            Action::Recovery => self.leave("Restarting into stock", false, |mode| control::bail(mode, "recovery from the system sheet"), now),
+            Request::PowerMenu => self.open_power(now),
+            Request::CancelPower => self.close_power(),
+            Request::Reboot => self.leave(Exit::Reboot, true, "reboot from the system sheet"),
+            Request::PowerOff => self.leave(Exit::PowerOff, true, "power off from the system sheet"),
+            Request::Recovery => self.leave(Exit::Reboot, false, "recovery from the system sheet"),
         }
     }
 
     /// Says what's happening on the whole screen, which stays up through
     /// whatever comes next, and does it. `arm` boots dwindle next time; if
     /// that fails, it stays put rather than coming back up in stock.
-    fn leave(&mut self, message: &str, arm: bool, then: fn(Mode) -> !, now: Duration) {
+    fn leave(&mut self, exit: Exit, arm: bool, why: &'static str) {
         if arm
-            && self.mode == Mode::Pid1
             && let Err(e) = sys::arm()
         {
             log!("ui: arming: {e}");
             return self.close_power();
         }
+        // It waits on this thread to show that it's going.
+        if let Err(e) = std::thread::Builder::new().name("shutdown".into()).spawn(move || service::shutdown(exit, why)) {
+            log!("ui: {why}: {e}");
+            self.close_power();
+        }
+    }
+
+    /// The last thing on the panel, which nothing gets past.
+    fn going_down(&mut self, message: &str, now: Duration) {
         let screen = self.c.screen();
         let (id, surface) = self.c.add_layer(screen, 200);
         paint_message(&mut surface.lock().unwrap(), message);
         self.c.set_visible(id, true, Kind::Full);
         self.c.flush(now);
         self.c.panel().wait_idle();
-        then(self.mode)
+        self.c.hold();
     }
 
     /// The app in front has a field focused for `purpose`, or none: the
@@ -653,18 +751,19 @@ impl Host {
             return;
         }
         self.keyboard.purpose = purpose;
-        let (id, height, app) = (self.keyboard.id, self.keyboard.area.h, self.apps[self.front].id);
+        let (id, height) = (self.keyboard.id, self.keyboard.area.h);
+        let Some(app) = self.front_id() else { return };
         if let Some(p) = purpose {
             let _ = self.keyboard.input.send(Input::Root(keyboard::keyboard(p)));
-            let _ = self.keyboard.shown.send(true);
+            let _ = self.keyboard.input.send(Input::Phase(Phase::Shown));
         } else {
-            let _ = self.keyboard.shown.send(false);
+            let _ = self.keyboard.input.send(Input::Phase(Phase::Hidden));
         }
         if purpose.is_some() == self.c.is_visible(id) {
             return;
         }
         self.c.set_visible(id, purpose.is_some(), Kind::Content);
-        let _ = self.apps[self.front].input.send(Input::Insets(if purpose.is_some() { height } else { 0 }));
+        self.tell_front(Input::Insets(if purpose.is_some() { height } else { 0 }));
         if purpose.is_some() {
             self.c.wait_for(&[id, app], now);
         } else {
@@ -678,21 +777,54 @@ impl Host {
             self.c.full_refresh();
             return;
         }
-        let old = &self.apps[self.front];
-        let _ = old.shown.send(false);
-        let _ = old.input.send(Input::Insets(0));
-        let old = old.id;
-        self.c.set_visible(old, false, Kind::Full);
+        self.send_to_back(self.front);
         // The keyboard was the other app's.
         self.keyboard.purpose = None;
-        let _ = self.keyboard.shown.send(false);
+        let _ = self.keyboard.input.send(Input::Phase(Phase::Hidden));
         self.c.set_visible(self.keyboard.id, false, Kind::Full);
+        self.bring_to_front(i, now);
+    }
+
+    fn send_to_back(&mut self, i: usize) {
+        let slot = &mut self.apps[i];
+        let Some(layer) = &slot.layer else { return };
+        let id = layer.id;
+        self.c.set_visible(id, false, Kind::Full);
+        match slot.app.hidden {
+            Hidden::Keep => {
+                let _ = layer.input.send(Input::Phase(Phase::Hidden));
+                let _ = layer.input.send(Input::Insets(0));
+            }
+            // Closing its input ends it.
+            Hidden::Stop => {
+                slot.layer = None;
+                self.c.remove_layer(id, Kind::Full);
+                log!("ui: {} stopped", slot.app.name);
+            }
+        }
+    }
+
+    fn bring_to_front(&mut self, i: usize, now: Duration) {
         self.front = i;
-        let new = self.apps[i].id;
-        let _ = self.apps[i].shown.send(true);
-        self.c.set_visible(new, true, Kind::Full);
-        self.c.wait_for(&[new], now);
-        self.c.focus(Some(new));
+        let screen = self.c.screen();
+        let slot = &mut self.apps[i];
+        let id = match &slot.layer {
+            Some(layer) => {
+                let _ = layer.input.send(Input::Phase(Phase::Shown));
+                layer.id
+            }
+            None => {
+                let (id, surface) = self.c.add_layer(screen, 0);
+                let (input, rx) = tmpsc::unbounded_channel();
+                self.runtime.spawn(ui_task(Who::App(id), (slot.app.root)(), surface, rx, true, self.tx.clone(), |r| Some(Msg::System(r))));
+                slot.layer = Some(Layer { id, input });
+                log!("ui: {} started", slot.app.name);
+                id
+            }
+        };
+        self.c.set_visible(id, true, Kind::Full);
+        self.c.wait_for(&[id], now);
+        self.c.focus(Some(id));
     }
 
     fn touch(&mut self, t: touch::Touch, now: Duration) {
@@ -747,7 +879,7 @@ impl Host {
             let _ = self.sheet.input.send(Input::Touch(touch));
         } else if layer == self.power.id {
             let _ = self.power.input.send(Input::Touch(touch));
-        } else if let Some(app) = self.apps.iter().find(|a| a.id == layer) {
+        } else if let Some(app) = self.apps.iter().filter_map(|s| s.layer.as_ref()).find(|l| l.id == layer) {
             let _ = app.input.send(Input::Touch(touch));
         }
     }
@@ -757,7 +889,7 @@ impl Host {
     /// wake, which shows everything again with a flash.
     fn ready_for_sleep(&mut self, now: Duration) {
         let Some((done, _)) = self.going_down.take() else { return };
-        if self.apps.get(self.front).is_some_and(|a| a.zzz) {
+        if self.front_asleep() == Some(Asleep::Zzz) {
             let (id, surface) = self.zzz.clone();
             paint_zzz(&mut surface.lock().unwrap());
             self.c.set_visible(id, true, Kind::Content);
@@ -789,11 +921,11 @@ fn paint_zzz(s: &mut Surface) {
     fonts.draw(&mut p, &text, at);
 }
 
-/// Writes a surface as a binary PGM.
-fn dump_pgm(s: &Surface, path: &str) -> io::Result<()> {
+/// A surface as a binary PGM.
+fn pgm(s: &Surface) -> Vec<u8> {
     let mut out = format!("P5\n{} {}\n255\n", s.width, s.height).into_bytes();
     out.extend_from_slice(&s.pixels);
-    std::fs::write(path, out)
+    out
 }
 
 fn spawn_touch(path: &'static str, width: u32, height: u32, tx: Sender<Msg>) {
@@ -850,8 +982,8 @@ pub async fn redraw() -> io::Result<()> {
     request(Msg::Redraw).await
 }
 
-/// The apps' names, and which one is in front.
-pub async fn apps() -> io::Result<(Vec<&'static str>, &'static str)> {
+/// The apps, in order.
+pub async fn apps() -> io::Result<Vec<AppInfo>> {
     request(Msg::Apps).await
 }
 
@@ -860,17 +992,11 @@ pub fn names() -> Vec<&'static str> {
     NAMES.get().cloned().unwrap_or_default()
 }
 
-/// Whether the system is going to sleep or asleep. An app with
-/// [`App::repaints_for_sleep`] paints for it as this changes.
-pub fn sleeping() -> watch::Receiver<bool> {
-    SLEEPING.subscribe()
-}
-
 /// Offers the power menu, over whatever is on screen: the power button held.
 pub fn power_menu() {
     power::wake_up();
     power::activity();
-    if let Err(e) = send(Msg::System(Action::PowerMenu)) {
+    if let Err(e) = send(Msg::System(Request::PowerMenu)) {
         log!("ui: power menu: {e}");
     }
 }
@@ -880,9 +1006,17 @@ pub async fn toggle_sheet() -> io::Result<()> {
     request(Msg::ToggleSheet).await
 }
 
-/// Saves what is on the panel as a PGM image.
-pub async fn dump(path: &str) -> io::Result<()> {
-    request(|r| Msg::Dump(path.to_owned(), r)).await
+/// What is on the panel, as a PGM image.
+pub async fn dump() -> io::Result<Vec<u8>> {
+    request(Msg::Dump).await
+}
+
+/// Shows that the system is going down, and that it's on the panel before it does.
+pub fn going_down(exit: Exit) {
+    let (done, wait) = mpsc::channel();
+    if send(Msg::GoingDown(exit.message(), done)).is_ok() {
+        let _ = wait.recv();
+    }
 }
 
 /// The screen's side of sleeping: rough regions cleaned up, the zzz if the

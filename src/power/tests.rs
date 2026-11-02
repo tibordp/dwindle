@@ -100,7 +100,7 @@ fn rig(policy: Policy) -> Rig {
     let usb = Arc::new(AtomicBool::new(false));
     let fake = Fake { ms: ms.clone(), events: events.clone(), jumps: jumps.clone(), usb: usb.clone() };
     let clock = ms.clone();
-    let (controller, h) = Controller::new(fake, Arc::new(move || Duration::from_millis(clock.load(Ordering::SeqCst))), policy, true, true);
+    let (controller, h) = Controller::new(fake, Arc::new(move || Duration::from_millis(clock.load(Ordering::SeqCst))), policy, true);
     let thread = std::thread::spawn(move || controller.run());
     Rig { h, ms, jumps, usb, events, thread }
 }

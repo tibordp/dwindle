@@ -372,13 +372,13 @@ impl Session {
         if line.is_empty() {
             return;
         }
-        let out = if shell::wants_stdin(line) || shell::wants_follow(line) {
-            Output { text: format!("run this one as `ssh kindle {line}`\n"), status: 1, after: After::Nothing }
+        let out = if shell::wants_stdin(line) || shell::wants_follow(line) || shell::wants_raw_stdout(line) {
+            Output::with_status(format!("run this one as `ssh kindle {line}`\n"), 1)
         } else {
             shell::run(line, &[]).await
         };
         self.status = out.status;
-        reply.output.extend(if self.pty { crlf(&out.text) } else { out.text.into_bytes() });
+        reply.output.extend(if self.pty { crlf(&String::from_utf8_lossy(&out.bytes)) } else { out.bytes });
         reply.after.push(out.after);
     }
 

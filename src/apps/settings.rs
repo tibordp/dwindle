@@ -16,6 +16,7 @@ use super::status::later;
 use crate::net::wifi::{self, nl80211::Bss, wpa::Rsn};
 use crate::power::{self, backlight};
 use crate::settings::{self, Key, keys};
+use crate::ui::Request;
 use crate::{net, sys::clock};
 
 /// Timeouts to choose from, in seconds, and never.
@@ -190,13 +191,13 @@ fn scan() -> Task<Msg> {
 impl Component for Settings {
     type State = State;
     type Msg = Msg;
-    type Out = ();
+    type Out = Request;
 
     fn mount(&self, _: &mut State) -> Task<Msg> {
         look()
     }
 
-    fn update(&self, s: &mut State, msg: Msg) -> Update<Msg, ()> {
+    fn update(&self, s: &mut State, msg: Msg) -> Update<Msg, Request> {
         match msg {
             Msg::Open(page) => {
                 let scans = page == Page::Wifi && wifi::status() != wifi::Status::Off;
@@ -476,6 +477,6 @@ fn device_page() -> Element<Msg> {
     rows(items)
 }
 
-pub fn root() -> Element<()> {
+pub fn root() -> Element<Request> {
     component(Settings)
 }

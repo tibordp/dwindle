@@ -855,3 +855,62 @@ fn a_page_starts_afresh_and_the_first_one_is_no_change() {
     render(&mut ui, &mut s);
     assert_eq!(ui.purpose(), None, "the field that had focus went with its page");
 }
+
+#[test]
+fn a_phase_reaches_components_all_the_way_down_and_what_they_do_with_it_shows() {
+    use crate::component::{Component, Phase, Update, component};
+    use crate::widgets::{column, text};
+
+    #[derive(Clone)]
+    struct Inner;
+
+    impl Component for Inner {
+        type State = u32;
+        type Msg = ();
+        type Out = u32;
+
+        fn phase(&self, seen: &mut u32, phase: Phase) -> Update<(), u32> {
+            *seen += 1;
+            if phase == Phase::Sleeping {
+                return Update::emit(*seen);
+            }
+            Update::none()
+        }
+
+        fn update(&self, _: &mut u32, _: ()) -> Update<(), u32> {
+            Update::none()
+        }
+
+        fn view(&self, seen: &u32) -> Element<()> {
+            text(format!("{seen}")).into()
+        }
+    }
+
+    struct Outer;
+
+    impl Component for Outer {
+        type State = ();
+        type Msg = u32;
+        type Out = u32;
+
+        fn update(&self, _: &mut (), n: u32) -> Update<u32, u32> {
+            Update::emit(n * 10)
+        }
+
+        fn view(&self, _: &()) -> Element<u32> {
+            column([component(Inner)]).into()
+        }
+    }
+
+    let now = Duration::ZERO;
+    let mut ui: Ui<u32> = Ui::new(component(Outer), 200, 100);
+    ui.render();
+    let before = ui.frame().pixels.clone();
+    ui.phase(Phase::Hidden, now);
+    assert!(ui.output().is_empty());
+    assert!(ui.dirty());
+    assert!(!ui.render().is_empty(), "the view showing the count changed");
+    assert_ne!(ui.frame().pixels, before);
+    ui.phase(Phase::Sleeping, now);
+    assert_eq!(ui.output(), [20], "up through the parent");
+}

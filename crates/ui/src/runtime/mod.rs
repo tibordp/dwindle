@@ -21,7 +21,7 @@ use crate::input::{Finger, Key, KeyEvent, KeyState, Purpose, Touch, TouchPhase};
 use crate::surface::Surface;
 use crate::text::Fonts;
 use crate::theme;
-use crate::widget::{Constraints, Element, Event, EventCx, LayoutCx, NodeId, PaintCx, PollCx, Shell, Size, Status, Tree};
+use crate::widget::{Constraints, Element, Event, EventCx, LayoutCx, NodeId, PaintCx, PollCx, Shell, Size, Status, Tree, Phase};
 use crate::widgets::reveal;
 
 /// The squares frames are compared in.
@@ -127,6 +127,20 @@ impl<O: 'static> Ui<O> {
         self.reveal = true;
         self.dirty = true;
         self.whole = true;
+    }
+
+    /// Tells the tree its [`Phase`] has changed.
+    pub fn phase(&mut self, phase: Phase, now: Duration) {
+        self.now = now;
+        let mut changed = false;
+        let mut task = Context::from_waker(&self.waker);
+        let mut cx = PollCx { task: &mut task, out: &mut self.output, changed: &mut changed };
+        self.root.widget().phase(&mut self.tree, &mut cx, phase);
+        if changed {
+            self.dirty = true;
+            self.whole = true;
+        }
+        self.poll();
     }
 
     /// Drops focus, as tapping empty space does.

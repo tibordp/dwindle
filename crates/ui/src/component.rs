@@ -13,10 +13,8 @@ use std::pin::Pin;
 use std::task::Poll;
 
 use crate::surface::Painter;
-use crate::widget::{
-    Constraints, Element, Event, EventCx, LayoutCx, PaintCx, PollCx, Size, Status, Tree, Widget, event_child, layout_child,
-    paint_child,
-};
+pub use crate::widget::Phase;
+use crate::widget::{Constraints, Element, Event, EventCx, LayoutCx, PaintCx, PollCx, Size, Status, Tree, Widget, event_child, layout_child, paint_child};
 
 type Job<M> = Pin<Box<dyn Future<Output = M> + Send>>;
 
@@ -70,6 +68,11 @@ pub trait Component: Send + 'static {
     }
 
     fn update(&self, state: &mut Self::State, msg: Self::Msg) -> Update<Self::Msg, Self::Out>;
+
+    /// When the tree's [`Phase`] changes.
+    fn phase(&self, _state: &mut Self::State, _phase: Phase) -> Update<Self::Msg, Self::Out> {
+        Update::none()
+    }
 
     fn view(&self, state: &Self::State) -> Element<Self::Msg>;
 }
@@ -172,6 +175,24 @@ impl<C: Component> Widget<C::Out> for Wrapper<C> {
             cx.invalidate();
         }
         status
+    }
+
+    fn phase(&self, tree: &mut Tree, cx: &mut PollCx<C::Out>, phase: Phase) {
+        let l = live::<C>(tree);
+        let u = self.0.phase(&mut l.state, phase);
+        l.jobs.extend(u.task.jobs);
+        cx.out.extend(u.out);
+        self.render(tree);
+        *cx.changed = true;
+        let mut msgs = Vec::new();
+        {
+            let Tree { state, children, .. } = &mut *tree;
+            let l: &Live<C> = state.downcast_ref().expect("component state");
+            if let (Some(view), Some(child)) = (l.view.as_ref(), children.first_mut()) {
+                cx.with_out(&mut msgs, |inner| view.widget().phase(child, inner, phase));
+            }
+        }
+        self.handle(tree, msgs, cx.out);
     }
 
     fn poll(&self, tree: &mut Tree, cx: &mut PollCx<C::Out>) {

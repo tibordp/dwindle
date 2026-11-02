@@ -367,6 +367,9 @@ impl Settings {
         for f in watches {
             f();
         }
+        if !changed.is_empty() {
+            crate::changes::notify(crate::changes::Change::Settings);
+        }
         Ok(changed)
     }
 

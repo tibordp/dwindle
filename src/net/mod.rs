@@ -17,7 +17,7 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use tokio::sync::{Notify, watch};
+use tokio::sync::watch;
 
 use crate::changes::{self, Change};
 use crate::{log, power, sys};
@@ -45,10 +45,6 @@ const GADGET_MODULES: &[(&str, &str)] = &[
     ("kernel/drivers/usb/gadget/arcotg_udc.ko", "arcotg_udc"),
     ("kernel/drivers/usb/gadget/g_ether.ko", "g_ether"),
 ];
-
-/// Signalled after [`usb_up`] recreates `usb0`, so sockets bound to the
-/// old interface can rebind.
-pub static USB_RELOADED: Notify = Notify::const_new();
 
 const SIOCGIFFLAGS: libc::c_ulong = 0x8913;
 const SIOCSIFFLAGS: libc::c_ulong = 0x8914;
@@ -255,47 +251,43 @@ pub fn bring_up(modules: &Path) {
 
 /// Watches for links going up or down and addresses changing (the USB
 /// cable, Wi-Fi), as [`Change::Link`] notices.
-pub fn watch_links() {
+pub fn watch_links() -> io::Result<()> {
     const RTMGRP_LINK: u32 = 0x1;
     const RTMGRP_IPV4_IFADDR: u32 = 0x10;
-    let open = || -> io::Result<libc::c_int> {
-        let fd = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC, libc::NETLINK_ROUTE) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
-        addr.nl_family = libc::AF_NETLINK as libc::sa_family_t;
-        addr.nl_groups = RTMGRP_LINK | RTMGRP_IPV4_IFADDR;
-        let len = size_of::<libc::sockaddr_nl>() as libc::socklen_t;
-        if unsafe { libc::bind(fd, (&addr as *const libc::sockaddr_nl).cast(), len) } != 0 {
+    let fd = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC, libc::NETLINK_ROUTE) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let closing = |e: io::Error| {
+        unsafe { libc::close(fd) };
+        e
+    };
+    let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+    addr.nl_family = libc::AF_NETLINK as libc::sa_family_t;
+    addr.nl_groups = RTMGRP_LINK | RTMGRP_IPV4_IFADDR;
+    let len = size_of::<libc::sockaddr_nl>() as libc::socklen_t;
+    if unsafe { libc::bind(fd, (&addr as *const libc::sockaddr_nl).cast(), len) } != 0 {
+        return Err(closing(io::Error::last_os_error()));
+    }
+    let mut buf = [0u8; 8192];
+    loop {
+        // Only that something changed matters, not what.
+        let n = unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), 0) };
+        if n < 0 {
             let e = io::Error::last_os_error();
-            unsafe { libc::close(fd) };
-            return Err(e);
-        }
-        Ok(fd)
-    };
-    let fd = match open() {
-        Ok(fd) => fd,
-        Err(e) => {
-            log!("net: watching links: {e}");
-            return;
-        }
-    };
-    std::thread::Builder::new()
-        .name("links".into())
-        .spawn(move || {
-            let mut buf = [0u8; 8192];
-            loop {
-                // Only that something changed matters, not what.
-                let n = unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), 0) };
-                if n < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-                    log!("net: watching links: {}", io::Error::last_os_error());
-                    return;
-                }
-                changes::notify(Change::Link);
+            if e.kind() != io::ErrorKind::Interrupted {
+                return Err(closing(e));
             }
-        })
-        .expect("spawn links");
+            continue;
+        }
+        changes::notify(Change::Link);
+    }
+}
+
+/// What the USB interface is now, which reloading the stack changes: it's a new
+/// `usb0`, and what's tied to the old one knows nothing of it.
+pub fn usb_index() -> Option<u32> {
+    Some(interface_index(USB_IF)).filter(|&i| i != 0)
 }
 
 /// Unloads the USB stack, host side included. The kernel refuses to
@@ -338,7 +330,6 @@ impl power::Step for UsbSleep {
 pub fn usb_up() {
     load_gadget(&Path::new("/lib/modules").join(sys::uname_release()));
     configure_usb();
-    USB_RELOADED.notify_waiters();
 }
 
 /// Whether a USB host has the gadget configured (the link is up).

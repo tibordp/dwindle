@@ -5,11 +5,9 @@
 
 use std::io;
 use std::net::SocketAddr;
-use std::sync::LazyLock;
 use std::time::Duration;
 
 use tokio::net::UdpSocket;
-use tokio::sync::Notify;
 
 use crate::changes::{self, Change};
 use crate::settings::{self, keys};
@@ -39,22 +37,18 @@ const AGAIN_AFTER: Duration = Duration::from_secs(6 * 3600);
 const RETRY_FIRST: Duration = Duration::from_secs(60);
 const RETRY_AT_MOST: Duration = Duration::from_secs(3600);
 
-/// The server setting changed.
-static CHANGED: LazyLock<Notify> = LazyLock::new(Notify::new);
+/// Who to ask, if anyone.
+pub fn server() -> Option<String> {
+    Some(settings::get(&keys::TIME_SERVER).0.into_owned()).filter(|s| s != "off")
+}
 
-/// Keeps the clock right, for as long as it runs. Lazy timers: being right is no
-/// reason to wake up, but it's the first thing to do after a wake.
-pub async fn keep_time() {
-    settings::watch("/time", || {
-        CHANGED.notify_one();
-        changes::notify(Change::Time);
-    });
+/// Keeps the clock right, for as long as `server` is who to ask. Lazy timers:
+/// being right is no reason to wake up, but it's the first thing to do after a
+/// wake.
+pub async fn keep_time(server: String) -> io::Result<()> {
     let mut retry = RETRY_FIRST;
     loop {
-        let server = settings::get(&keys::TIME_SERVER).0;
-        let wait = if server == "off" {
-            AGAIN_AFTER
-        } else if let Err(e) = net::online(Duration::from_secs(3600)).await {
+        let wait = if let Err(e) = net::online(Duration::from_secs(3600)).await {
             log!("sntp: {e}");
             RETRY_FIRST
         } else {
@@ -71,10 +65,7 @@ pub async fn keep_time() {
                 }
             }
         };
-        tokio::select! {
-            _ = power::Timer::new("sntp").after(wait) => {}
-            () = CHANGED.notified() => {}
-        }
+        let _ = power::Timer::new("sntp").after(wait).await;
     }
 }
 

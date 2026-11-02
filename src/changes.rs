@@ -18,8 +18,10 @@ pub enum Change {
     Wifi,
     /// What the device is called.
     Hostname,
-    /// The clock was set, or the time zone changed.
+    /// The clock was set.
     Time,
+    /// A setting, any setting.
+    Settings,
 }
 
 static TX: LazyLock<broadcast::Sender<Change>> = LazyLock::new(|| broadcast::channel(64).0);

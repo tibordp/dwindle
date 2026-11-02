@@ -84,9 +84,11 @@ the hardware is behind a trait.
   area. Overlapping isn't reason enough to merge: a stroke's segments
   overlap at their joints, and their union is the whole stroke, slow to
   process and in every later update's way.
-- **Apps in the background keep their tasks and buffers but don't paint.**
-  Switching to one asks it to paint, and the commit waits for it, so it's one
-  full refresh.
+- **An app runs from when it's first opened.** Each declares what becomes of it
+  when it goes to the back: `Hidden::Keep` goes on running without painting, told
+  `Phase::Hidden`, and `Hidden::Stop` is gone, with its memory and whatever it was
+  doing, and starts afresh next time. Either way, opening one asks it to paint,
+  and the commit waits for it, so it's one full refresh.
 - **Landscape is per app**, opted into by the app (for signage and the
   like). Its buffer is 1448×1072; the compositor rotates damaged rectangles
   as it copies them, and rotates touches back. The shell and every system
@@ -169,23 +171,23 @@ what they painted to stay up, through suspend too.
 By default, an app's last picture simply stays up. The compositor runs the
 suspend sequence as a sleep step:
 
-1. An app in front that asked for it (`repaints_for_sleep`) sees `sleeping`
-   turn true, and has 500 ms to paint something of its own; the sequence goes
-   on once it has presented, or at the deadline. The sketch app takes its
+1. An app in front that asked for it (`Asleep::Repaint`) is told
+   `Phase::Sleeping`, and has 500 ms to paint something of its own; the sequence
+   goes on once it has presented, or at the deadline. The sketch app takes its
    toolbar away like this, to leave just the drawing, a picture in a frame.
 2. Rough regions are cleaned up, so nothing stays jagged for the hours the
    screen may sit asleep.
-3. If the app opted in (a flag set in advance, not a round trip at suspend
-   time), a small **zzz** is drawn in a corner.
+3. If the app declared it (`Asleep::Zzz`, not a round trip at suspend time), a
+   small **zzz** is drawn in a corner.
 4. The compositor waits for every update sent to finish (they finish in
    any order), then holds the panel: nothing reaches it until the wake,
    while apps keep painting into their buffers.
 
 Quiet wakes for timers touch nothing. A full wake hides the zzz and shows
 everything with one full refresh, which also clears whatever the panel
-went through while asleep. `sleeping` turns false as it starts, and that
-refresh waits for the app that repainted, so it's back to its usual self in
-the same flash.
+went through while asleep. The app that repainted is told `Phase::Waking` as
+it starts, and that refresh waits for it, so it's back to its usual self in the
+same flash.
 
 ### The keyboard and the app underneath
 
@@ -371,7 +373,10 @@ fn scan(state: &mut State) -> Task<Msg> {
   appears. When it leaves the tree, its state is dropped and its tasks and
   subscriptions are cancelled.
 - **Outputs** go to the parent through callbacks (`on_pick` above);
-  everything else stays inside.
+  everything else stays inside. What an app's root outputs goes to the system as
+  a `Request`: to open another app, say, or for the power menu.
+- **Phases:** `Component::phase` is told when the tree is `Shown`, `Hidden`,
+  `Sleeping` or `Waking`, all the way down. A tree starts out shown.
 - **Local re-render:** when a component's state changes, only its `view`
   runs again. **(planned)** Props that are `PartialEq` and unchanged skip
   `view` altogether; for now a parent's render renders its components too.

@@ -11,6 +11,7 @@ use dwindle_ui::widget::Element;
 use dwindle_ui::widgets::{column, expand, rule, tail, text};
 use tokio::sync::broadcast::error::RecvError;
 
+use crate::ui::Request;
 use crate::{changes, net::{self, wifi}, power::{self, backlight}, sys::clock};
 
 /// Changes tend to come in bursts (USB coming up is a link, an address
@@ -69,14 +70,14 @@ pub(super) async fn later(timer: &'static str) {
 impl Component for Status {
     type State = Page;
     type Msg = ();
-    type Out = ();
+    type Out = Request;
 
     fn mount(&self, page: &mut Page) -> Task<()> {
         page.read();
         Task::future(later("status"))
     }
 
-    fn update(&self, page: &mut Page, _: ()) -> Update<(), ()> {
+    fn update(&self, page: &mut Page, _: ()) -> Update<(), Request> {
         page.read();
         Update::task(Task::future(later("status")))
     }
@@ -95,7 +96,7 @@ impl Component for Status {
     }
 }
 
-pub fn root() -> Element<()> {
+pub fn root() -> Element<Request> {
     component(Status)
 }
 

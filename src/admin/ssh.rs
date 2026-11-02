@@ -17,7 +17,7 @@ use tokio::net::TcpListener;
 use super::shell::{self, After};
 use super::{repl, sftp};
 use crate::power::{self, Needs};
-use crate::sys::control::{self, Mode};
+use crate::service::{self, Exit};
 use crate::{log, sys::rng};
 
 const MAX_STDIN: usize = 40 << 20;
@@ -111,7 +111,7 @@ fn new_host_key() -> io::Result<PrivateKey> {
     Ok(PrivateKey::from(Ed25519Keypair::from_seed(&seed)))
 }
 
-pub async fn serve(mode: Mode, port: u16) -> io::Result<()> {
+pub async fn serve(port: u16) -> io::Result<()> {
     let config = Arc::new(russh::server::Config {
         keys: vec![identity::host_key()?],
         methods: russh::MethodSet::from(identity::METHODS),
@@ -133,13 +133,11 @@ pub async fn serve(mode: Mode, port: u16) -> io::Result<()> {
     });
     let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await?;
     log!("ssh: listening on port {port}");
-    Server { mode }.run_on_socket(config, &listener).await
+    Server.run_on_socket(config, &listener).await
 }
 
 #[derive(Clone)]
-struct Server {
-    mode: Mode,
-}
+struct Server;
 
 impl russh::server::Server for Server {
     type Handler = Client;
@@ -149,7 +147,7 @@ impl russh::server::Server for Server {
         log!("ssh: connection from {peer}");
         // Nobody wants a session cut off by an idle sleep.
         let hold = power::hold(format!("ssh {peer}")).awake();
-        Client { mode: self.mode, channels: HashMap::new(), unclaimed: HashMap::new(), hold }
+        Client { channels: HashMap::new(), unclaimed: HashMap::new(), hold }
     }
 
     fn handle_session_error(&mut self, error: russh::Error) {
@@ -165,7 +163,6 @@ enum Chan {
 }
 
 struct Client {
-    mode: Mode,
     channels: HashMap<ChannelId, Chan>,
     /// Channels whose request has not arrived yet. SFTP and `log -f` take
     /// theirs over; everything else drops it, since russh queues every
@@ -174,19 +171,19 @@ struct Client {
     hold: power::Hold,
 }
 
-fn after(mode: Mode, what: After) {
+fn after(what: After) {
     match what {
         After::Nothing => {}
         After::Reboot => {
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(500)).await;
-                control::bail(mode, "reboot requested over ssh");
+                tokio::task::spawn_blocking(|| service::shutdown(Exit::Reboot, "reboot requested over ssh"));
             });
         }
         After::PowerOff => {
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(500)).await;
-                control::power_off(mode, "power off requested over ssh");
+                tokio::task::spawn_blocking(|| service::shutdown(Exit::PowerOff, "power off requested over ssh"));
             });
         }
         After::Suspend(wake) => {
@@ -239,7 +236,7 @@ impl Client {
             session.data(channel, reply.output)?;
         }
         for what in reply.after {
-            after(self.mode, what);
+            after(what);
         }
         if reply.done {
             self.channels.remove(&channel);
@@ -252,11 +249,11 @@ impl Client {
 
     async fn finish_exec(&self, channel: ChannelId, command: &str, stdin: &[u8], session: &mut Session) -> Result<(), russh::Error> {
         let out = shell::run(command, stdin).await;
-        session.data(channel, out.text.into_bytes())?;
+        session.data(channel, out.bytes)?;
         session.exit_status_request(channel, out.status)?;
         session.eof(channel)?;
         session.close(channel)?;
-        after(self.mode, out.after);
+        after(out.after);
         Ok(())
     }
 }
@@ -332,7 +329,14 @@ impl russh::server::Handler for Client {
         let command = String::from_utf8_lossy(data).into_owned();
         let handle = self.unclaimed.remove(&channel);
         session.channel_success(channel)?;
-        if shell::wants_follow(&command) {
+        let pty = matches!(self.channels.get(&channel), Some(Chan::Idle { pty: true }));
+        if pty && shell::wants_raw_stdout(&command) {
+            self.channels.remove(&channel);
+            session.data(channel, format!("{command}: that's an image, for a file or a pipe: run it without a terminal\n").into_bytes())?;
+            session.exit_status_request(channel, 1)?;
+            session.eof(channel)?;
+            session.close(channel)
+        } else if shell::wants_follow(&command) {
             self.channels.remove(&channel);
             if let Some(handle) = handle {
                 tokio::spawn(follow(handle));

@@ -44,11 +44,9 @@ fn global() -> Handle {
     GLOBAL.get().cloned().unwrap_or_else(Handle::detached)
 }
 
-/// Starts the controller. `owner` is false when something else owns the
-/// hardware (hosted under stock): then nothing sleeps or dims. Without the
-/// `sleep` feature nothing ever sleeps.
-pub fn start(owner: bool) {
-    let (controller, handle) = Controller::new(System, std::sync::Arc::new(crate::sys::clock::since_boot), System::policy(), owner, owner && cfg!(feature = "sleep"));
+/// Starts the controller. Without the `sleep` feature nothing ever sleeps.
+pub fn start() {
+    let (controller, handle) = Controller::new(System, std::sync::Arc::new(crate::sys::clock::since_boot), System::policy(), cfg!(feature = "sleep"));
     if GLOBAL.set(handle).is_err() {
         return;
     }
@@ -64,8 +62,8 @@ pub trait Step: Send + Sync + 'static {
     fn wake(&self);
 }
 
-pub fn add_step(name: &str, step: impl Step) {
-    global().send(Msg::Step(name.into(), std::sync::Arc::new(step)));
+pub fn add_shared_step(name: &str, step: std::sync::Arc<dyn Step>) {
+    global().send(Msg::Step(name.into(), step));
 }
 
 /// While this lives, the controller gives its owner what it [`Needs`].

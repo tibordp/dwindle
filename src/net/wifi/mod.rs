@@ -18,7 +18,7 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, Once};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{oneshot, watch};
@@ -74,7 +74,11 @@ impl fmt::Display for Status {
 }
 
 static STATUS: Mutex<Status> = Mutex::new(Status::Off);
-static REQUESTS: OnceLock<Sender<Request>> = OnceLock::new();
+/// What the radio is asked to do; they wait for it while it's starting.
+static REQUESTS: LazyLock<(Sender<Request>, Mutex<Receiver<Request>>)> = LazyLock::new(|| {
+    let (tx, rx) = mpsc::channel();
+    (tx, Mutex::new(rx))
+});
 
 pub fn status() -> Status {
     STATUS.lock().unwrap().clone()
@@ -160,7 +164,10 @@ enum Request {
 }
 
 fn send(r: Request) -> io::Result<()> {
-    REQUESTS.get().ok_or_else(|| io::Error::other("wifi is not running"))?.send(r).map_err(|_| io::Error::other("wifi thread is gone"))
+    if let Status::Failed(why) = status() {
+        return Err(io::Error::other(why));
+    }
+    REQUESTS.0.send(r).map_err(|_| io::Error::other("wifi thread is gone"))
 }
 
 /// Scans and returns every network in range.
@@ -227,7 +234,7 @@ pub async fn info() -> String {
 /// Keeps a lease on each link the radio secures, for as long as it is up:
 /// gets one, then renews it halfway through. Runs on the runtime for as
 /// long as dwindle does.
-pub async fn keep_leases() {
+pub async fn keep_leases() -> io::Result<()> {
     let mut links = LINK.subscribe();
     loop {
         let link = links.borrow_and_update().clone();
@@ -236,14 +243,14 @@ pub async fn keep_leases() {
                 () = keep_lease(link) => {}
                 changed = links.changed() => {
                     if changed.is_err() {
-                        return;
+                        return Ok(());
                     }
                     continue;
                 }
             }
         }
         if links.changed().await.is_err() {
-            return;
+            return Ok(());
         }
     }
 }
@@ -277,25 +284,17 @@ async fn keep_lease(link: Link) {
     }
 }
 
-/// Loads the driver and runs the radio on its own thread.
-pub fn spawn() {
-    let (tx, rx) = mpsc::channel();
-    if REQUESTS.set(tx).is_err() {
-        return;
-    }
-    settings::watch("/wifi", || {
-        let _ = send(Request::Reload);
-    });
-    std::thread::Builder::new()
-        .name("wifi".into())
-        .spawn(move || match Radio::start() {
-            Ok(radio) => radio.run(rx),
-            Err(e) => {
-                log!("wifi: {e}");
-                set_status(Status::Failed(e.to_string()));
-            }
+/// Loads the driver and runs the radio; this returns only if that can't start.
+pub fn run() -> io::Result<()> {
+    static WATCH: Once = Once::new();
+    WATCH.call_once(|| {
+        settings::watch("/wifi", || {
+            let _ = send(Request::Reload);
         })
-        .expect("spawn wifi");
+    });
+    let radio = Radio::start().inspect_err(|e| set_status(Status::Failed(e.to_string())))?;
+    radio.run(&REQUESTS.1.lock().unwrap_or_else(|e| e.into_inner()));
+    Ok(())
 }
 
 /// EAPOL frames to and from the AP, as Ethernet payloads.
@@ -482,7 +481,7 @@ impl Radio {
         })
     }
 
-    fn run(mut self, requests: Receiver<Request>) {
+    fn run(mut self, requests: &Receiver<Request>) {
         self.networks = networks();
         self.turn(settings::get(&keys::WIFI_ENABLED));
         if self.enabled {

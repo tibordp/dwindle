@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use crate::{log, net::wifi, power::{self, backlight}, settings, sys::{self, clock, control, udc}, ui};
+use crate::{log, net::wifi, power::{self, backlight}, service, settings, sys::{self, clock, control, udc}, ui};
 
 const BINARY: &str = "/sbin/dwindle";
 #[cfg(feature = "persistence")]
@@ -29,18 +29,23 @@ pub enum After {
 }
 
 pub struct Output {
-    pub text: String,
+    /// What goes to stdout: text, but for an image.
+    pub bytes: Vec<u8>,
     pub status: u32,
     pub after: After,
 }
 
 impl Output {
+    pub fn with_status(text: String, status: u32) -> Output {
+        Output { bytes: text.into_bytes(), status, after: After::Nothing }
+    }
+
     fn ok(text: String) -> Output {
-        Output { text, status: 0, after: After::Nothing }
+        Output::with_status(text, 0)
     }
 
     fn err(text: String) -> Output {
-        Output { text, status: 1, after: After::Nothing }
+        Output::with_status(text, 1)
     }
 }
 
@@ -66,7 +71,12 @@ commands:
   settings reset PATH..
                       back to the default: a setting or a whole directory
   app [NAME]          list the screen apps, or bring NAME to the front
-  screen [dump PATH]  redraw the front app, or save the screen as a PGM
+  services            what runs in the background, and how it's doing
+  services stop|start NAME
+                      stop one until it's started again, or start it
+  screen [dump [PATH]]
+                      redraw the front app, or save the screen as a PGM, to
+                      stdout without PATH (ssh kindle screen dump > screen.pgm)
   screen sheet        open the system sheet, or close it
   stay [SECS]         disarm the dead-man timer, or arm it to reboot in SECS
   log [N]             last N lines of this boot's log (default 40)
@@ -104,7 +114,7 @@ starting with a space stays out of it), and the usual Ctrl keys edit.
 /// Every command, for completion; as in [`HELP`].
 const COMMANDS: &[&str] = &[
     "app", "arm", "battery", "cat", "cpu", "date", "dmesg", "help", "insmod", "install", "light", "log", "ls", "power",
-    "poweroff", "ps", "reboot", "rmmod", "screen", "settings", "status", "stay", "suspend", "udc", "wifi", "write",
+    "poweroff", "ps", "reboot", "rmmod", "screen", "services", "settings", "status", "stay", "suspend", "udc", "wifi", "write",
 ];
 
 /// Files and directories whose path starts with `partial`, relative to
@@ -150,6 +160,8 @@ pub(super) fn complete(words: &[String], partial: &str) -> Vec<String> {
     let options = match w.as_slice() {
         [] => words(COMMANDS),
         ["app"] => ui::names().iter().map(|n| n.to_string()).collect(),
+        ["services"] => vec!["stop".into(), "start".into()],
+        ["services", "stop" | "start"] => service::reports().iter().map(|r| r.name.to_string()).collect(),
         ["cat" | "ls" | "write"] | ["screen", "dump"] => return files(partial, Path::new("/")),
         ["cpu"] => power::cpufreq().map(|f| f.governors).unwrap_or_default(),
         ["insmod"] => return files(partial, &Path::new("/lib/modules").join(sys::uname_release())),
@@ -262,6 +274,12 @@ pub fn wants_stdin(line: &str) -> bool {
     matches!(w.as_slice(), ["install"] | ["wifi", "join", _])
 }
 
+/// Whether a command's output is an image, which is for a file or a pipe and not
+/// for a terminal.
+pub fn wants_raw_stdout(line: &str) -> bool {
+    words(line).is_ok_and(|w| w == ["screen", "dump"])
+}
+
 /// Whether a command streams the log instead of producing one output.
 pub fn wants_follow(line: &str) -> bool {
     words(line).is_ok_and(|w| w == ["log", "-f"])
@@ -291,18 +309,18 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
         "power" => Ok(power_command(&args)),
         "settings" => Ok(settings_command(&args)),
         "suspend" => match args.first().map(|s| s.parse::<u64>()) {
-            None => Ok(Output { text: "suspending; press power to wake\n".into(), status: 0, after: After::Suspend(None) }),
-            Some(Ok(secs)) => Ok(Output {
-                text: format!("suspending for {secs}s\n"),
-                status: 0,
-                after: After::Suspend(Some(Duration::from_secs(secs))),
-            }),
+            None => Ok(Output { after: After::Suspend(None), ..Output::ok("suspending; press power to wake\n".into()) }),
+            Some(Ok(secs)) => Ok(Output { after: After::Suspend(Some(Duration::from_secs(secs))), ..Output::ok(format!("suspending for {secs}s\n")) }),
             Some(Err(_)) => Ok(Output::err("usage: suspend [SECS]\n".into())),
         },
         "app" => match args.as_slice() {
-            [] => ui::apps().await.map(|(names, front)| {
-                let list: Vec<String> =
-                    names.iter().map(|n| if *n == front { format!("{n} (front)") } else { n.to_string() }).collect();
+            [] => ui::apps().await.map(|apps| {
+                let line = |a: &ui::AppInfo| match (a.front, a.running) {
+                    (true, _) => format!("{} (front)", a.name),
+                    (false, true) => format!("{} (in the background)", a.name),
+                    (false, false) => a.name.to_string(),
+                };
+                let list: Vec<String> = apps.iter().map(line).collect();
                 Output::ok(format!("{}\n", list.join("\n")))
             }),
             [name] => ui::switch(name).await.map(|()| Output::ok(String::new())),
@@ -310,9 +328,16 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
         },
         "screen" => match args.as_slice() {
             [] => ui::redraw().await.map(|()| Output::ok(String::new())),
-            ["dump", path] => ui::dump(path).await.map(|()| Output::ok(format!("saved {path}\n"))),
+            ["dump"] => ui::dump().await.map(|bytes| Output { bytes, status: 0, after: After::Nothing }),
+            ["dump", path] => match ui::dump().await {
+                Ok(image) => {
+                    let (to, saved) = (path.to_string(), format!("saved {path}\n"));
+                    blocking(move || fs::write(to, image)).await.map(|()| Output::ok(saved))
+                }
+                Err(e) => Err(e),
+            },
             ["sheet"] => ui::toggle_sheet().await.map(|()| Output::ok(String::new())),
-            _ => Ok(Output::err("usage: screen [dump PATH | sheet]\n".into())),
+            _ => Ok(Output::err("usage: screen [dump [PATH] | sheet]\n".into())),
         },
         "stay" => Ok(stay(args.first().copied())),
         "log" => {
@@ -334,6 +359,12 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
             None => Ok(Output::err("usage: cat PATH\n".into())),
         },
         "ps" => Ok(Output::ok(ps())),
+        "services" => match args.as_slice() {
+            [] => Ok(Output::ok(services())),
+            ["stop", name] => Ok(answered(service::stop(name))),
+            ["start", name] => Ok(answered(service::resume(name))),
+            _ => Ok(Output::err("usage: services [stop|start NAME]\n".into())),
+        },
         "write" => match args.as_slice() {
             [path, value @ ..] if !value.is_empty() => {
                 tokio::fs::write(path, value.join(" ")).await.map(|()| Output::ok(String::new()))
@@ -363,9 +394,9 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
         "arm" => blocking(sys::arm).await.map(|()| {
             Output::ok(format!("armed: next boot runs {BINARY}\n"))
         }),
-        "reboot" => Ok(Output { text: "rebooting\n".into(), status: 0, after: After::Reboot }),
-        "poweroff" => Ok(Output { text: "powering off\n".into(), status: 0, after: After::PowerOff }),
-        _ => Ok(Output { text: format!("unknown command {cmd:?}; try help\n"), status: 127, after: After::Nothing }),
+        "reboot" => Ok(Output { after: After::Reboot, ..Output::ok("rebooting\n".into()) }),
+        "poweroff" => Ok(Output { after: After::PowerOff, ..Output::ok("powering off\n".into()) }),
+        _ => Ok(Output::with_status(format!("unknown command {cmd:?}; try help\n"), 127)),
     };
     result.unwrap_or_else(|e| Output::err(format!("{cmd}: {e}\n")))
 }
@@ -562,6 +593,26 @@ fn ls(path: &str) -> std::io::Result<Output> {
     Ok(Output::ok(out))
 }
 
+fn answered(result: Result<(), String>) -> Output {
+    match result {
+        Ok(()) => Output::ok(String::new()),
+        Err(e) => Output::err(format!("{e}\n")),
+    }
+}
+
+fn services() -> String {
+    let mut out = String::new();
+    let now = clock::since_boot();
+    for r in service::reports() {
+        let _ = write!(out, "{:<14} {} for {}s", r.name, r.state, now.saturating_sub(r.since).as_secs());
+        if let Some(e) = r.last_error {
+            let _ = write!(out, " ({} failures, last: {e})", r.failures);
+        }
+        out.push('\n');
+    }
+    out
+}
+
 fn ps() -> String {
     let mut pids: Vec<u32> = fs::read_dir("/proc")
         .map(|d| d.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect())
@@ -681,6 +732,15 @@ fn install(image: &[u8]) -> Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_dump_with_no_path_writes_an_image_to_stdout() {
+        assert!(wants_raw_stdout("screen dump"));
+        assert!(wants_raw_stdout("  screen   dump "));
+        assert!(!wants_raw_stdout("screen dump /tmp/screen.pgm"));
+        assert!(!wants_raw_stdout("screen"));
+        assert!(!wants_raw_stdout("screen \"unfinished"));
+    }
 
     #[test]
     fn words_split_at_spaces_unless_quoted() {

@@ -211,6 +211,7 @@ impl<P: Panel> Compositor<P> {
     pub fn remove_layer(&mut self, id: LayerId, kind: Kind) {
         let Some(at) = self.layers.iter().position(|l| l.id == id) else { return };
         let layer = self.layers.remove(at);
+        self.arrived(id);
         if self.focused == Some(id) {
             self.focused = None;
         }

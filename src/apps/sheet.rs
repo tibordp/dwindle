@@ -3,7 +3,7 @@
 //! and power. Power offers its choices in a dialog of its own, in a layer of
 //! its own, as the sheet is too short to hold one.
 //!
-//! These publish what they can't do themselves, and [`crate::ui`] does it.
+//! These ask for what they can't do themselves, and [`crate::ui`] does it.
 
 use dwindle_ui::component::{Component, Task, Update, component};
 use dwindle_ui::theme;
@@ -15,6 +15,7 @@ use crate::net::wifi::{self, Status};
 use crate::power::{self, backlight};
 use crate::settings::{self, keys};
 use crate::sys::clock;
+use crate::ui::Request;
 use crate::net;
 
 /// How tall the sheet is.
@@ -25,20 +26,6 @@ pub const POWER_HEIGHT: i32 = 656;
 
 /// Steps of the frontlight, above off.
 pub(super) const LIGHT_STEPS: u32 = 12;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action {
-    Home,
-    Settings,
-    PowerMenu,
-    CancelPower,
-    /// Arm, and reboot into dwindle.
-    Reboot,
-    /// Arm, and power off.
-    PowerOff,
-    /// Reboot without arming, which comes up in stock.
-    Recovery,
-}
 
 /// The frontlight level for a step: the eye sees steps in the square root,
 /// so low levels get the most steps.
@@ -80,7 +67,7 @@ enum Msg {
     Look,
     Light(u32),
     Wifi(bool),
-    Out(Action),
+    Out(Request),
 }
 
 fn look() -> Task<Msg> {
@@ -93,14 +80,14 @@ fn look() -> Task<Msg> {
 impl Component for Sheet {
     type State = Page;
     type Msg = Msg;
-    type Out = Action;
+    type Out = Request;
 
     fn mount(&self, page: &mut Page) -> Task<Msg> {
         page.read();
         look()
     }
 
-    fn update(&self, page: &mut Page, msg: Msg) -> Update<Msg, Action> {
+    fn update(&self, page: &mut Page, msg: Msg) -> Update<Msg, Request> {
         match msg {
             Msg::Look => {
                 page.read();
@@ -115,7 +102,7 @@ impl Component for Sheet {
                 wifi::set_enabled(on);
                 Update::none()
             }
-            Msg::Out(action) => Update::emit(action),
+            Msg::Out(request) => Update::emit(request),
         }
     }
 
@@ -136,10 +123,10 @@ impl Component for Sheet {
             status.push(text(format!("{percent}%{}", if charging { " charging" } else { "" })).into());
         }
         let icons = [
-            icon_button(Icon::Home).on_press(Msg::Out(Action::Home)).into(),
+            icon_button(Icon::Home).on_press(Msg::Out(Request::Home)).into(),
             icon_button(Icon::Wifi { on, connected }).lit(on).on_press(Msg::Wifi(!on)).into(),
-            icon_button(Icon::Gear).on_press(Msg::Out(Action::Settings)).into(),
-            icon_button(Icon::Power).on_press(Msg::Out(Action::PowerMenu)).into(),
+            icon_button(Icon::Gear).on_press(Msg::Out(Request::Open(super::SETTINGS))).into(),
+            icon_button(Icon::Power).on_press(Msg::Out(Request::PowerMenu)).into(),
         ];
         column([
             expand(
@@ -160,22 +147,22 @@ impl Component for Sheet {
 }
 
 /// The sheet, read afresh each time `opened` changes.
-pub fn root(opened: u64) -> Element<Action> {
+pub fn root(opened: u64) -> Element<Request> {
     component(Sheet).key(opened)
 }
 
 /// The power button's choices.
-pub fn power_menu() -> Element<Action> {
+pub fn power_menu() -> Element<Request> {
     power_dialog().into()
 }
 
-fn power_dialog() -> Dialog<Action> {
+fn power_dialog() -> Dialog<Request> {
     dialog("Restart the Kindle, or turn it off.")
         .title("Power")
-        .button("Reboot", Action::Reboot)
-        .button("Power off", Action::PowerOff)
-        .button("Reboot to recovery", Action::Recovery)
-        .primary("Cancel", Action::CancelPower)
+        .button("Reboot", Request::Reboot)
+        .button("Power off", Request::PowerOff)
+        .button("Reboot to recovery", Request::Recovery)
+        .primary("Cancel", Request::CancelPower)
 }
 
 #[cfg(test)]
@@ -189,7 +176,7 @@ mod tests {
     fn the_power_dialog_fits_its_layer() {
         // Drawn with room to spare, it's as tall as it wants to be.
         let (w, h) = (1072, 1448);
-        let mut ui: Ui<Action> = Ui::new(modal(space(0, 0), Some(power_dialog())).into(), w, h);
+        let mut ui: Ui<Request> = Ui::new(modal(space(0, 0), Some(power_dialog())).into(), w, h);
         ui.render();
         let frame = ui.frame();
         let inked: Vec<i32> = (0..h).filter(|&y| (0..w).any(|x| frame.get(x, y) < 128)).collect();

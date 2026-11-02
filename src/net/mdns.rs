@@ -1,7 +1,7 @@
 //! Multicast DNS, the responder's side (RFC 6762): answers for
 //! `<hostname>.local` on each interface with that interface's own address, so
-//! `ssh dwindle.local` works over Wi-Fi and USB alike. A responder per interface
-//! starts again whenever its address or the hostname changes, and says so.
+//! `ssh dwindle.local` works over Wi-Fi and USB alike. There's a responder per
+//! interface, which runs again whenever its [`State`] changes, and says so.
 //!
 //! It only answers for the address. There's no probing for a name someone else
 //! on the network has, and no service records.
@@ -11,9 +11,7 @@ use std::time::Duration;
 
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
-use tokio::sync::broadcast::error::RecvError;
 
-use crate::changes;
 use crate::log;
 use crate::net;
 
@@ -35,61 +33,26 @@ const TTL: u32 = 120;
 /// For an asker that isn't mDNS proper, as the RFC asks.
 const LEGACY_TTL: u32 = 10;
 
-/// Answers on every interface there is or will be, for as long as it runs.
-pub async fn serve() {
-    for ifname in [net::USB_IF, net::wifi::IFNAME] {
-        tokio::spawn(serve_on(ifname));
-    }
-}
-
 /// What a responder depends on; it starts again when this changes.
-#[derive(PartialEq)]
-struct State {
-    /// The address, and the interface it's on: reloading USB makes a new
-    /// `usb0` with the same address, which the old socket knows nothing of.
-    address: Option<(Ipv4Addr, u32)>,
+#[derive(Clone, PartialEq)]
+pub struct State {
+    ip: Ipv4Addr,
+    /// Reloading USB makes a new `usb0` with the same address, which the old
+    /// socket knows nothing of.
+    interface: u32,
     hostname: String,
 }
 
-fn state(ifname: &str) -> State {
-    State { address: net::address(ifname).map(|ip| (ip, net::interface_index(ifname))), hostname: net::hostname() }
+/// What a responder on `ifname` would answer with, if it has an address.
+pub fn state(ifname: &str) -> Option<State> {
+    net::address(ifname).map(|ip| State { ip, interface: net::interface_index(ifname), hostname: net::hostname() })
 }
 
-async fn serve_on(ifname: &'static str) {
-    let mut changes = changes::subscribe();
-    loop {
-        let now = state(ifname);
-        if let Some((ip, _)) = now.address {
-            match open(ifname, ip) {
-                Ok(socket) => {
-                    log!("mdns: {}.local is {ip} on {ifname}", now.hostname);
-                    tokio::select! {
-                        result = answer(&socket, &now.hostname, ip) => {
-                            if let Err(e) = result {
-                                log!("mdns: {ifname}: {e}");
-                            }
-                        }
-                        () = changed(&mut changes, ifname, &now) => continue,
-                    }
-                }
-                Err(e) => log!("mdns: {ifname}: {e}"),
-            }
-        }
-        changed(&mut changes, ifname, &now).await;
-    }
-}
-
-/// Returns once what the responder depends on is no longer `from`.
-async fn changed(changes: &mut tokio::sync::broadcast::Receiver<changes::Change>, ifname: &str, from: &State) {
-    loop {
-        match changes.recv().await {
-            Ok(_) | Err(RecvError::Lagged(_)) => {}
-            Err(RecvError::Closed) => std::future::pending().await,
-        }
-        if state(ifname) != *from {
-            return;
-        }
-    }
+/// Answers on `ifname`, for as long as `state` is true of it.
+pub async fn serve(ifname: &'static str, state: State) -> std::io::Result<()> {
+    let socket = open(ifname, state.ip)?;
+    log!("mdns: {}.local is {} on {ifname}", state.hostname, state.ip);
+    answer(&socket, &state.hostname, state.ip).await
 }
 
 fn open(ifname: &str, ip: Ipv4Addr) -> std::io::Result<UdpSocket> {

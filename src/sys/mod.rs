@@ -141,6 +141,11 @@ pub fn arm() -> io::Result<()> {
     with_writable_root(|| std::fs::write(ARM_FILE, ""))
 }
 
+/// Whether the next boot would come up in dwindle.
+pub fn armed() -> bool {
+    Path::new(ARM_FILE).exists()
+}
+
 pub fn reboot() -> ! {
     leave(libc::RB_AUTOBOOT)
 }

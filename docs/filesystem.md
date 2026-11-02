@@ -135,5 +135,6 @@ Not storage, but what dwindle hands to and reads from the kernel:
 ## Writes from the shell
 
 `write PATH VALUE` and SFTP write anywhere, as root. `screen dump PATH`
-writes a PGM wherever it's told. These aren't fixed paths, but they are
+writes a PGM wherever it's told (without `PATH` it goes to stdout, for the other
+end of an SSH connection). These aren't fixed paths, but they are
 how files like `screen.pgm` end up on `/var/local`.

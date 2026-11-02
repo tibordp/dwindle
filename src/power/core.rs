@@ -181,8 +181,7 @@ pub struct Core {
 }
 
 impl Core {
-    /// `can_sleep` is false when something else owns the system (dwindle
-    /// running hosted under stock).
+    /// `can_sleep` is false in a build without the `sleep` feature.
     pub fn new(now: Duration, policy: Policy, can_sleep: bool) -> Core {
         Core {
             policy,
@@ -291,7 +290,7 @@ impl Core {
     /// `wake_after` wake fully again after that long.
     pub fn request_sleep(&mut self, now: Duration, wake_after: Option<Duration>) -> Result<(), String> {
         if !self.can_sleep {
-            return Err("this system doesn't sleep: stock owns it".into());
+            return Err("this build doesn't sleep".into());
         }
         let critical: Vec<&str> = self.holds.values().filter(|h| h.needs.critical).map(|h| h.name.as_str()).collect();
         if !critical.is_empty() {
@@ -657,7 +656,7 @@ mod tests {
     }
 
     #[test]
-    fn hosted_never_sleeps() {
+    fn a_build_without_sleep_never_sleeps() {
         let mut core = Core::new(s(0), policy(), false);
         assert!(core.request_sleep(s(0), None).is_err());
         assert_eq!(core.plan(s(10_000)).sleep, None);

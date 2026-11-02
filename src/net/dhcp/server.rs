@@ -9,31 +9,16 @@ use tokio::net::UdpSocket;
 
 use super::{ACK, BOOTREPLY, BOOTREQUEST, CLIENT_PORT, DISCOVER, Message, NAK, OFFER, REQUEST, SERVER_PORT, socket};
 use crate::log;
-use crate::net::{self, HOST_IP, KINDLE_IP, NETMASK};
+use crate::net::{HOST_IP, KINDLE_IP, NETMASK};
 
 const LEASE_SECS: u32 = 24 * 3600;
 
-/// Serves DHCP on `ifname` forever, binding again whenever the USB stack
-/// is reloaded (the socket is tied to the interface that existed when it
-/// was bound).
-pub async fn serve(ifname: &str) {
-    loop {
-        let reloaded = net::USB_RELOADED.notified();
-        let result = match socket(ifname, SERVER_PORT) {
-            Ok(socket) => {
-                log!("dhcp: serving {HOST_IP} on {ifname}");
-                tokio::select! {
-                    result = answer(&socket) => result,
-                    () = reloaded => continue,
-                }
-            }
-            Err(e) => Err(e),
-        };
-        if let Err(e) = result {
-            log!("dhcp: {e}; waiting for {ifname} to be reloaded");
-            net::USB_RELOADED.notified().await;
-        }
-    }
+/// Serves DHCP on `ifname`. The socket is tied to the interface as it is now,
+/// so this has to start again when the interface is made anew.
+pub async fn serve(ifname: &str) -> io::Result<()> {
+    let socket = socket(ifname, SERVER_PORT)?;
+    log!("dhcp: serving {HOST_IP} on {ifname}");
+    answer(&socket).await
 }
 
 async fn answer(socket: &UdpSocket) -> io::Result<()> {

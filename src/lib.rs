@@ -16,6 +16,7 @@
 //! - `ui`: the E Ink panel, fonts, the touchscreen, and the framework
 //!   screen apps run in; `apps`: the apps, as tasks. `changes` tells them
 //!   when what they show changed.
+//! - `service`: the table of what runs in the background, and the way down.
 //! - `admin`: the shell, carried by SSH (with SFTP).
 
 pub mod admin;
@@ -23,6 +24,7 @@ pub mod apps;
 pub mod changes;
 pub mod net;
 pub mod power;
+pub mod service;
 pub mod settings;
 pub mod sys;
 pub mod ui;

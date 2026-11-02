@@ -121,9 +121,7 @@ pub(crate) struct Controller<B: Backend> {
     handle: Handle,
     fire: HashMap<u64, oneshot::Sender<Wake>>,
     steps: Vec<(String, Arc<dyn Step>)>,
-    /// Whether this controller owns the frontlight (it doesn't hosted).
-    owns_light: bool,
-    /// As last set; hosted, the CPU is left alone.
+    /// As last set.
     fast_cpu: Option<bool>,
     preference: u32,
     light: Option<u32>,
@@ -135,9 +133,8 @@ pub(crate) struct Controller<B: Backend> {
 }
 
 impl<B: Backend> Controller<B> {
-    /// `owner` is false when running hosted: the light is only set when
-    /// asked to. `can_sleep` is whether the system may suspend at all.
-    pub fn new(backend: B, clock: Arc<dyn Fn() -> Duration + Send + Sync>, policy: Policy, owner: bool, can_sleep: bool) -> (Controller<B>, Handle) {
+    /// `can_sleep` is whether the system may suspend at all.
+    pub fn new(backend: B, clock: Arc<dyn Fn() -> Duration + Send + Sync>, policy: Policy, can_sleep: bool) -> (Controller<B>, Handle) {
         let (tx, rx) = mpsc::channel();
         let handle = Handle { tx: Some(tx), clock, ids: Arc::default(), shared: Arc::default() };
         let core = Core::new(backend.now(), policy, can_sleep);
@@ -149,7 +146,6 @@ impl<B: Backend> Controller<B> {
             handle: handle.clone(),
             fire: HashMap::new(),
             steps: Vec::new(),
-            owns_light: owner,
             fast_cpu: None,
             preference,
             light: None,
@@ -175,11 +171,11 @@ impl<B: Backend> Controller<B> {
             }
             self.set_light(if self.steps_down { Light::Off } else { plan.light });
             self.handle.shared.low_latency.store(plan.low_latency, Ordering::Relaxed);
-            if self.owns_light && self.fast_cpu != Some(plan.fast_cpu) {
+            if self.fast_cpu != Some(plan.fast_cpu) {
                 self.backend.set_fast_cpu(plan.fast_cpu);
                 self.fast_cpu = Some(plan.fast_cpu);
             }
-            if self.owns_light && std::mem::take(&mut self.led_stale) {
+            if std::mem::take(&mut self.led_stale) {
                 let led = Led::for_supply(self.backend.usb_power(), &self.backend.battery_status());
                 self.backend.set_led(led);
             }
@@ -234,12 +230,8 @@ impl<B: Backend> Controller<B> {
             }
             Msg::Light(level) => {
                 self.preference = level;
-                if self.owns_light {
-                    // Setting the light is someone being here.
-                    self.core.activity(now);
-                } else {
-                    self.backend.set_light(level);
-                }
+                // Setting the light is someone being here.
+                self.core.activity(now);
             }
             Msg::Policy(policy) => self.core.policy = policy,
             Msg::Step(name, step) => self.steps.push((name, step)),
@@ -263,9 +255,6 @@ impl<B: Backend> Controller<B> {
     }
 
     fn set_light(&mut self, light: Light) {
-        if !self.owns_light {
-            return;
-        }
         let level = match light {
             Light::On => self.preference,
             Light::Dim => self.preference / 4,

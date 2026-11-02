@@ -14,7 +14,6 @@
 #   scripts/kindle.sh recovery-leave         build, install the main build, reboot into it
 #
 # Through stock:
-#   scripts/kindle.sh hosted [args]    build, copy to /tmp on the Kindle, run with --hosted
 #   scripts/kindle.sh ssh [cmd]        shell on the Kindle
 #   scripts/kindle.sh log              print the last PID 1 boot log
 #   scripts/kindle.sh install          put /sbin/dwindle, the waveform and the shim on the rootfs
@@ -119,11 +118,6 @@ case "$cmd" in
         r arm
         r reboot || true
         wait_for_dwindle
-        ;;
-    hosted)
-        build
-        k 'cat > /tmp/dwindle && chmod +x /tmp/dwindle' < "$BIN"
-        k /tmp/dwindle --hosted "$@"
         ;;
     ssh) k "$@" ;;
     log) k 'cat /var/local/dwindle/boot.log' ;;
