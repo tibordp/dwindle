@@ -137,7 +137,10 @@ enum Asking {
     Problem(String),
 }
 
-struct Settings;
+struct Settings {
+    /// The page it opens on, if not the first.
+    start: Option<Page>,
+}
 
 #[derive(Default)]
 struct State {
@@ -194,28 +197,36 @@ fn scan() -> Task<Msg> {
     Task::future(async { Msg::Scanned(wifi::scan().await.map(found).map_err(|e| e.to_string())) })
 }
 
+/// Goes to `page`, and what to start for it, if anything.
+fn open(s: &mut State, page: Page) -> Option<Task<Msg>> {
+    let scans = page == Page::Wifi && wifi::status() != wifi::Status::Off;
+    s.input = match &page {
+        Page::Edit(field) => field.current(),
+        _ => String::new(),
+    };
+    s.show_passphrase = false;
+    s.stack.push(page);
+    scans.then(|| {
+        s.scanning = true;
+        scan()
+    })
+}
+
 impl Component for Settings {
     type State = State;
     type Msg = Msg;
     type Out = Request;
 
-    fn mount(&self, _: &mut State) -> Task<Msg> {
-        look()
+    fn mount(&self, s: &mut State) -> Task<Msg> {
+        let scan = self.start.clone().and_then(|page| open(s, page));
+        Task::batch(scan.into_iter().chain([look()]))
     }
 
     fn update(&self, s: &mut State, msg: Msg) -> Update<Msg, Request> {
         match msg {
             Msg::Open(page) => {
-                let scans = page == Page::Wifi && wifi::status() != wifi::Status::Off;
-                s.input = match &page {
-                    Page::Edit(field) => field.current(),
-                    _ => String::new(),
-                };
-                s.show_passphrase = false;
-                s.stack.push(page);
-                if scans {
-                    s.scanning = true;
-                    return Update::task(scan());
+                if let Some(scan) = open(s, page) {
+                    return Update::task(scan);
                 }
             }
             Msg::Back => {
@@ -343,7 +354,7 @@ impl Component for Settings {
             Asking::Forget(ssid) => {
                 dialog(format!("It won't join {ssid} again until you give it the passphrase.")).title("Forget this network?").button("Keep", Msg::Dismiss).primary("Forget", Msg::Forget(ssid.clone()))
             }
-            Asking::Eject(mode) => dialog("If it's on a computer, eject it there first, or the computer could lose what it's writing.")
+            Asking::Eject(mode) => dialog(EJECT_FIRST)
                 .title("Stop being a drive?")
                 .button("Wait", Msg::Dismiss)
                 .primary("Stop", Msg::SetUsb(*mode)),
@@ -371,7 +382,10 @@ fn root_page() -> Element<Msg> {
     ])
 }
 
-fn usb_title(mode: usb::Mode) -> &'static str {
+/// Why to wait before taking a drive away from a computer.
+pub(super) const EJECT_FIRST: &str = "If it's on a computer, eject it there first, or the computer could lose what it's writing.";
+
+pub(super) fn usb_title(mode: usb::Mode) -> &'static str {
     match mode {
         usb::Mode::Network => "Network",
         usb::Mode::Drive => "Drive",
@@ -543,5 +557,11 @@ fn device_page() -> Element<Msg> {
 }
 
 pub fn root() -> Element<Request> {
-    component(Settings)
+    component(Settings { start: None })
+}
+
+/// Opens on the Wi-Fi page, with the rest of the app behind it.
+#[cfg(not(feature = "persistence"))]
+pub fn wifi_root() -> Element<Request> {
+    component(Settings { start: Some(Page::Wifi) })
 }

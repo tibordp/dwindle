@@ -50,6 +50,8 @@ pub enum Icon {
     Plus,
     Equals,
     Backspace,
+    Play,
+    Restart,
 }
 
 /// Pixels per em, about three quarters of which the icons fill: on a button, and
@@ -95,6 +97,8 @@ impl Icon {
             Icon::Plus => glyphs::PLUS,
             Icon::Equals => glyphs::EQUAL,
             Icon::Backspace => glyphs::BACKSPACE,
+            Icon::Play => glyphs::PLAYER_PLAY,
+            Icon::Restart => glyphs::REFRESH,
         })
     }
 
@@ -116,17 +120,24 @@ impl Icon {
 /// Pixels per em of the icon on an [`AppTile`], and the height it's given.
 const TILE_SIZE: f32 = 120.0;
 const TILE_ICON: i32 = 100;
+/// The same for a boxed one, with a line more to fit.
+const BOXED_SIZE: f32 = BUTTON_SIZE;
+const BOXED_ICON: i32 = 72;
+const DETAIL: f32 = 28.0;
 
 /// An app to open: an icon over its name, with nothing around them until it's
 /// pressed. It's as wide as it's given.
 pub struct AppTile<M> {
     icon: Icon,
     label: String,
+    detail: Option<String>,
+    boxed: bool,
+    primary: bool,
     on_press: Option<M>,
 }
 
 pub fn app_tile<M: Clone + Send + 'static>(icon: Icon, label: impl Into<String>) -> AppTile<M> {
-    AppTile { icon, label: label.into(), on_press: None }
+    AppTile { icon, label: label.into(), detail: None, boxed: false, primary: false, on_press: None }
 }
 
 impl<M: Clone + Send + 'static> AppTile<M> {
@@ -134,12 +145,36 @@ impl<M: Clone + Send + 'static> AppTile<M> {
         self.on_press = Some(msg);
         self
     }
+
+    /// A line under the name: how it stands, say. One line, whatever it says, so that
+    /// the tile stays the same size as it changes.
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    /// With a border and a smaller icon: for an action, not an app.
+    pub fn boxed(mut self) -> Self {
+        self.boxed = true;
+        self
+    }
+
+    /// Filled in: the one to go for.
+    pub fn primary(mut self) -> Self {
+        self.primary = true;
+        self
+    }
+
+    fn icon_size(&self) -> (f32, i32) {
+        if self.boxed { (BOXED_SIZE, BOXED_ICON) } else { (TILE_SIZE, TILE_ICON) }
+    }
 }
 
 #[derive(Default)]
 struct TileState {
     press: Press,
     label: Option<TextLayout>,
+    detail: Option<TextLayout>,
 }
 
 impl<M: Clone + Send + 'static> Widget<M> for AppTile<M> {
@@ -153,26 +188,45 @@ impl<M: Clone + Send + 'static> Widget<M> for AppTile<M> {
 
     fn layout(&self, tree: &mut Tree, cx: &mut LayoutCx, c: Constraints) -> Size {
         let s: &mut TileState = tree.state_mut();
-        let (_, ink) = colours(s.press.shown, false);
-        let width = c.bounded_width().unwrap_or(TILE_ICON + 2 * theme::SPACE_L);
-        let style = TextStyle { grey: ink, ..theme::small() };
-        let label = cx.fonts.layout(&[Span::new(&self.label, style)], Some((width - 2 * theme::SPACE_XS) as f32), Some(1));
-        let height = TILE_ICON + label.height() + 3 * theme::SPACE_S;
+        let (_, ink) = colours(s.press.shown, self.primary);
+        let (_, icon) = self.icon_size();
+        let width = c.bounded_width().unwrap_or(icon + 2 * theme::SPACE_L);
+        let room = Some((width - 2 * theme::SPACE_XS) as f32);
+        let style = TextStyle { grey: ink, bold: self.boxed, ..theme::small() };
+        let label = cx.fonts.layout(&[Span::new(&self.label, style)], room, Some(1));
+        let mut height = icon + label.height() + 3 * theme::SPACE_S;
         s.label = Some(label);
+        s.detail = self.detail.as_ref().map(|detail| {
+            let quiet = if ink == theme::INK { theme::DARK } else { theme::LIGHT };
+            let style = TextStyle { grey: quiet, ..TextStyle::new(FontClass::Sans, DETAIL) };
+            cx.fonts.layout(&[Span::new(detail, style)], room, Some(1))
+        });
+        if let Some(detail) = &s.detail {
+            height += detail.height();
+        }
         c.constrain(Size::new(width, height))
     }
 
     fn paint(&self, tree: &Tree, cx: &mut PaintCx, p: &mut Painter) {
         let s: &TileState = tree.state();
         let r = Rect::new(0, 0, tree.size.w, tree.size.h);
-        let (fill, ink) = colours(s.press.shown, false);
+        let (fill, ink) = colours(s.press.shown, self.primary);
         p.fill_rounded(r, theme::RADIUS, fill);
+        if self.boxed {
+            p.stroke_rounded(r, theme::RADIUS, theme::BORDER, theme::INK);
+        }
         if cx.shows_focus(tree.id) {
             p.stroke_rounded(r, theme::RADIUS, theme::FOCUS, theme::INK);
         }
-        self.icon.draw(cx.fonts, p, Point::new(r.w / 2, theme::SPACE_S + TILE_ICON / 2), TILE_SIZE, ink);
+        let (size, icon) = self.icon_size();
+        self.icon.draw(cx.fonts, p, Point::new(r.w / 2, theme::SPACE_S + icon / 2), size, ink);
+        let mut y = icon + 2 * theme::SPACE_S;
         if let Some(label) = &s.label {
-            cx.fonts.draw(p, label, Point::new((r.w - label.width()) / 2, TILE_ICON + 2 * theme::SPACE_S));
+            cx.fonts.draw(p, label, Point::new((r.w - label.width()) / 2, y));
+            y += label.height();
+        }
+        if let Some(detail) = &s.detail {
+            cx.fonts.draw(p, detail, Point::new((r.w - detail.width()) / 2, y));
         }
     }
 

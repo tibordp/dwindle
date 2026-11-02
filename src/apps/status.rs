@@ -34,15 +34,20 @@ struct Page {
 impl Page {
     fn read(&mut self) {
         self.lines = lines();
-        self.log = crate::sys::log::recent(LOG_LINES)
-            .into_iter()
-            // "[   12.345] text" -> "12.345 text": the padding costs a fifth of the width.
-            .map(|line| match line.strip_prefix('[').and_then(|l| l.split_once(']')) {
-                Some((time, text)) => format!("{}{text}", time.trim()),
-                None => line,
-            })
-            .collect();
+        self.log = recent_log();
     }
+}
+
+/// The end of the log, as much as could fit on a screen.
+pub(super) fn recent_log() -> Vec<String> {
+    crate::sys::log::recent(LOG_LINES)
+        .into_iter()
+        // "[   12.345] text" -> "12.345 text": the padding costs a fifth of the width.
+        .map(|line| match line.strip_prefix('[').and_then(|l| l.split_once(']')) {
+            Some((time, text)) => format!("{}{text}", time.trim()),
+            None => line,
+        })
+        .collect()
 }
 
 /// The next half minute, or a change, whichever comes first.

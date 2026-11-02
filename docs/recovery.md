@@ -21,7 +21,7 @@ feature, new or existing. If so, it has to manage without whatever's left out.
 | Feature | Without it |
 |---|---|
 | `persistence` | `/var/local` isn't mounted. Settings live in memory, at their defaults. The log is memory and the kernel's. No entropy seed, and no `authorized_keys`. |
-| `apps` | Only the status page and settings. No launcher, Sketch, showcase, calculator, calendar, notes, QR codes or Snake. |
+| `apps` | Only its home page, the status page and settings. No launcher, Sketch, showcase, calculator, calendar, notes, QR codes or Snake. |
 | `sleep` | It never suspends. |
 | `timezones` | Everything's UTC, and the tz database isn't in the binary. |
 
@@ -68,6 +68,15 @@ reformats it if that fails. So diags can't be counted on to boot.
 
 So there's a recovery of Amazon's below ours, which doesn't depend on anything of
 ours. This is from its strings and the boot log, not from reading the code.
+
+## The home page
+
+What it opens on, to read from across the room and act on with no computer: the
+password and how to log in, the USB and Wi-Fi addresses, then tiles for what to do
+next. `Boot dwindle` arms and reboots, `Restart recovery` reboots without arming, and
+`Power off` arms and turns off, each after asking. `USB` changes what the port is on the
+spot, `Wi-Fi` and `Settings` open those pages. The log fills what's left. Everything's a
+fixed size, so nothing moves as what it shows changes.
 
 ## Getting in
 

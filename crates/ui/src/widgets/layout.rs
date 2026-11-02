@@ -5,7 +5,7 @@ use std::any::Any;
 
 use crate::geom::{Point, Rect};
 use crate::input::{Touch, TouchPhase};
-use crate::surface::Painter;
+use crate::surface::{Grey, Painter};
 use crate::theme;
 use crate::widget::{
     Constraints, Element, Event, EventCx, LayoutCx, PaintCx, Size, Status, Tree, UNBOUNDED, Widget, for_me,
@@ -225,6 +225,41 @@ impl<M: 'static> Widget<M> for Corner<M> {
         let over = layout_child(&self.children[1], &mut tree.children[1], cx, Constraints::loose(size));
         tree.children[1].offset = Point::new(size.w - over.w - theme::SPACE_M, theme::SPACE_M);
         size
+    }
+}
+
+/// Something on a filled background: what's in it has to be drawn to show up on that.
+pub struct Panel<M> {
+    child: [Element<M>; 1],
+    fill: Grey,
+}
+
+/// On ink, unless it's told otherwise.
+pub fn panel<M: 'static>(child: impl Into<Element<M>>) -> Panel<M> {
+    Panel { child: [child.into()], fill: theme::INK }
+}
+
+impl<M: 'static> Panel<M> {
+    pub fn fill(mut self, fill: Grey) -> Self {
+        self.fill = fill;
+        self
+    }
+}
+
+impl<M: 'static> Widget<M> for Panel<M> {
+    fn children(&self) -> &[Element<M>] {
+        &self.child
+    }
+
+    fn layout(&self, tree: &mut Tree, cx: &mut LayoutCx, c: Constraints) -> Size {
+        let size = layout_child(&self.child[0], &mut tree.children[0], cx, c);
+        tree.children[0].offset = Point::default();
+        c.constrain(size)
+    }
+
+    fn paint(&self, tree: &Tree, cx: &mut PaintCx, p: &mut Painter) {
+        p.fill_rounded(Rect::new(0, 0, tree.size.w, tree.size.h), theme::RADIUS, self.fill);
+        paint_child(&self.child[0], &tree.children[0], cx, p);
     }
 }
 

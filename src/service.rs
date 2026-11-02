@@ -50,7 +50,7 @@ impl Exit {
         match self {
             Exit::PowerOff => "Powered off",
             Exit::Reboot if sys::armed() => "Restarting",
-            Exit::Reboot => "Restarting into stock",
+            Exit::Reboot => "Restarting into recovery",
         }
     }
 }

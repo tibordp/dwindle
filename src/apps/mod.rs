@@ -11,6 +11,8 @@ mod launcher;
 mod notes;
 #[cfg(feature = "apps")]
 mod qr;
+#[cfg(not(feature = "persistence"))]
+mod recovery;
 mod settings;
 mod sheet;
 #[cfg(feature = "apps")]
@@ -55,6 +57,11 @@ pub fn shell() -> Shell {
         let others: Vec<(&'static str, &'static str, Icon)> = apps.iter().map(|a| (a.name, a.label, a.icon)).collect();
         let root = Box::new(move || launcher::root(others.clone()));
         apps.insert(0, App { name: launcher::NAME, label: "Apps", icon: Icon::Home, root, asleep: Asleep::Screen, hidden: Hidden::Keep });
+    }
+    #[cfg(not(feature = "persistence"))]
+    {
+        apps.insert(0, App { name: "home", label: "Recovery", icon: Icon::Home, root: Box::new(recovery::root), asleep: Asleep::Screen, hidden: Hidden::Stop });
+        apps.push(App { name: recovery::WIFI, label: "Wi-Fi", icon: Icon::Wifi { on: true, connected: true }, root: Box::new(settings::wifi_root), asleep: Asleep::Screen, hidden: Hidden::Stop });
     }
     Shell {
         apps,

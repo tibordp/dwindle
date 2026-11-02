@@ -27,9 +27,11 @@ minus
 moon
 notes
 pencil
+player-play
 plus
 power
 qrcode
+refresh
 server
 settings
 sun

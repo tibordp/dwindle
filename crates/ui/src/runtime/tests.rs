@@ -1285,6 +1285,22 @@ mod selecting {
     }
 
     #[test]
+    fn a_tile_stays_the_same_size_whatever_its_detail_says() {
+        use crate::widgets::{Icon, app_tile};
+        let tile = |detail: &str| -> Element<u32> { column([app_tile(Icon::Usb, "USB").detail(detail.to_owned()).boxed().primary().on_press(1).into(), button("Below").on_press(2).into()]).into() };
+        let mut ui = Ui::new(tile("Network"), 300, 800);
+        ui.render();
+        let short = ui.frame().pixels.clone();
+        ui.set_root(tile("something far too long to fit on one line of a tile like this one"));
+        ui.render();
+        assert_ne!(ui.frame().pixels, short);
+        // What's below hasn't moved: a press where it was still lands on it.
+        tap(&mut ui, 30, 240, Duration::ZERO);
+        ui.tick(LONG);
+        assert_eq!(ui.output(), [2]);
+    }
+
+    #[test]
     fn a_selection_holds_a_tail_still() {
         fn log(lines: &[&str]) -> Tail {
             tail(lines.iter().map(|l| l.to_string()), theme::body()).selectable()

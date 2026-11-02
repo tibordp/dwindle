@@ -61,7 +61,7 @@ commands:
   cpu [GOVERNOR]      CPU frequency and governor (ondemand, powersave, ...)
   usb [network|drive|serial|charge]
                       what the USB port is, or change it, for now and whenever the
-                      cable goes in: a network; a drive showing stock's user store; a
+                      cable goes in: a network; a drive showing the user store; a
                       serial port with this shell on it; or nothing but charging. A
                       drive that's been ejected comes back when the cable's pulled, or
                       by choosing it again. (A session over USB ends.)
@@ -109,8 +109,8 @@ commands:
   install             replace /sbin/dwindle with the binary on stdin
                       (ssh kindle install < target/.../dwindle)
   arm                 boot dwindle once more on the next boot
-  reboot              reboot (into stock unless armed)
-  poweroff            turn off; the power button starts it again (into stock
+  reboot              reboot (into recovery unless armed)
+  poweroff            turn off; the power button starts it again (into recovery
                       unless armed)
   help                this text
 
