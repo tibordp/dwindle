@@ -57,8 +57,10 @@ pub fn mknod(path: &str, block: bool, major: u32, minor: u32) -> io::Result<()> 
     }
 }
 
+/// Sets a sysctl. It's written as a line, as writing nothing leaves an empty value
+/// unset.
 pub fn sysctl(name: &str, value: &str) -> io::Result<()> {
-    std::fs::write(format!("/proc/sys/{name}"), value)
+    std::fs::write(format!("/proc/sys/{name}"), format!("{value}\n"))
 }
 
 /// Loads a kernel module from a file. `init_module` takes the image from

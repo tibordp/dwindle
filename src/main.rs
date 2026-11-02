@@ -153,8 +153,10 @@ fn boot() {
         }
     }
 
-    // A crashed PID 1 must reboot rather than hang.
-    for (name, value) in [("kernel/panic", "10"), ("kernel/panic_on_oops", "1"), ("kernel/hotplug", "")] {
+    // A crashed PID 1 must reboot rather than hang. Modules are ours to load: left
+    // to itself, the kernel runs stock's modprobe for an interface that isn't there,
+    // and its alias brings back the USB gadget unloaded for a sleep.
+    for (name, value) in [("kernel/panic", "10"), ("kernel/panic_on_oops", "1"), ("kernel/hotplug", ""), ("kernel/modprobe", "")] {
         if let Err(e) = sys::sysctl(name, value) {
             log!("sysctl {name}: {e}");
         }
