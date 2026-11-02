@@ -1,13 +1,15 @@
-//! Icons, drawn as strokes so they need no font, and buttons showing one.
+//! Icons, from the icon font, and the things that show one. The font holds only
+//! what's listed in scripts/icons.sh.
 
 use std::any::Any;
-use std::f32::consts::PI;
 
 use crate::geom::{Point, Rect};
 use crate::surface::{Grey, Painter};
+use crate::text::{FontClass, Fonts, Span, TextLayout, TextStyle};
 use crate::theme;
 use crate::widget::{Constraints, Event, EventCx, LayoutCx, PaintCx, Size, Status, Tree, Widget, for_me};
 use crate::widgets::controls::{Press, colours};
+use crate::widgets::icon_glyphs as glyphs;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
@@ -17,85 +19,150 @@ pub enum Icon {
     Gear,
     Power,
     Back,
-    /// A pen stroke this wide.
+    /// A pen stroke this wide, drawn at that width.
     Pen(i32),
     Eraser,
     Trash,
+    /// A heartbeat's trace.
+    Pulse,
+    /// Four small squares.
+    Squares,
+    Pencil,
+    Sun,
+    Moon,
+    Clock,
+    World,
+    Server,
+    Tablet,
+    Tag,
+    Battery,
+    Usb,
+    Info,
 }
 
-const STROKE: i32 = 5;
+/// Pixels per em, about three quarters of which the icons fill: on a button, and
+/// in a row of a list.
+const BUTTON_SIZE: f32 = 72.0;
+pub(super) const ROW_SIZE: f32 = 60.0;
 
-/// Points along an arc around `c`, `a0` to `a1` radians clockwise from up.
-fn arc(p: &mut Painter, c: Point, r: f32, a0: f32, a1: f32, ink: Grey) {
-    const STEPS: i32 = 12;
-    let at = |a: f32| Point::new(c.x + (r * a.sin()).round() as i32, c.y - (r * a.cos()).round() as i32);
-    for i in 0..STEPS {
-        let (t0, t1) = (i as f32 / STEPS as f32, (i + 1) as f32 / STEPS as f32);
-        p.line(at(a0 + (a1 - a0) * t0), at(a0 + (a1 - a0) * t1), STROKE, ink);
+impl Icon {
+    fn glyph(self) -> Option<char> {
+        Some(match self {
+            Icon::Home => glyphs::HOME,
+            Icon::Wifi { on: false, .. } => glyphs::WIFI_OFF,
+            Icon::Wifi { connected: true, .. } => glyphs::WIFI,
+            Icon::Wifi { .. } => glyphs::WIFI_1,
+            Icon::Gear => glyphs::SETTINGS,
+            Icon::Power => glyphs::POWER,
+            Icon::Back => glyphs::CHEVRON_LEFT,
+            Icon::Pen(_) => return None,
+            Icon::Eraser => glyphs::ERASER,
+            Icon::Trash => glyphs::TRASH,
+            Icon::Pulse => glyphs::ACTIVITY,
+            Icon::Squares => glyphs::LAYOUT_GRID,
+            Icon::Pencil => glyphs::PENCIL,
+            Icon::Sun => glyphs::SUN,
+            Icon::Moon => glyphs::MOON,
+            Icon::Clock => glyphs::CLOCK,
+            Icon::World => glyphs::WORLD,
+            Icon::Server => glyphs::SERVER,
+            Icon::Tablet => glyphs::DEVICE_TABLET,
+            Icon::Tag => glyphs::TAG,
+            Icon::Battery => glyphs::BATTERY_2,
+            Icon::Usb => glyphs::USB,
+            Icon::Info => glyphs::INFO_CIRCLE,
+        })
+    }
+
+    /// Draws it around `c`, `size` pixels per em.
+    pub(super) fn draw(self, fonts: &mut Fonts, p: &mut Painter, c: Point, size: f32, ink: Grey) {
+        let Some(glyph) = self.glyph() else {
+            if let Icon::Pen(width) = self {
+                let reach = (size / 4.0) as i32;
+                p.line(Point::new(c.x - reach, c.y + reach), Point::new(c.x + reach, c.y - reach), width, ink);
+            }
+            return;
+        };
+        let style = TextStyle { grey: ink, ..TextStyle::new(FontClass::Icons, size) };
+        let text = fonts.layout(&[Span::new(glyph.to_string(), style)], None, Some(1));
+        fonts.draw(p, &text, Point::new(c.x - text.width() / 2, c.y - text.height() / 2));
     }
 }
 
-impl Icon {
-    /// Draws it around `c`, about 56 px across.
-    fn draw(self, p: &mut Painter, c: Point, ink: Grey) {
-        let at = |x: i32, y: i32| Point::new(c.x + x, c.y + y);
-        match self {
-            Icon::Home => {
-                p.line(at(-26, 0), at(0, -24), STROKE, ink);
-                p.line(at(0, -24), at(26, 0), STROKE, ink);
-                p.line(at(-18, -6), at(-18, 24), STROKE, ink);
-                p.line(at(18, -6), at(18, 24), STROKE, ink);
-                p.line(at(-18, 24), at(18, 24), STROKE, ink);
-            }
-            Icon::Wifi { on, connected } => {
-                let base = at(0, 20);
-                p.fill_rounded(Rect::new(base.x - 4, base.y - 4, 8, 8), 4, ink);
-                let radii: &[f32] = if connected || !on { &[16.0, 30.0, 44.0] } else { &[16.0] };
-                for &r in radii {
-                    arc(p, base, r, -PI / 4.0, PI / 4.0, ink);
-                }
-                if !on {
-                    p.line(at(-24, -24), at(24, 24), STROKE, ink);
-                }
-            }
-            Icon::Gear => {
-                arc(p, c, 10.0, 0.0, 2.0 * PI, ink);
-                arc(p, c, 20.0, 0.0, 2.0 * PI, ink);
-                for i in 0..8 {
-                    let a = i as f32 * PI / 4.0;
-                    let spoke = |r: f32| Point::new(c.x + (r * a.sin()).round() as i32, c.y - (r * a.cos()).round() as i32);
-                    p.line(spoke(20.0), spoke(28.0), STROKE + 3, ink);
-                }
-            }
-            Icon::Power => {
-                arc(p, c, 24.0, PI / 5.0, 2.0 * PI - PI / 5.0, ink);
-                p.line(at(0, -30), at(0, -4), STROKE, ink);
-            }
-            Icon::Back => {
-                p.line(at(10, -22), at(-12, 0), STROKE + 1, ink);
-                p.line(at(-12, 0), at(10, 22), STROKE + 1, ink);
-            }
-            Icon::Pen(width) => p.line(at(-18, 18), at(18, -18), width, ink),
-            Icon::Eraser => {
-                // A block on a slant, with its tip marked off.
-                let (a, b, c2, d) = (at(-26, 4), at(-4, -24), at(26, 0), at(4, 28));
-                for (from, to) in [(a, b), (b, c2), (c2, d), (d, a)] {
-                    p.line(from, to, STROKE, ink);
-                }
-                p.line(at(-11, 16), at(11, -12), STROKE, ink);
-            }
-            Icon::Trash => {
-                p.line(at(-24, -16), at(24, -16), STROKE, ink);
-                p.line(at(-9, -16), at(-9, -25), STROKE, ink);
-                p.line(at(-9, -25), at(9, -25), STROKE, ink);
-                p.line(at(9, -25), at(9, -16), STROKE, ink);
-                p.line(at(-17, -16), at(-13, 26), STROKE, ink);
-                p.line(at(-13, 26), at(13, 26), STROKE, ink);
-                p.line(at(13, 26), at(17, -16), STROKE, ink);
-                p.line(at(-5, -6), at(-4, 16), STROKE - 1, ink);
-                p.line(at(5, -6), at(4, 16), STROKE - 1, ink);
-            }
+/// Pixels per em of the icon on an [`AppTile`], and the height it's given.
+const TILE_SIZE: f32 = 120.0;
+const TILE_ICON: i32 = 100;
+
+/// An app to open: an icon over its name, with nothing around them until it's
+/// pressed. It's as wide as it's given.
+pub struct AppTile<M> {
+    icon: Icon,
+    label: String,
+    on_press: Option<M>,
+}
+
+pub fn app_tile<M: Clone + Send + 'static>(icon: Icon, label: impl Into<String>) -> AppTile<M> {
+    AppTile { icon, label: label.into(), on_press: None }
+}
+
+impl<M: Clone + Send + 'static> AppTile<M> {
+    pub fn on_press(mut self, msg: M) -> Self {
+        self.on_press = Some(msg);
+        self
+    }
+}
+
+#[derive(Default)]
+struct TileState {
+    press: Press,
+    label: Option<TextLayout>,
+}
+
+impl<M: Clone + Send + 'static> Widget<M> for AppTile<M> {
+    fn state(&self) -> Box<dyn Any + Send> {
+        Box::new(TileState::default())
+    }
+
+    fn focusable(&self) -> bool {
+        self.on_press.is_some()
+    }
+
+    fn layout(&self, tree: &mut Tree, cx: &mut LayoutCx, c: Constraints) -> Size {
+        let s: &mut TileState = tree.state_mut();
+        let (_, ink) = colours(s.press.shown, false);
+        let width = c.bounded_width().unwrap_or(TILE_ICON + 2 * theme::SPACE_L);
+        let style = TextStyle { grey: ink, ..theme::small() };
+        let label = cx.fonts.layout(&[Span::new(&self.label, style)], Some((width - 2 * theme::SPACE_XS) as f32), Some(1));
+        let height = TILE_ICON + label.height() + 3 * theme::SPACE_S;
+        s.label = Some(label);
+        c.constrain(Size::new(width, height))
+    }
+
+    fn paint(&self, tree: &Tree, cx: &mut PaintCx, p: &mut Painter) {
+        let s: &TileState = tree.state();
+        let r = Rect::new(0, 0, tree.size.w, tree.size.h);
+        let (fill, ink) = colours(s.press.shown, false);
+        p.fill_rounded(r, theme::RADIUS, fill);
+        if cx.shows_focus(tree.id) {
+            p.stroke_rounded(r, theme::RADIUS, theme::FOCUS, theme::INK);
         }
+        self.icon.draw(cx.fonts, p, Point::new(r.w / 2, theme::SPACE_S + TILE_ICON / 2), TILE_SIZE, ink);
+        if let Some(label) = &s.label {
+            cx.fonts.draw(p, label, Point::new((r.w - label.width()) / 2, TILE_ICON + 2 * theme::SPACE_S));
+        }
+    }
+
+    fn event(&self, tree: &mut Tree, cx: &mut EventCx<M>, event: &Event) -> Status {
+        if !for_me(cx) {
+            return Status::Ignored;
+        }
+        let size = tree.size;
+        let live = self.on_press.is_some();
+        let (status, fired) = tree.state_mut::<TileState>().press.event(size, live, cx, event);
+        if fired && let Some(msg) = &self.on_press {
+            cx.publish(msg.clone());
+        }
+        status
     }
 }
 
@@ -160,7 +227,7 @@ impl<M: Clone + Send + 'static> Widget<M> for IconButton<M> {
         let (border, ink) = if self.live() { (theme::INK, ink) } else { (theme::MID, theme::MID) };
         p.fill_rounded(r, theme::RADIUS, fill);
         p.stroke_rounded(r, theme::RADIUS, if cx.shows_focus(tree.id) { theme::FOCUS } else { theme::BORDER }, border);
-        self.icon.draw(p, Point::new(r.w / 2, r.h / 2), ink);
+        self.icon.draw(cx.fonts, p, Point::new(r.w / 2, r.h / 2), BUTTON_SIZE, ink);
     }
 
     fn event(&self, tree: &mut Tree, cx: &mut EventCx<M>, event: &Event) -> Status {

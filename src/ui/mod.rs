@@ -41,6 +41,7 @@ use dwindle_ui::runtime::Ui;
 use dwindle_ui::surface::Surface;
 use dwindle_ui::text::{FontClass, Fonts, Span, TextStyle};
 use dwindle_ui::widget::{Element, Phase};
+use dwindle_ui::widgets::Icon;
 use tokio::sync::{Notify, mpsc as tmpsc, oneshot};
 
 use self::display::Framebuffer;
@@ -74,7 +75,7 @@ pub enum Asleep {
     /// Its last picture.
     Leave,
     /// Something it paints when told [`Phase::Sleeping`]. The panel waits for that
-    /// before it's left alone, and on [`Phase::Waking`] for the app's usual self.
+    /// before it's left alone.
     Repaint,
 }
 
@@ -93,6 +94,7 @@ pub enum Hidden {
 pub struct App {
     /// What `app NAME` calls it by.
     pub name: &'static str,
+    pub icon: Icon,
     pub root: Box<dyn Fn() -> Element<Request> + Send>,
     pub asleep: Asleep,
     pub hidden: Hidden,
@@ -649,11 +651,9 @@ impl Host {
             }
             Msg::Resume => {
                 self.c.set_visible(self.zzz.0, false, Kind::Content);
-                if self.front_asleep() == Some(Asleep::Repaint) {
-                    self.tell_front(Input::Phase(Phase::Waking));
-                    if let Some(id) = self.front_id() {
-                        self.c.wait_for(&[id], now);
-                    }
+                self.tell_front(Input::Phase(Phase::Waking));
+                if let Some(id) = self.front_id() {
+                    self.c.wait_for(&[id], now);
                 }
                 self.c.release(now);
             }

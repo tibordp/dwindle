@@ -914,3 +914,43 @@ fn a_phase_reaches_components_all_the_way_down_and_what_they_do_with_it_shows() 
     ui.phase(Phase::Sleeping, now);
     assert_eq!(ui.output(), [20], "up through the parent");
 }
+
+#[test]
+fn an_app_tile_is_as_wide_as_its_column_and_opens_when_tapped() {
+    use crate::widgets::{Icon, Track, app_tile, grid};
+
+    let tiles = [1u32, 2, 3, 4, 5].map(|n| app_tile(Icon::Gear, format!("App {n}")).on_press(n).into());
+    let root: Element<u32> = grid([Track::Fr(1); 4], tiles).into();
+    let mut ui = Ui::new(root, 400, 800);
+    ui.render();
+    let now = Duration::ZERO;
+    let tap = |ui: &mut Ui<u32>, x, y| {
+        for phase in [TouchPhase::Down, TouchPhase::Up] {
+            ui.touch(Touch { finger: 1, at: Point::new(x, y), phase }, now);
+        }
+        ui.output()
+    };
+    assert_eq!(tap(&mut ui, 350, 20), [4], "the fourth of four columns");
+    assert_eq!(tap(&mut ui, 50, 250), [5], "the fifth wraps to the next row");
+}
+
+#[test]
+fn every_icon_is_centred_across_its_tile() {
+    use crate::widgets::{Icon, app_tile};
+
+    let on = |connected| Icon::Wifi { on: true, connected };
+    let icons = [
+        Icon::Home, on(true), on(false), Icon::Wifi { on: false, connected: false }, Icon::Gear, Icon::Power, Icon::Back, Icon::Pen(8), Icon::Eraser,
+        Icon::Trash, Icon::Pulse, Icon::Squares, Icon::Pencil, Icon::Sun, Icon::Moon, Icon::Clock, Icon::World, Icon::Server, Icon::Tablet, Icon::Tag,
+        Icon::Battery, Icon::Usb, Icon::Info,
+    ];
+    for icon in icons {
+        let root: Element<()> = app_tile(icon, "").into();
+        let mut ui = Ui::new(root, 300, 200);
+        ui.render();
+        let frame = ui.frame();
+        let inked: Vec<i32> = (0..300).filter(|&x| (0..200).any(|y| frame.get(x, y) < 128)).collect();
+        let (left, right) = (inked[0], inked[inked.len() - 1]);
+        assert!(((left + right) / 2 - 150).abs() <= 2, "{icon:?} is at {left}..{right}");
+    }
+}

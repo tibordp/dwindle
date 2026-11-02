@@ -76,6 +76,25 @@ impl Civil {
     }
 }
 
+impl Civil {
+    /// `Monday`.
+    pub fn weekday(&self) -> &'static str {
+        const NAMES: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+        // Sakamoto's method.
+        const OFFSETS: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+        let y = self.year - i32::from(self.month < 3);
+        let days = y + y / 4 - y / 100 + y / 400 + OFFSETS[self.month as usize - 1] + self.day as i32;
+        NAMES[days.rem_euclid(7) as usize]
+    }
+
+    /// `November`.
+    pub fn month_name(&self) -> &'static str {
+        const NAMES: [&str; 12] =
+            ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+        NAMES[self.month as usize - 1]
+    }
+}
+
 impl std::fmt::Display for Civil {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(
@@ -143,4 +162,19 @@ pub fn set_precise(t: Duration) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weekdays_and_months_have_their_names() {
+        let at = |year, month, day| Civil { year, month, day, hour: 0, minute: 0, second: 0 };
+        assert_eq!(at(2026, 11, 2).weekday(), "Monday");
+        assert_eq!(at(2026, 11, 2).month_name(), "November");
+        assert_eq!(at(1970, 1, 1).weekday(), "Thursday");
+        assert_eq!(at(2024, 2, 29).weekday(), "Thursday");
+        assert_eq!(at(2000, 3, 1).weekday(), "Wednesday");
+    }
 }

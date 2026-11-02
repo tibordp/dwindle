@@ -1,20 +1,51 @@
-//! The launcher: every other app, as a tile to open it with. The sheet's
-//! home button comes back here.
+//! The launcher: a clock over every other app, as tiles to open them with. The
+//! sheet's home button comes back here.
 
-use dwindle_ui::component::{Component, Update, component};
+use dwindle_ui::component::{Component, Phase, Task, Update, component};
 use dwindle_ui::text::{FontClass, TextStyle};
 use dwindle_ui::theme;
 use dwindle_ui::widget::Element;
-use dwindle_ui::widgets::{Track, button, column, grid, text};
+use dwindle_ui::widgets::{Icon, Track, app_tile, column, expand, grid, scroll, text};
 
+use super::status::later;
+use crate::sys::clock;
 use crate::ui::Request;
 
 /// What this app is called.
 pub const NAME: &str = "launcher";
+const COLUMNS: usize = 4;
+const CLOCK: f32 = 140.0;
 
 struct Launcher {
     /// The other apps.
-    names: Vec<&'static str>,
+    apps: Vec<(&'static str, Icon)>,
+}
+
+#[derive(Default)]
+struct Clock {
+    time: String,
+    date: String,
+}
+
+impl Clock {
+    fn read(&mut self) {
+        let now = clock::local(clock::now()).civil;
+        self.time = format!("{:02}:{:02}", now.hour, now.minute);
+        self.date = format!("{} {} {}", now.weekday(), now.day, now.month_name());
+    }
+}
+
+#[derive(Clone)]
+enum Msg {
+    Look,
+    Open(&'static str),
+}
+
+fn look() -> Task<Msg> {
+    Task::future(async {
+        later("launcher").await;
+        Msg::Look
+    })
 }
 
 /// "sketch" -> "Sketch".
@@ -24,26 +55,48 @@ fn title(name: &str) -> String {
 }
 
 impl Component for Launcher {
-    type State = ();
-    type Msg = Request;
+    type State = Clock;
+    type Msg = Msg;
     type Out = Request;
 
-    fn update(&self, _: &mut (), request: Request) -> Update<Request, Request> {
-        Update::emit(request)
+    fn mount(&self, clock: &mut Clock) -> Task<Msg> {
+        clock.read();
+        look()
     }
 
-    fn view(&self, _: &()) -> Element<Request> {
-        let tiles = self.names.iter().map(|&name| button(title(name)).on_press(Request::Open(name)).into());
+    fn phase(&self, clock: &mut Clock, phase: Phase) -> Update<Msg, Request> {
+        if matches!(phase, Phase::Shown | Phase::Waking) {
+            clock.read();
+        }
+        Update::none()
+    }
+
+    fn update(&self, clock: &mut Clock, msg: Msg) -> Update<Msg, Request> {
+        match msg {
+            Msg::Look => {
+                clock.read();
+                Update::task(look())
+            }
+            Msg::Open(name) => Update::emit(Request::Open(name)),
+        }
+    }
+
+    fn view(&self, clock: &Clock) -> Element<Msg> {
+        let tiles = self.apps.iter().map(|&(name, icon)| app_tile(icon, title(name)).on_press(Msg::Open(name)).into());
         column([
-            text("Apps").style(TextStyle::new(FontClass::Sans, theme::TITLE).bold()).into(),
-            grid([Track::Fr(1), Track::Fr(1)], tiles).spacing(theme::SPACE_M).into(),
+            column([
+                text(&clock.time).style(TextStyle::new(FontClass::Sans, CLOCK).bold()).into(),
+                text(&clock.date).into(),
+            ])
+            .spacing(theme::SPACE_XS)
+            .padding(theme::SPACE_L)
+            .into(),
+            expand(scroll(column([grid([Track::Fr(1); COLUMNS], tiles).spacing(theme::SPACE_S).into()]).padding(theme::SPACE_M))).into(),
         ])
-        .spacing(theme::SPACE_L)
-        .padding(theme::SPACE_L)
         .into()
     }
 }
 
-pub fn root(names: Vec<&'static str>) -> Element<Request> {
-    component(Launcher { names })
+pub fn root(apps: Vec<(&'static str, Icon)>) -> Element<Request> {
+    component(Launcher { apps })
 }

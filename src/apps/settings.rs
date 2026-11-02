@@ -326,12 +326,14 @@ fn rows(items: impl IntoIterator<Item = Element<Msg>>) -> Element<Msg> {
 }
 
 fn root_page() -> Element<Msg> {
-    let entry = |title: &str, detail: String, page| list_item(title.to_owned()).detail(detail).on_press(Msg::Open(page)).into();
+    let entry = |icon, title: &str, detail: String, page| list_item(title.to_owned()).icon(icon).detail(detail).on_press(Msg::Open(page)).into();
+    let status = wifi::status();
+    let signal = Icon::Wifi { on: status != wifi::Status::Off, connected: matches!(status, wifi::Status::Connected { .. }) };
     rows([
-        entry("Wi-Fi", wifi::status().to_string(), Page::Wifi),
-        entry("Display & power", "brightness, dimming, sleeping".to_owned(), Page::Power),
-        entry("Time", clock::format_local(clock::now()), Page::Time),
-        entry("Device", net::hostname(), Page::Device),
+        entry(signal, "Wi-Fi", status.to_string(), Page::Wifi),
+        entry(Icon::Sun, "Display & power", "brightness, dimming, sleeping".to_owned(), Page::Power),
+        entry(Icon::Clock, "Time", clock::format_local(clock::now()), Page::Time),
+        entry(Icon::Tablet, "Device", net::hostname(), Page::Device),
     ])
 }
 
@@ -361,13 +363,13 @@ fn wifi_page(s: &State) -> Element<Msg> {
                 (true, true) => format!("{signal} dBm, remembered"),
                 (true, false) => format!("{signal} dBm"),
             };
-            let item = list_item(f.ssid.clone()).detail(detail);
+            let item = list_item(f.ssid.clone()).icon(Icon::Wifi { on: f.usable, connected: true }).detail(detail);
             let item = if f.usable { item.on_press(Msg::Open(Page::Join(f.ssid.clone()))) } else { item };
             item.key(&f.ssid)
         })
         .collect();
     for ssid in &remembered {
-        items.push(list_item(ssid.clone()).detail("remembered: tap to forget").on_press(Msg::AskForget(ssid.clone())).key(("forget", ssid)));
+        items.push(list_item(ssid.clone()).icon(Icon::Wifi { on: true, connected: true }).detail("remembered: tap to forget").on_press(Msg::AskForget(ssid.clone())).key(("forget", ssid)));
     }
     parts.push(expand(scroll(column(items))).into());
     column(parts).spacing(theme::SPACE_S).into()
@@ -404,7 +406,12 @@ fn power_page() -> Element<Msg> {
     let step = step_of(settings::get(&keys::LIGHT), max);
     let timeout = |which: Timeout| {
         let now = settings::get(which.key()).map(|d| d.as_secs());
-        list_item(which.title().to_owned()).detail(describe_timeout(now)).on_press(Msg::Open(Page::ChooseTimeout(which))).into()
+        let icon = match which {
+            Timeout::Dim => Icon::Sun,
+            Timeout::Sleep => Icon::Moon,
+            Timeout::UsbSleep => Icon::Usb,
+        };
+        list_item(which.title().to_owned()).icon(icon).detail(describe_timeout(now)).on_press(Msg::Open(Page::ChooseTimeout(which))).into()
     };
     let mut items = vec![timeout(Timeout::Dim)];
     if cfg!(feature = "sleep") {
@@ -426,8 +433,8 @@ fn time_page() -> Element<Msg> {
     let server = settings::get(&keys::TIME_SERVER).0.into_owned();
     let mut items: Vec<Element<Msg>> = Vec::new();
     #[cfg(feature = "timezones")]
-    items.push(list_item("Time zone").detail(settings::get(&keys::TIME_ZONE).0.into_owned()).on_press(Msg::Open(Page::Regions)).into());
-    items.push(list_item("Time server").detail(server).on_press(Msg::Open(Page::Edit(Field::TimeServer))).into());
+    items.push(list_item("Time zone").icon(Icon::World).detail(settings::get(&keys::TIME_ZONE).0.into_owned()).on_press(Msg::Open(Page::Regions)).into());
+    items.push(list_item("Time server").icon(Icon::Server).detail(server).on_press(Msg::Open(Page::Edit(Field::TimeServer))).into());
     column([text(clock::format_local(clock::now())).into(), expand(rows(items)).into()]).spacing(theme::SPACE_M).into()
 }
 
@@ -463,17 +470,17 @@ fn edit_page(s: &State, field: Field) -> Element<Msg> {
 }
 
 fn device_page() -> Element<Msg> {
-    let fact = |title: &str, detail: String| list_item(title.to_owned()).detail(detail).into();
-    let mut items = vec![list_item("Name").detail(net::hostname()).on_press(Msg::Open(Page::Edit(Field::Hostname))).into()];
+    let fact = |icon, title: &str, detail: String| list_item(title.to_owned()).icon(icon).detail(detail).into();
+    let mut items = vec![list_item("Name").icon(Icon::Tag).detail(net::hostname()).on_press(Msg::Open(Page::Edit(Field::Hostname))).into()];
     if let Ok(b) = power::battery() {
-        items.push(fact("Battery", format!("{}%, {}", b.capacity, b.status.to_lowercase())));
+        items.push(fact(Icon::Battery, "Battery", format!("{}%, {}", b.capacity, b.status.to_lowercase())));
     }
-    for (name, ifname) in [("Wi-Fi address", wifi::IFNAME), ("USB address", net::USB_IF)] {
-        items.push(fact(name, net::address(ifname).map_or("none".to_owned(), |ip| ip.to_string())));
+    for (icon, name, ifname) in [(Icon::Wifi { on: true, connected: true }, "Wi-Fi address", wifi::IFNAME), (Icon::Usb, "USB address", net::USB_IF)] {
+        items.push(fact(icon, name, net::address(ifname).map_or("none".to_owned(), |ip| ip.to_string())));
     }
-    items.push(fact("Version", env!("CARGO_PKG_VERSION").to_owned()));
+    items.push(fact(Icon::Info, "Version", env!("CARGO_PKG_VERSION").to_owned()));
     let up = clock::since_boot().as_secs();
-    items.push(fact("Up for", format!("{}h {:02}m", up / 3600, up / 60 % 60)));
+    items.push(fact(Icon::Clock, "Up for", format!("{}h {:02}m", up / 3600, up / 60 % 60)));
     rows(items)
 }
 

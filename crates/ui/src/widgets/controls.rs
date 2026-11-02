@@ -3,6 +3,7 @@
 use std::any::Any;
 use std::time::Duration;
 
+use super::icon::{Icon, ROW_SIZE};
 use crate::geom::{Point, Rect};
 use crate::input::{Key, KeyState, Purpose, Touch, TouchPhase};
 use crate::surface::{Grey, Painter};
@@ -370,11 +371,12 @@ impl<M: 'static> Widget<M> for Checkbox<M> {
 pub struct ListItem<M> {
     title: String,
     detail: Option<String>,
+    icon: Option<Icon>,
     on_press: Option<M>,
 }
 
 pub fn list_item<M: Clone + Send + 'static>(title: impl Into<String>) -> ListItem<M> {
-    ListItem { title: title.into(), detail: None, on_press: None }
+    ListItem { title: title.into(), detail: None, icon: None, on_press: None }
 }
 
 impl<M: Clone + Send + 'static> ListItem<M> {
@@ -383,11 +385,25 @@ impl<M: Clone + Send + 'static> ListItem<M> {
         self
     }
 
+    /// Shows this at the start of the row.
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
     pub fn on_press(mut self, msg: M) -> Self {
         self.on_press = Some(msg);
         self
     }
+
+    /// Where the text starts.
+    fn text_at(&self) -> i32 {
+        theme::SPACE_M + self.icon.map_or(0, |_| ROW_ICON + theme::SPACE_M)
+    }
 }
+
+/// The width an icon has in a row.
+const ROW_ICON: i32 = 60;
 
 #[derive(Default)]
 struct ItemState {
@@ -408,12 +424,12 @@ impl<M: Clone + Send + 'static> Widget<M> for ListItem<M> {
         let s: &mut ItemState = tree.state_mut();
         let pressed = s.press.shown;
         let (_, ink) = colours(pressed, false);
-        let width = c.bounded_width().map(|w| (w - 2 * theme::SPACE_M) as f32);
+        let width = c.bounded_width().map(|w| (w - self.text_at() - theme::SPACE_M) as f32);
         let title = cx.fonts.layout(&[Span::new(&self.title, TextStyle { grey: ink, ..theme::body() })], width, Some(1));
         let quiet = if pressed { theme::LIGHT } else { theme::DARK };
         let detail = self.detail.as_ref().map(|d| cx.fonts.layout(&[Span::new(d, TextStyle { grey: quiet, ..theme::small() })], width, Some(1)));
         let h = title.height() + detail.as_ref().map_or(0, |d| d.height()) + 2 * theme::SPACE_S;
-        let w = c.bounded_width().unwrap_or(title.width() + 2 * theme::SPACE_M);
+        let w = c.bounded_width().unwrap_or(title.width() + self.text_at() + theme::SPACE_M);
         s.texts = Some((pressed, title, detail));
         c.constrain(Size::new(w, h.max(theme::ROW)))
     }
@@ -421,18 +437,22 @@ impl<M: Clone + Send + 'static> Widget<M> for ListItem<M> {
     fn paint(&self, tree: &Tree, cx: &mut PaintCx, p: &mut Painter) {
         let s: &ItemState = tree.state();
         let r = Rect::new(0, 0, tree.size.w, tree.size.h);
-        let (fill, _) = colours(s.press.shown, false);
+        let (fill, ink) = colours(s.press.shown, false);
         p.fill_rect(r, fill);
         p.fill_rect(Rect::new(0, r.h - theme::HAIRLINE, r.w, theme::HAIRLINE), theme::LIGHT);
+        if let Some(icon) = self.icon {
+            icon.draw(cx.fonts, p, Point::new(theme::SPACE_M + ROW_ICON / 2, r.h / 2), ROW_SIZE, ink);
+        }
         if cx.shows_focus(tree.id) {
             p.stroke_rect(r, theme::FOCUS, theme::INK);
         }
         if let Some((_, title, detail)) = &s.texts {
             let total = title.height() + detail.as_ref().map_or(0, |d| d.height());
             let y = (r.h - total) / 2;
-            cx.fonts.draw(p, title, Point::new(theme::SPACE_M, y));
+            let x = self.text_at();
+            cx.fonts.draw(p, title, Point::new(x, y));
             if let Some(d) = detail {
-                cx.fonts.draw(p, d, Point::new(theme::SPACE_M, y + title.height()));
+                cx.fonts.draw(p, d, Point::new(x, y + title.height()));
             }
         }
     }

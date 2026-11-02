@@ -185,9 +185,9 @@ suspend sequence as a sleep step:
 
 Quiet wakes for timers touch nothing. A full wake hides the zzz and shows
 everything with one full refresh, which also clears whatever the panel
-went through while asleep. The app that repainted is told `Phase::Waking` as
-it starts, and that refresh waits for it, so it's back to its usual self in the
-same flash.
+went through while asleep. The app in front is told `Phase::Waking` as it starts,
+and that refresh waits for it, so a clock is right and an app that repainted is
+back to its usual self, all in the same flash.
 
 ### The keyboard and the app underneath
 
@@ -396,8 +396,8 @@ fn scan(state: &mut State) -> Task<Msg> {
 
 ### Widgets for the MVP
 
-Text (rich), button, icon button, checkbox, text field (single line), list
-item, slider, meter, tail, page, row, column, grid, corner, expand, space, rule, scroll container
+Text (rich), button, icon button, app tile, checkbox, text field (single line), list
+item (with an icon, if wanted), slider, meter, tail, page, row, column, grid, corner, expand, space, rule, scroll container
 (paged), modal dialogs, and a sketchpad (fingers drawing). **(planned)** A general canvas (raw touches
 and drawing).
 
@@ -479,8 +479,10 @@ app; changes within a page stay partial.
 - **Antialiasing only on edges off the pixel grid:** rounded corners,
   circles, diagonal lines, glyphs.
 - **Clipping** is a stack of rectangles.
-- **Icons come from an icon font** (Lucide or Material Symbols) in the icons
-  font class, through the text pipeline. **(open)** which one.
+- **Icons come from an icon font** in the icons font class, through the text
+  pipeline: Tabler's, cut down by `scripts/icons.sh` to the icons actually used, so
+  the rest never enters the repo or the binary. To add one, name it there and run
+  it again. The pens' stroke widths in the sketch app are the one thing still drawn.
 - **Images after the MVP:** decoding (`png`, `zune-jpeg`) and dithering to
   16 greys once, at decode time (Floyd–Steinberg for photos, ordered for
   anything partly redrawn).

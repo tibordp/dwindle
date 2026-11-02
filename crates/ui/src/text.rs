@@ -19,21 +19,26 @@ use swash::zeno::{Angle, Format, Transform};
 use crate::geom::Point;
 use crate::surface::{Grey, Painter};
 
+const ICONS: &[u8] = include_bytes!("../assets/icons.ttf");
+
 /// What kind of face text is set in; the build decides which fonts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FontClass {
     Sans,
     Mono,
+    /// Only what [`crate::widgets::Icon`] shows: scripts/icons.sh makes it.
+    Icons,
 }
 
 impl FontClass {
-    const ALL: [FontClass; 2] = [FontClass::Sans, FontClass::Mono];
+    const ALL: [FontClass; 3] = [FontClass::Sans, FontClass::Mono, FontClass::Icons];
 
     /// The family name the class is registered under.
     fn family(self) -> &'static str {
         match self {
             FontClass::Sans => "dwindle-sans",
             FontClass::Mono => "dwindle-mono",
+            FontClass::Icons => "dwindle-icons",
         }
     }
 
@@ -42,6 +47,7 @@ impl FontClass {
         match self {
             FontClass::Sans => &[epaint_default_fonts::UBUNTU_LIGHT],
             FontClass::Mono => &[epaint_default_fonts::HACK_REGULAR],
+            FontClass::Icons => &[ICONS],
         }
     }
 }

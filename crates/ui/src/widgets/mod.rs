@@ -3,6 +3,7 @@
 mod controls;
 mod dialog;
 mod icon;
+mod icon_glyphs;
 mod layout;
 mod level;
 mod sketchpad;
@@ -11,7 +12,7 @@ pub use self::controls::{
     Button, Checkbox, ListItem, PRESS_DELAY, Tail, Text, TextInput, button, checkbox, list_item, rich, tail, text, text_input,
 };
 pub use self::dialog::{Dialog, Modal, dialog, modal};
-pub use self::icon::{Icon, IconButton, icon_button};
+pub use self::icon::{AppTile, Icon, IconButton, app_tile, icon_button};
 pub use self::layout::{
     Align, Corner, Expand, Flex, Grid, Page, Rule, SLOP, Scroll, Space, Track, column, corner, expand, grid, page, reveal, row, rule, scroll, space,
 };
@@ -39,4 +40,4 @@ into_element!(Any: Text, Space, Rule, Sketchpad, Checkbox<M>, Flex<M>, Expand<M>
 pub trait Message: Clone + Send {}
 impl<T: Clone + Send> Message for T {}
 
-into_element!(Message: Button<M>, ListItem<M>, TextInput<M>, IconButton<M>, Slider<M>);
+into_element!(Message: Button<M>, ListItem<M>, TextInput<M>, IconButton<M>, AppTile<M>, Slider<M>);

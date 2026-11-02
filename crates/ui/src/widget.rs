@@ -106,7 +106,7 @@ pub enum Phase {
     Hidden,
     /// The system is about to sleep, and what's painted now stays up through it.
     Sleeping,
-    /// The system is back.
+    /// The system is back, and what's painted now is what the screen wakes to.
     Waking,
 }
 
