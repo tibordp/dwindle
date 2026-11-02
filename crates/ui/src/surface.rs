@@ -126,6 +126,17 @@ impl Painter<'_> {
         *p = if a == 255 { grey } else { mix(*p, grey, a) };
     }
 
+    /// Turns black to white and white to black, for a selection.
+    pub fn invert_rect(&mut self, rect: Rect) {
+        let r = self.place(rect);
+        for y in r.y..r.bottom() {
+            let row = (y * self.surface.width) as usize;
+            for p in &mut self.surface.pixels[row + r.x as usize..row + r.right() as usize] {
+                *p = 255 - *p;
+            }
+        }
+    }
+
     pub fn fill(&mut self, grey: Grey) {
         let all = self.clip();
         self.fill_rect(all, grey);

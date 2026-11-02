@@ -1,13 +1,16 @@
 //! The widgets apps build views from.
 
+mod context_menu;
 mod controls;
 mod dialog;
 mod icon;
 mod icon_glyphs;
-mod layout;
+pub(crate) mod layout;
 mod level;
+mod select;
 mod sketchpad;
 
+pub use self::context_menu::{ContextMenu, context_menu};
 pub use self::controls::{
     Button, Checkbox, FitText, ListItem, PRESS_DELAY, Tail, Text, TextArea, TextInput, button, checkbox, fit_text, list_item, rich, tail, text, text_area, text_input,
 };
@@ -40,4 +43,4 @@ into_element!(Any: Text, FitText, Space, Rule, Sketchpad, Checkbox<M>, Flex<M>, 
 pub trait Message: Clone + Send {}
 impl<T: Clone + Send> Message for T {}
 
-into_element!(Message: Button<M>, ListItem<M>, TextInput<M>, TextArea<M>, IconButton<M>, AppTile<M>, Slider<M>);
+into_element!(Message: ContextMenu<M>, Button<M>, ListItem<M>, TextInput<M>, TextArea<M>, IconButton<M>, AppTile<M>, Slider<M>);

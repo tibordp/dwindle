@@ -40,7 +40,7 @@ use dwindle_ui::keyboard::{self, Typed};
 use dwindle_ui::runtime::Ui;
 use dwindle_ui::surface::Surface;
 use dwindle_ui::text::{Fonts, Span};
-use dwindle_ui::widget::{Element, Phase};
+use dwindle_ui::widget::{ClipboardOp, Element, NodeId, Phase};
 use dwindle_ui::widgets::Icon;
 use tokio::sync::{Notify, mpsc as tmpsc, oneshot};
 
@@ -288,6 +288,12 @@ enum Msg {
     Redraw(Reply<()>),
     Apps(Reply<Vec<AppInfo>>),
     Dump(Reply<Vec<u8>>),
+    /// A tree copied this.
+    Copy(String),
+    /// A tree's widget asks to paste.
+    Paste(Who, NodeId),
+    /// The shell looks at the clipboard, or sets it. Answered with what's on it.
+    Clipboard(Option<String>, Reply<String>),
     /// The system is about to sleep; answered once the panel is idle.
     Suspend(Sender<()>),
     /// The app in front has something new to show, even if the system is asleep;
@@ -321,6 +327,8 @@ enum Input<O: 'static> {
     /// New props for the root: the keyboard for another purpose.
     Root(Element<O>),
     Phase(Phase),
+    /// What a widget asked to paste.
+    Pasted(NodeId, String),
 }
 
 /// Runs one tree, an app's or the keyboard's: painted into its layer and
@@ -354,6 +362,15 @@ async fn ui_task<O: Send + 'static>(
     loop {
         let next = ui.tick(clock::since_boot());
         for msg in ui.output().into_iter().filter_map(output) {
+            if tx.send(msg).is_err() {
+                return;
+            }
+        }
+        for op in ui.clipboard_ops() {
+            let msg = match op {
+                ClipboardOp::Copy(text) => Msg::Copy(text),
+                ClipboardOp::Paste(node) => Msg::Paste(who, node),
+            };
             if tx.send(msg).is_err() {
                 return;
             }
@@ -405,6 +422,7 @@ fn take<O: 'static>(ui: &mut Ui<O>, input: Input<O>, shown: &mut bool) -> bool {
         Input::Touch(t) => ui.touch(t, now),
         Input::Key(k) => ui.key(k, now),
         Input::Blur => ui.blur(now),
+        Input::Pasted(node, text) => ui.pasted(node, text, now),
         Input::Insets(covered) => {
             ui.set_insets(covered);
             return true;
@@ -507,6 +525,8 @@ struct Host {
     showing_asleep: Option<(Reply<()>, Duration)>,
     /// A layer of the system's is open over the app in front.
     covered: bool,
+    /// What was last copied, by any tree or the shell. It's gone at reboot.
+    clipboard: String,
     /// The layer each finger went down on, and where that layer is.
     fingers: Vec<(u32, LayerId, Point)>,
 }
@@ -539,7 +559,7 @@ pub fn run(fb_path: &str, touch_path: &'static str, shell: Shell, runtime: tokio
     let sleep_screen = c.add_layer(screen, 100);
     let edge = TopEdge::default();
     let apps = shell.apps.into_iter().map(|app| Slot { app, layer: None }).collect();
-    let mut host = Host { c, runtime, tx, apps, front: 0, sleep_screen, keyboard, sheet, power, edge, going_down: None, showing_asleep: None, covered: false, fingers: Vec::new() };
+    let mut host = Host { c, runtime, tx, apps, front: 0, sleep_screen, keyboard, sheet, power, edge, going_down: None, showing_asleep: None, covered: false, clipboard: String::new(), fingers: Vec::new() };
     if !host.apps.is_empty() {
         host.bring_to_front(0, clock::since_boot());
     }
@@ -662,6 +682,30 @@ impl Host {
                 } else {
                     self.ready_for_sleep(now);
                 }
+            }
+            Msg::Copy(text) => self.clipboard = text,
+            Msg::Paste(who, node) => {
+                let text = self.clipboard.clone();
+                match who {
+                    Who::App(id) => {
+                        if let Some(layer) = self.apps.iter().filter_map(|s| s.layer.as_ref()).find(|l| l.id == id) {
+                            let _ = layer.input.send(Input::Pasted(node, text));
+                        }
+                    }
+                    Who::Sheet => {
+                        let _ = self.sheet.input.send(Input::Pasted(node, text));
+                    }
+                    Who::Power => {
+                        let _ = self.power.input.send(Input::Pasted(node, text));
+                    }
+                    Who::Keyboard => {}
+                }
+            }
+            Msg::Clipboard(text, reply) => {
+                if let Some(text) = text {
+                    self.clipboard = text;
+                }
+                let _ = reply.send(Ok(self.clipboard.clone()));
             }
             Msg::ShowAsleep(reply) => {
                 if self.c.is_held() {
@@ -1068,6 +1112,11 @@ pub async fn toggle_sheet() -> io::Result<()> {
 /// What is on the panel, as a PGM image.
 pub async fn dump() -> io::Result<Vec<u8>> {
     request(Msg::Dump).await
+}
+
+/// What's on the clipboard, after setting it to `text` if given.
+pub async fn clipboard(text: Option<String>) -> io::Result<String> {
+    request(|r| Msg::Clipboard(text, r)).await
 }
 
 /// Gets what the app in front has just painted on to the panel, even if the system is

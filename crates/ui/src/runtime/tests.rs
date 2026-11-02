@@ -975,3 +975,348 @@ fn fitted_text_shrinks_to_fit_and_keeps_its_height_and_right_edge() {
     let (left, right) = extent(&"1234567890".repeat(4));
     assert!(right > 280 && left == 0, "too long for the smallest, it shows its end: {left}..{right}");
 }
+
+mod selecting {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::widget::ClipboardOp;
+    use crate::widgets::{Tail, fit_text, tail, text, text_area, text_input};
+
+    const LONG: Duration = Duration::from_millis(600);
+
+    fn press<O>(ui: &mut Ui<O>, x: i32, y: i32, phase: TouchPhase, now: Duration) {
+        ui.touch(Touch { finger: 1, at: Point::new(x, y), phase }, now);
+    }
+
+    fn long_press<O: 'static>(ui: &mut Ui<O>, x: i32, y: i32) -> Duration {
+        press(ui, x, y, TouchPhase::Down, Duration::ZERO);
+        ui.tick(LONG);
+        press(ui, x, y, TouchPhase::Up, LONG);
+        ui.render();
+        LONG
+    }
+
+    fn copied<O>(ui: &mut Ui<O>) -> Vec<String> {
+        ui.clipboard_ops().into_iter().filter_map(|op| if let ClipboardOp::Copy(t) = op { Some(t) } else { None }).collect()
+    }
+
+    /// Taps the first item of the open menu, which is somewhere above the text, or the
+    /// nth counting along the top of the menu.
+    fn choose<O: 'static>(ui: &mut Ui<O>, item: usize, now: Duration) {
+        let area = ui.menu_rects();
+        let r = area[item];
+        press(ui, r.x + r.w / 2, r.y + r.h / 2, TouchPhase::Down, now);
+        press(ui, r.x + r.w / 2, r.y + r.h / 2, TouchPhase::Up, now);
+        ui.render();
+    }
+
+    #[test]
+    fn a_long_press_selects_a_word_and_offers_to_copy_it() {
+        let root: Element<()> = column([space(0, 300).into(), text("hello world").selectable().into()]).into();
+        let mut ui = Ui::new(root, 600, 800);
+        ui.render();
+        let now = long_press(&mut ui, 20, 320);
+        assert_eq!(ui.menu_rects().len(), 2, "copy and all");
+        choose(&mut ui, 0, now);
+        assert_eq!(copied(&mut ui), ["hello"]);
+        assert!(ui.menu_rects().is_empty(), "choosing closes it");
+    }
+
+    #[test]
+    fn text_that_isnt_selectable_does_nothing_and_moving_cancels_a_long_press() {
+        let root: Element<()> = column([space(0, 300).into(), text("hello").into()]).into();
+        let mut ui = Ui::new(root, 600, 800);
+        ui.render();
+        long_press(&mut ui, 20, 320);
+        assert!(ui.menu_rects().is_empty());
+
+        let root: Element<()> = column([space(0, 300).into(), text("hello").selectable().into()]).into();
+        let mut ui = Ui::new(root, 600, 800);
+        ui.render();
+        press(&mut ui, 20, 320, TouchPhase::Down, Duration::ZERO);
+        press(&mut ui, 20, 420, TouchPhase::Move, Duration::from_millis(100));
+        ui.tick(LONG);
+        assert!(ui.menu_rects().is_empty());
+    }
+
+    #[test]
+    fn fitted_text_selects_all_of_itself() {
+        let root: Element<()> = column([space(0, 300).into(), fit_text("12345", 60.0, 30.0).selectable().into()]).into();
+        let mut ui = Ui::new(root, 600, 800);
+        ui.render();
+        let now = long_press(&mut ui, 590, 320);
+        assert_eq!(ui.menu_rects().len(), 1, "just copy");
+        choose(&mut ui, 0, now);
+        assert_eq!(copied(&mut ui), ["12345"]);
+    }
+
+    #[test]
+    fn a_tap_elsewhere_ends_a_selection_and_goes_through_the_menu() {
+        let pressed = |n: u32| n;
+        let root: Element<u32> = column([
+            space(0, 300).into(),
+            text("hello world").selectable().into(),
+            space(0, 200).into(),
+            button("Elsewhere").on_press(pressed(7)).into(),
+        ])
+        .into();
+        let mut ui = Ui::new(root, 600, 800);
+        ui.render();
+        let before = ui.frame().pixels.clone();
+        let now = long_press(&mut ui, 20, 320);
+        assert_ne!(ui.frame().pixels, before);
+        press(&mut ui, 300, 590, TouchPhase::Down, now);
+        press(&mut ui, 300, 590, TouchPhase::Up, now);
+        ui.render();
+        assert_eq!(ui.output(), [7], "the touch carried on to the button");
+        assert!(ui.menu_rects().is_empty());
+        assert_eq!(ui.frame().pixels, before, "the selection and the menu are gone");
+    }
+
+    /// A text area with this in it, far enough down for a menu to go above.
+    fn area_with(content: &'static str) -> Ui<String> {
+        struct Note(&'static str);
+        impl Component for Note {
+            type State = String;
+            type Msg = String;
+            type Out = String;
+            fn mount(&self, state: &mut String) -> Task<String> {
+                *state = self.0.to_owned();
+                Task::none()
+            }
+            fn update(&self, state: &mut String, msg: String) -> Update<String, String> {
+                *state = msg.clone();
+                Update::emit(msg)
+            }
+            fn view(&self, state: &String) -> Element<String> {
+                column([space(0, 300).into(), text_area(state.clone()).height(200).on_change(|s| s).into()]).into()
+            }
+        }
+        let mut ui = Ui::new(component(Note(content)), 600, 800);
+        ui.render();
+        ui
+    }
+
+    fn tap<O: 'static>(ui: &mut Ui<O>, x: i32, y: i32, now: Duration) {
+        press(ui, x, y, TouchPhase::Down, now);
+        press(ui, x, y, TouchPhase::Up, now);
+        ui.render();
+    }
+
+    #[test]
+    fn a_tap_in_the_field_keeps_the_menu_and_says_where_to_paste() {
+        let mut ui = area_with("one two three");
+        let now = long_press(&mut ui, 40, 330);
+        assert_eq!(ui.menu_rects().len(), 4, "cut, copy, paste and all");
+
+        tap(&mut ui, 500, 330, now);
+        assert_eq!(ui.menu_rects().len(), 2, "nothing's selected now, so paste and all");
+
+        choose(&mut ui, 0, now);
+        let node = ui.clipboard_ops().into_iter().find_map(|op| if let ClipboardOp::Paste(n) = op { Some(n) } else { None }).expect("it asked");
+        ui.pasted(node, "!".to_owned(), now);
+        ui.render();
+        assert_eq!(ui.output().last().unwrap(), "one two three!", "it went where the tap put the cursor");
+    }
+
+    #[test]
+    fn a_tap_near_a_handle_moves_the_cursor_too() {
+        let mut ui = area_with("one two three");
+        let now = long_press(&mut ui, 40, 330);
+        let selected = ui.frame().pixels.clone();
+        tap(&mut ui, 70, 330, now);
+        assert_eq!(ui.menu_rects().len(), 2, "the word isn't selected any more");
+        assert_ne!(ui.frame().pixels, selected);
+    }
+
+    #[test]
+    fn dragging_a_handle_takes_the_menu_away_until_the_finger_lifts() {
+        let mut ui = area_with("one two three");
+        let now = long_press(&mut ui, 40, 330);
+        let selected = ui.frame().pixels.clone();
+        press(&mut ui, 60, 330, TouchPhase::Down, now);
+        assert_eq!(ui.menu_rects().len(), 4, "it could still be a tap");
+        press(&mut ui, 120, 330, TouchPhase::Move, now);
+        assert!(ui.menu_rects().is_empty());
+        press(&mut ui, 120, 330, TouchPhase::Up, now);
+        assert_eq!(ui.menu_rects().len(), 4, "there's a selection to offer it for");
+        ui.render();
+        assert_ne!(ui.frame().pixels, selected);
+    }
+
+    #[test]
+    fn a_long_press_on_another_word_starts_again() {
+        let mut ui = area_with("one two three");
+        let now = long_press(&mut ui, 40, 330);
+        press(&mut ui, 400, 330, TouchPhase::Down, now);
+        ui.tick(now + LONG);
+        press(&mut ui, 400, 330, TouchPhase::Up, now + LONG);
+        assert_eq!(ui.menu_rects().len(), 4);
+        choose(&mut ui, 1, now + LONG);
+        assert_eq!(copied(&mut ui), ["three"]);
+    }
+
+    #[test]
+    fn a_tap_on_text_thats_only_shown_ends_it_and_the_menu() {
+        let root: Element<()> = column([space(0, 300).into(), text("hello world").selectable().into()]).into();
+        let mut ui = Ui::new(root, 600, 800);
+        ui.render();
+        let before = ui.frame().pixels.clone();
+        let now = long_press(&mut ui, 20, 320);
+        assert_eq!(ui.menu_rects().len(), 2);
+        tap(&mut ui, 300, 320, now);
+        assert!(ui.menu_rects().is_empty());
+        assert_eq!(ui.frame().pixels, before);
+    }
+
+    #[test]
+    fn a_tap_on_another_field_closes_the_menu() {
+        let root: Element<()> = column([space(0, 300).into(), text_area("one two").height(100).into(), space(0, 50).into(), text_area("three").height(100).into()]).into();
+        let mut ui = Ui::new(root, 600, 800);
+        ui.render();
+        let now = long_press(&mut ui, 40, 330);
+        assert_eq!(ui.menu_rects().len(), 4);
+        tap(&mut ui, 40, 480, now);
+        assert!(ui.menu_rects().is_empty());
+    }
+
+    #[test]
+    fn a_secret_field_only_offers_to_paste() {
+        let root: Element<()> = column([space(0, 300).into(), text_input("hunter2").secret(true).into()]).into();
+        let mut ui = Ui::new(root, 600, 800);
+        ui.render();
+        long_press(&mut ui, 40, 320);
+        assert_eq!(ui.menu_rects().len(), 1);
+    }
+
+    mod context_menus {
+        use super::*;
+        use crate::widgets::{context_menu, scroll};
+
+        /// A button with a menu on it, in a tall column.
+        fn held() -> Ui<u32> {
+            let root: Element<u32> = column([
+                space(0, 300).into(),
+                context_menu(button("Hold me").on_press(1)).item("Rename", 2).item("Delete", 3).into(),
+                space(0, 200).into(),
+                button("Elsewhere").on_press(4).into(),
+            ])
+            .into();
+            let mut ui = Ui::new(root, 600, 800);
+            ui.render();
+            ui
+        }
+
+        #[test]
+        fn a_long_press_offers_the_items_and_the_button_doesnt_fire() {
+            let mut ui = held();
+            let now = long_press(&mut ui, 50, 330);
+            let rects = ui.menu_rects();
+            assert_eq!(rects.len(), 2);
+            assert_eq!(rects[0].x, rects[1].x, "one under another");
+            assert!(ui.output().is_empty(), "the finger lifting does nothing");
+            choose(&mut ui, 1, now);
+            assert_eq!(ui.output(), [3]);
+            assert!(ui.menu_rects().is_empty());
+        }
+
+        #[test]
+        fn a_tap_is_still_a_tap() {
+            let mut ui = held();
+            tap(&mut ui, 50, 330, Duration::ZERO);
+            ui.tick(LONG);
+            assert_eq!(ui.output(), [1]);
+            assert!(ui.menu_rects().is_empty());
+        }
+
+        #[test]
+        fn a_touch_off_the_menu_only_closes_it() {
+            let mut ui = held();
+            let now = long_press(&mut ui, 50, 330);
+            tap(&mut ui, 50, 590, now);
+            assert!(ui.menu_rects().is_empty());
+            assert!(ui.output().is_empty(), "the button under it wasn't pressed");
+            tap(&mut ui, 50, 590, now);
+            assert_eq!(ui.output(), [4]);
+        }
+
+        #[test]
+        fn it_works_on_text_that_ignores_touches() {
+            let root: Element<u32> = column([space(0, 300).into(), context_menu(text("Just words")).item("Rename", 2).into()]).into();
+            let mut ui = Ui::new(root, 600, 800);
+            ui.render();
+            let now = long_press(&mut ui, 20, 320);
+            choose(&mut ui, 0, now);
+            assert_eq!(ui.output(), [2]);
+        }
+
+        fn in_a_list() -> Ui<u32> {
+            let rows = (0..40).map(|i| context_menu(button(format!("Row {i}")).on_press(i)).item("Rename", 100 + i).into());
+            let mut ui = Ui::new(scroll(column(rows)).into(), 600, 800);
+            ui.render();
+            ui
+        }
+
+        #[test]
+        fn in_a_list_it_works_and_moving_makes_it_a_scroll() {
+            let mut ui = in_a_list();
+            let now = long_press(&mut ui, 50, 30);
+            choose(&mut ui, 0, now);
+            assert_eq!(ui.output(), [100]);
+
+            press(&mut ui, 50, 300, TouchPhase::Down, now);
+            press(&mut ui, 50, 100, TouchPhase::Move, now + Duration::from_millis(100));
+            ui.tick(now + LONG);
+            assert!(ui.menu_rects().is_empty());
+            press(&mut ui, 50, 100, TouchPhase::Up, now + LONG);
+            assert!(ui.output().is_empty());
+        }
+
+        #[test]
+        fn scrolling_with_the_finger_still_down_closes_it() {
+            let mut ui = in_a_list();
+            press(&mut ui, 50, 300, TouchPhase::Down, Duration::ZERO);
+            ui.tick(LONG);
+            assert_eq!(ui.menu_rects().len(), 1);
+            press(&mut ui, 50, 100, TouchPhase::Move, LONG);
+            assert!(ui.menu_rects().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_selection_holds_a_tail_still() {
+        fn log(lines: &[&str]) -> Tail {
+            tail(lines.iter().map(|l| l.to_string()), theme::body()).selectable()
+        }
+        let mut ui: Ui<()> = Ui::new(log(&["first line", "second line"]).into(), 600, 800);
+        ui.render();
+        long_press(&mut ui, 20, 10);
+        let held = ui.frame().pixels.clone();
+        ui.set_root(log(&["first line", "second line", "third line"]).into());
+        ui.render();
+        // The menu stays where it was, and the new line doesn't show.
+        assert_eq!(ui.frame().pixels, held);
+    }
+
+    #[test]
+    fn cutting_and_pasting_change_a_text_area() {
+        let mut ui = area_with("one two");
+        let now = long_press(&mut ui, 40, 330);
+        assert_eq!(ui.menu_rects().len(), 4, "cut, copy, paste and all");
+        choose(&mut ui, 0, now);
+        ui.render();
+        assert_eq!(copied(&mut ui), ["one"]);
+        assert_eq!(ui.output(), [" two"]);
+
+        // Past the end, the nearest word is selected. Paste asks, and what comes back
+        // takes its place.
+        let now = long_press(&mut ui, 400, 330);
+        choose(&mut ui, 2, now);
+        let node = ui.clipboard_ops().into_iter().find_map(|op| if let ClipboardOp::Paste(n) = op { Some(n) } else { None }).expect("it asked");
+        ui.pasted(node, "!".to_owned(), now);
+        ui.render();
+        let out = ui.output();
+        assert!(out.last().unwrap().contains('!'), "{out:?}");
+    }
+}

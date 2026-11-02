@@ -432,6 +432,26 @@ modal(content, asking).into()
   with its buttons. A finger already down on something behind it when it
   opens gets a cancel when it lifts, so that press doesn't fire.
 
+### Selection, the clipboard and context menus
+
+- **Selecting:** fields and the text area can always be selected; `text`, `tail` and
+  `fit_text` opt in with `.selectable()`. A long press takes a word, or all of it for
+  `fit_text`, and handles adjust it. It's shown inverted, as grey wouldn't survive the
+  fast updates a drag uses. A selectable `tail` holds still while there's a selection.
+- **Context menus** are a surface of their own in the runtime, painted over the tree.
+  `context_menu(child).item("Rename", Msg::Rename)` puts one on anything: a long press
+  opens a list at the finger, and what's inside goes on working otherwise. A touch off
+  the list closes it and does nothing else. It's not for text that can be selected,
+  which has a long press of its own. A widget can open one itself with `cx.open_menu`:
+  above what it's for if there's room, below if not, and always above the keyboard.
+  Its choices come back as `Event::Menu`. Selection's menu is a strip of actions that
+  lets other touches through: one on the same widget leaves it open, so a tap can put
+  the cursor where Paste is to go, and the menu follows the cursor. One on anything
+  else closes it and carries on.
+- **The clipboard** is held by the host, in memory, shared between trees and asked for
+  by message. Secret fields can't be selected, only pasted into. The shell's
+  `clipboard` reads and sets it, to paste from another machine.
+
 ### Pages
 
 `page(id, content)` is one screenful of an app with several. Going to a page with

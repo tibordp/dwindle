@@ -21,7 +21,7 @@ use crate::input::{Finger, Key, KeyEvent, KeyState, Purpose, Touch, TouchPhase};
 use crate::surface::Surface;
 use crate::text::Fonts;
 use crate::theme;
-use crate::widget::{Constraints, Element, Event, EventCx, LayoutCx, NodeId, PaintCx, PollCx, Shell, Size, Status, Tree, Phase};
+use crate::widget::{Constraints, Element, Event, EventCx, LayoutCx, NodeId, PaintCx, PollCx, Shell, Size, Status, Tree, Phase, ClipboardOp};
 use crate::widgets::reveal;
 
 /// The squares frames are compared in.
@@ -50,6 +50,12 @@ pub struct Ui<O: 'static = ()> {
     dialog: Option<Rect>,
     /// Which page shows, as last rendered.
     page: Option<u64>,
+    /// The context menu that's open.
+    menu: Option<menu::OpenMenu>,
+    /// The widget with a selection.
+    selecting: Option<NodeId>,
+    /// For whoever holds the clipboard.
+    clipboard: Vec<ClipboardOp>,
     /// The time of the last event or tick.
     now: Duration,
     reveal: bool,
@@ -69,6 +75,8 @@ pub struct Ui<O: 'static = ()> {
     waker: Waker,
 }
 
+mod menu;
+
 impl<O: 'static> Ui<O> {
     /// `root` is usually `component(app)`.
     pub fn new(root: Element<O>, width: i32, height: i32) -> Ui<O> {
@@ -84,6 +92,9 @@ impl<O: 'static> Ui<O> {
             focus_visible: false,
             behind: None,
             dialog: None,
+            menu: None,
+            selecting: None,
+            clipboard: Vec::new(),
             page: None,
             now: Duration::ZERO,
             reveal: false,
@@ -121,6 +132,7 @@ impl<O: 'static> Ui<O> {
             return;
         }
         self.covered = covered;
+        self.close_menu();
         if covered == 0 {
             self.shift = 0;
         }
@@ -169,7 +181,7 @@ impl<O: 'static> Ui<O> {
 
     fn dispatch(&mut self, target: Option<NodeId>, event: &Event, now: Duration) -> Status {
         self.now = now;
-        let mut shell = Shell { now, captures: std::mem::take(&mut self.captures), ..Shell::default() };
+        let mut shell = Shell { now, captures: std::mem::take(&mut self.captures), menu_owner: self.menu.as_ref().map(|m| m.owner), ..Shell::default() };
         let mut out = Vec::new();
         let status = {
             let mut cx = EventCx {
@@ -188,6 +200,18 @@ impl<O: 'static> Ui<O> {
         self.captures = shell.captures;
         self.timers.extend(shell.timers);
         self.hints.extend(shell.hints);
+        self.clipboard.append(&mut shell.clipboard);
+        if let Some(node) = shell.selecting {
+            self.selecting = Some(node);
+        }
+        if shell.close_menu {
+            self.close_menu();
+        }
+        if let Some(request) = shell.menu {
+            let visible = Rect::new(0, 0, self.size.w, self.size.h - self.covered);
+            self.menu = Some(menu::OpenMenu::new(&mut self.fonts, request, visible));
+            self.whole = true;
+        }
         self.whole |= shell.whole;
         self.dirty = true;
         if let Some(focus) = shell.focus {
@@ -214,7 +238,72 @@ impl<O: 'static> Ui<O> {
         self.whole = true;
     }
 
+    /// Where the open menu's items are, for tests.
+    #[cfg(test)]
+    fn menu_rects(&self) -> Vec<Rect> {
+        self.menu.as_ref().map_or(Vec::new(), |m| m.item_rects())
+    }
+
+    /// What's been asked of the clipboard since the last call.
+    pub fn clipboard_ops(&mut self) -> Vec<ClipboardOp> {
+        std::mem::take(&mut self.clipboard)
+    }
+
+    /// What `node` asked to paste.
+    pub fn pasted(&mut self, node: NodeId, text: String, now: Duration) {
+        if self.tree.contains(node) {
+            self.dispatch(Some(node), &Event::Paste(text), now);
+        }
+    }
+
+    /// The menu goes away.
+    fn close_menu(&mut self) {
+        if self.menu.take().is_some() {
+            self.dirty = true;
+            self.whole = true;
+        }
+    }
+
+    /// Whether the open menu took this touch.
+    fn menu_touch(&mut self, touch: Touch, now: Duration) -> bool {
+        let Some(menu) = self.menu.as_mut() else { return false };
+        let item = menu.item_at(touch.at);
+        match touch.phase {
+            TouchPhase::Down if menu.contains(touch.at) => {
+                menu.finger = Some(touch.finger);
+                if let Some(r) = menu.press(item) {
+                    self.hints.push((r, Kind::Feedback));
+                    self.dirty = true;
+                }
+                true
+            }
+            TouchPhase::Down if !menu.lets_through => {
+                self.close_menu();
+                true
+            }
+            TouchPhase::Move if menu.finger == Some(touch.finger) => {
+                if let Some(r) = menu.press(item) {
+                    self.hints.push((r, Kind::Feedback));
+                    self.dirty = true;
+                }
+                true
+            }
+            TouchPhase::Up if menu.finger == Some(touch.finger) => {
+                let owner = menu.owner;
+                self.close_menu();
+                if let Some(i) = item {
+                    self.dispatch(Some(owner), &Event::Menu(i), now);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn touch(&mut self, touch: Touch, now: Duration) {
+        if self.menu_touch(touch, now) {
+            return;
+        }
         let touch = Touch { at: Point::new(touch.at.x, touch.at.y + self.shift), ..touch };
         match touch.phase {
             TouchPhase::Down => {
@@ -222,6 +311,17 @@ impl<O: 'static> Ui<O> {
                 self.dispatch(None, &Event::Touch(touch), now);
                 // Tapping anywhere but the field being typed in leaves it.
                 let held = self.captures.iter().find(|(f, _)| *f == touch.finger).map(|(_, n)| *n);
+                if self.menu.as_ref().is_some_and(|m| held != Some(m.owner)) {
+                    self.close_menu();
+                }
+                if let Some(owner) = self.selecting
+                    && held != Some(owner)
+                {
+                    self.selecting = None;
+                    if self.tree.contains(owner) {
+                        self.dispatch(Some(owner), &Event::Deselect, now);
+                    }
+                }
                 if self.focus == before && before.is_some() && self.purpose().is_some() && held != before {
                     self.set_focus(None, false, now);
                 }
@@ -237,6 +337,7 @@ impl<O: 'static> Ui<O> {
     }
 
     pub fn key(&mut self, key: KeyEvent, now: Duration) {
+        self.close_menu();
         if let Some(path) = self.focus.and_then(|f| self.tree.path(f)) {
             for node in path.into_iter().rev() {
                 if self.dispatch(Some(node), &Event::Key(key), now) == Status::Handled {
@@ -302,6 +403,9 @@ impl<O: 'static> Ui<O> {
             return Vec::new();
         }
         self.settle_focus();
+        if self.menu.as_ref().is_some_and(|m| !self.tree.is_live(m.owner)) {
+            self.close_menu();
+        }
         self.dirty = false;
         let c = Constraints::tight(self.size);
         let size = self.root.widget().layout(&mut self.tree, &mut LayoutCx { fonts: &mut self.fonts }, c);
@@ -329,9 +433,14 @@ impl<O: 'static> Ui<O> {
         {
             let mut p = frame.painter();
             p.fill(theme::PAPER);
-            let mut p = p.child(Rect::new(0, -self.shift, self.size.w, self.size.h));
-            let mut cx = PaintCx { fonts: &mut self.fonts, focus: self.focus, focus_visible: self.focus_visible };
-            self.root.widget().paint(&self.tree, &mut cx, &mut p);
+            {
+                let mut p = p.child(Rect::new(0, -self.shift, self.size.w, self.size.h));
+                let mut cx = PaintCx { fonts: &mut self.fonts, focus: self.focus, focus_visible: self.focus_visible };
+                self.root.widget().paint(&self.tree, &mut cx, &mut p);
+            }
+            if let Some(menu) = &self.menu {
+                menu.paint(&mut self.fonts, &mut p);
+            }
         }
         let mut damage = diff(&self.shown, &frame, &hints);
         self.spare = std::mem::replace(&mut self.shown, frame);
@@ -403,9 +512,14 @@ impl<O: 'static> Ui<O> {
                     let mut p = self.shown.painter();
                     let mut p = p.clipped(area);
                     p.fill_rect(area, theme::PAPER);
-                    let mut p = p.child(Rect::new(0, -self.shift, self.size.w, self.size.h));
-                    let mut cx = PaintCx { fonts: &mut self.fonts, focus: self.focus, focus_visible: self.focus_visible };
-                    self.root.widget().paint(&self.tree, &mut cx, &mut p);
+                    {
+                        let mut p = p.child(Rect::new(0, -self.shift, self.size.w, self.size.h));
+                        let mut cx = PaintCx { fonts: &mut self.fonts, focus: self.focus, focus_visible: self.focus_visible };
+                        self.root.widget().paint(&self.tree, &mut cx, &mut p);
+                    }
+                    if let Some(menu) = &self.menu {
+                        menu.paint(&mut self.fonts, &mut p);
+                    }
                 }
                 if let Some(changed) = changed_within(&before, &self.shown, area) {
                     damage.push((changed, kind));

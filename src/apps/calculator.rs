@@ -171,8 +171,8 @@ impl Component for Calculator {
         });
         column([
             expand(space(0, 0)).into(),
-            fit_text(above, theme::LARGE, SMALLEST.min(theme::LARGE)).into(),
-            fit_text(big, LARGEST, SMALLEST).into(),
+            fit_text(above, theme::LARGE, SMALLEST.min(theme::LARGE)).selectable().into(),
+            fit_text(big, LARGEST, SMALLEST).selectable().into(),
             grid([Track::Fr(1); 4], keys).spacing(theme::SPACE_S).into(),
         ])
         .spacing(theme::SPACE_M)

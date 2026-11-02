@@ -4,10 +4,11 @@ use std::any::Any;
 use std::time::Duration;
 
 use super::icon::{Icon, ROW_SIZE};
+use super::select::{Did, Rules, Selecting, Shown, editing_keys, paint_selection};
 use crate::geom::{Point, Rect};
 use crate::input::{Key, KeyState, Purpose, Touch, TouchPhase};
 use crate::surface::{Grey, Painter};
-use crate::text::{Edit, Editor, FontClass, Span, TextLayout, TextStyle};
+use crate::text::{Edit, Editor, FontClass, Span, TextLayout, TextSelection, TextStyle};
 use crate::theme;
 use crate::widget::{Constraints, Event, EventCx, LayoutCx, PaintCx, Size, Status, Tree, UNBOUNDED, Widget, for_me};
 
@@ -21,14 +22,15 @@ const TAP_SHOWN: Duration = Duration::from_millis(150);
 pub struct Text {
     spans: Vec<Span>,
     max_lines: Option<usize>,
+    selectable: bool,
 }
 
 pub fn text(s: impl Into<String>) -> Text {
-    Text { spans: vec![Span::new(s, theme::body())], max_lines: None }
+    Text { spans: vec![Span::new(s, theme::body())], max_lines: None, selectable: false }
 }
 
 pub fn rich(spans: impl IntoIterator<Item = Span>) -> Text {
-    Text { spans: spans.into_iter().collect(), max_lines: None }
+    Text { spans: spans.into_iter().collect(), max_lines: None, selectable: false }
 }
 
 impl Text {
@@ -44,11 +46,23 @@ impl Text {
         self.max_lines = Some(n);
         self
     }
+
+    /// A long press selects from it, to copy.
+    pub fn selectable(mut self) -> Self {
+        self.selectable = true;
+        self
+    }
+
+    fn joined(&self) -> String {
+        self.spans.iter().map(|s| s.text.as_str()).collect()
+    }
 }
 
 #[derive(Default)]
 struct TextState {
     cached: Option<(Vec<Span>, Option<i32>, TextLayout)>,
+    selecting: Selecting,
+    selection: Option<TextSelection>,
 }
 
 impl<M: 'static> Widget<M> for Text {
@@ -63,6 +77,7 @@ impl<M: 'static> Widget<M> for Text {
         if fresh {
             let layout = cx.fonts.layout(&self.spans, width.map(|w| w as f32), self.max_lines);
             s.cached = Some((self.spans.clone(), width, layout));
+            s.selection = None;
         }
         let l = &s.cached.as_ref().unwrap().2;
         c.constrain(Size::new(l.width(), l.height()))
@@ -72,6 +87,24 @@ impl<M: 'static> Widget<M> for Text {
         let s: &TextState = tree.state();
         if let Some((_, _, l)) = &s.cached {
             cx.fonts.draw(p, l, Point::default());
+            if let Some(selection) = &s.selection {
+                paint_selection(p, &selection.rects(l), Point::default(), true);
+            }
+        }
+    }
+
+    fn event(&self, tree: &mut Tree, cx: &mut EventCx<M>, event: &Event) -> Status {
+        if !self.selectable || !for_me(cx) {
+            return Status::Ignored;
+        }
+        let bounds = Rect::new(0, 0, tree.size.w, tree.size.h);
+        let s: &mut TextState = tree.state_mut();
+        let Some((_, _, layout)) = &s.cached else { return Status::Ignored };
+        let text = self.joined();
+        let mut source = Shown { layout, text: &text, selection: &mut s.selection };
+        match s.selecting.event(&mut source, Rules::default(), Point::default(), bounds, cx, event) {
+            Did::Nothing => Status::Ignored,
+            _ => Status::Handled,
         }
     }
 }
@@ -81,16 +114,28 @@ impl<M: 'static> Widget<M> for Text {
 pub struct Tail {
     lines: Vec<String>,
     style: TextStyle,
+    selectable: bool,
 }
 
 pub fn tail(lines: impl IntoIterator<Item = String>, style: TextStyle) -> Tail {
-    Tail { lines: lines.into_iter().collect(), style }
+    Tail { lines: lines.into_iter().collect(), style, selectable: false }
+}
+
+impl Tail {
+    /// A long press selects from it, to copy. What's shown stays as it is while
+    /// there's a selection, however many lines arrive.
+    pub fn selectable(mut self) -> Self {
+        self.selectable = true;
+        self
+    }
 }
 
 #[derive(Default)]
 struct TailState {
-    shown: Vec<TextLayout>,
-    line: i32,
+    text: String,
+    shown: Option<TextLayout>,
+    selecting: Selecting,
+    selection: Option<TextSelection>,
 }
 
 impl<M: 'static> Widget<M> for Tail {
@@ -103,15 +148,35 @@ impl<M: 'static> Widget<M> for Tail {
         let line = cx.fonts.layout(&[Span::new("Ag", self.style)], None, None).height().max(1);
         let fit = (size.h / line) as usize;
         let first = self.lines.len().saturating_sub(fit);
-        let shown = self.lines[first..].iter().map(|l| cx.fonts.layout(&[Span::new(l, self.style)], Some(size.w as f32), Some(1))).collect();
-        *tree.state_mut::<TailState>() = TailState { shown, line };
+        let s: &mut TailState = tree.state_mut();
+        if s.selection.is_none() {
+            s.text = self.lines[first..].join("\n");
+            s.shown = Some(cx.fonts.layout(&[Span::new(&s.text, self.style)], None, None));
+        }
         size
     }
 
     fn paint(&self, tree: &Tree, cx: &mut PaintCx, p: &mut Painter) {
         let s: &TailState = tree.state();
-        for (i, l) in s.shown.iter().enumerate() {
-            cx.fonts.draw(p, l, Point::new(0, i as i32 * s.line));
+        if let Some(shown) = &s.shown {
+            cx.fonts.draw(p, shown, Point::default());
+            if let Some(selection) = &s.selection {
+                paint_selection(p, &selection.rects(shown), Point::default(), true);
+            }
+        }
+    }
+
+    fn event(&self, tree: &mut Tree, cx: &mut EventCx<M>, event: &Event) -> Status {
+        if !self.selectable || !for_me(cx) {
+            return Status::Ignored;
+        }
+        let bounds = Rect::new(0, 0, tree.size.w, tree.size.h);
+        let s: &mut TailState = tree.state_mut();
+        let Some(layout) = &s.shown else { return Status::Ignored };
+        let mut source = Shown { layout, text: &s.text, selection: &mut s.selection };
+        match s.selecting.event(&mut source, Rules::default(), Point::default(), bounds, cx, event) {
+            Did::Nothing => Status::Ignored,
+            _ => Status::Handled,
         }
     }
 }
@@ -309,18 +374,25 @@ pub struct FitText {
     largest: f32,
     smallest: f32,
     bold: bool,
+    selectable: bool,
 }
 
 /// How much smaller each size it tries is.
 const FIT_STEP: f32 = 4.0;
 
 pub fn fit_text(text: impl Into<String>, largest: f32, smallest: f32) -> FitText {
-    FitText { text: text.into(), largest, smallest, bold: false }
+    FitText { text: text.into(), largest, smallest, bold: false, selectable: false }
 }
 
 impl FitText {
     pub fn bold(mut self) -> Self {
         self.bold = true;
+        self
+    }
+
+    /// A long press selects all of it, to copy.
+    pub fn selectable(mut self) -> Self {
+        self.selectable = true;
         self
     }
 
@@ -332,7 +404,7 @@ impl FitText {
 
 impl<M: 'static> Widget<M> for FitText {
     fn state(&self) -> Box<dyn Any + Send> {
-        Box::new(None::<TextLayout>)
+        Box::new(FitState::default())
     }
 
     fn layout(&self, tree: &mut Tree, cx: &mut LayoutCx, c: Constraints) -> Size {
@@ -344,16 +416,51 @@ impl<M: 'static> Widget<M> for FitText {
             text = cx.fonts.layout(&[Span::new(&self.text, self.style(size))], None, Some(1));
         }
         let height = cx.fonts.layout(&[Span::new("Ag", self.style(self.largest))], None, Some(1)).height();
-        *tree.state_mut::<Option<TextLayout>>() = Some(text);
+        let s: &mut FitState = tree.state_mut();
+        if s.of != self.text {
+            s.of = self.text.clone();
+            s.selection = None;
+        }
+        s.shown = Some(text);
         c.constrain(Size::new(width, height))
     }
 
     fn paint(&self, tree: &Tree, cx: &mut PaintCx, p: &mut Painter) {
-        if let Some(text) = tree.state::<Option<TextLayout>>() {
+        let s: &FitState = tree.state();
+        if let Some(text) = &s.shown {
             // Right aligned, and centred on the line as tall as it could have been.
-            cx.fonts.draw(p, text, Point::new(tree.size.w - text.width(), (tree.size.h - text.height()) / 2));
+            let at = Point::new(tree.size.w - text.width(), (tree.size.h - text.height()) / 2);
+            cx.fonts.draw(p, text, at);
+            if let Some(selection) = &s.selection {
+                paint_selection(p, &selection.rects(text), at, false);
+            }
         }
     }
+
+    fn event(&self, tree: &mut Tree, cx: &mut EventCx<M>, event: &Event) -> Status {
+        if !self.selectable || self.text.is_empty() || !for_me(cx) {
+            return Status::Ignored;
+        }
+        let size = tree.size;
+        let bounds = Rect::new(0, 0, size.w, size.h);
+        let s: &mut FitState = tree.state_mut();
+        let Some(layout) = &s.shown else { return Status::Ignored };
+        let origin = Point::new(size.w - layout.width(), (size.h - layout.height()) / 2);
+        let mut source = Shown { layout, text: &self.text, selection: &mut s.selection };
+        let rules = Rules { whole: true, ..Rules::default() };
+        match s.selecting.event(&mut source, rules, origin, bounds, cx, event) {
+            Did::Nothing => Status::Ignored,
+            _ => Status::Handled,
+        }
+    }
+}
+
+#[derive(Default)]
+struct FitState {
+    of: String,
+    shown: Option<TextLayout>,
+    selecting: Selecting,
+    selection: Option<TextSelection>,
 }
 
 pub struct Checkbox<M> {
@@ -569,6 +676,7 @@ struct AreaState {
     placeholder: Option<TextLayout>,
     /// How far the text is shifted up so the cursor shows.
     scroll_y: i32,
+    selecting: Selecting,
 }
 
 impl<M: Clone + Send + 'static> Widget<M> for TextArea<M> {
@@ -613,6 +721,7 @@ impl<M: Clone + Send + 'static> Widget<M> for TextArea<M> {
         p.fill_rounded(r, theme::RADIUS, theme::PAPER);
         p.stroke_rounded(r, theme::RADIUS, if focused { 2 * theme::HAIRLINE } else { theme::HAIRLINE }, theme::INK);
         let Some(editor) = &s.editor else { return };
+        let rects = editor.selection_rects();
         let mut clip = p.child(Rect::new(theme::SPACE_M, theme::SPACE_S, r.w - 2 * theme::SPACE_M, r.h - 2 * theme::SPACE_S));
         if editor.text().is_empty() {
             if let Some(ph) = &s.placeholder {
@@ -620,8 +729,9 @@ impl<M: Clone + Send + 'static> Widget<M> for TextArea<M> {
             }
         } else {
             editor.draw(cx.fonts, &mut clip, Point::new(0, -s.scroll_y));
+            paint_selection(&mut clip, &rects, Point::new(0, -s.scroll_y), true);
         }
-        if focused {
+        if focused && rects.is_empty() {
             let (x, y, height) = editor.cursor_at();
             clip.fill_rect(Rect::new(x, y - s.scroll_y, theme::BORDER, height.max(theme::BODY as i32)), theme::INK);
         }
@@ -637,9 +747,20 @@ impl<M: Clone + Send + 'static> Widget<M> for TextArea<M> {
         let Some(editor) = s.editor.as_mut() else { return Status::Ignored };
         let before = editor.text().to_owned();
         let (height_before, line_before) = (editor.size().1, editor.cursor_at());
+        let origin = Point::new(theme::SPACE_M, theme::SPACE_S - scroll_y);
+        let rules = Rules { editable: true, ..Rules::default() };
+        match s.selecting.event(editor, rules, origin, bounds, cx, event) {
+            Did::Nothing | Did::Down => {}
+            Did::Handled => {
+                cx.invalidate();
+                return Status::Handled;
+            }
+            Did::Cut => editor.edit(cx.fonts, Edit::Backspace),
+        }
         match event {
-            Event::Touch(Touch { finger, at, phase: TouchPhase::Down }) if bounds.contains(*at) => {
-                cx.capture(*finger);
+            Event::Paste(text) => editor.edit(cx.fonts, Edit::Insert(text.clone())),
+            Event::Menu(_) => {}
+            Event::Touch(Touch { at, phase: TouchPhase::Down, .. }) if bounds.contains(*at) => {
                 cx.focus();
                 editor.edit(cx.fonts, Edit::To(Point::new(at.x - theme::SPACE_M, at.y - theme::SPACE_S + scroll_y)));
                 cx.feedback(bounds);
@@ -648,7 +769,17 @@ impl<M: Clone + Send + 'static> Widget<M> for TextArea<M> {
             Event::Touch(_) | Event::Focus(_) => return Status::Handled,
             Event::Key(k) if k.state == KeyState::Pressed => {
                 let word = k.modifiers.ctrl || k.modifiers.alt;
+                if k.modifiers.ctrl
+                    && let Key::Char(c) = k.key
+                    && let Some(edit) = editing_keys(editor, c, false, cx)
+                {
+                    if let Some(edit) = edit {
+                        editor.edit(cx.fonts, edit);
+                    }
+                    cx.invalidate();
+                }
                 match (k.key, k.text) {
+                    (Key::Char(_), _) if k.modifiers.ctrl => {}
                     (Key::Enter, _) => editor.edit(cx.fonts, Edit::Insert("\n".to_owned())),
                     (Key::Escape, _) => {
                         cx.blur();
@@ -738,6 +869,7 @@ struct InputState {
     placeholder: Option<TextLayout>,
     /// How far the text is shifted left so the cursor shows.
     scroll_x: i32,
+    selecting: Selecting,
 }
 
 const BULLET: char = '•';
@@ -804,6 +936,7 @@ impl<M: Clone + Send + 'static> Widget<M> for TextInput<M> {
         p.fill_rounded(r, theme::RADIUS, theme::PAPER);
         p.stroke_rounded(r, theme::RADIUS, if focused { 2 * theme::HAIRLINE } else { theme::HAIRLINE }, theme::INK);
         let Some(editor) = &s.editor else { return };
+        let rects = editor.selection_rects();
         let mut clip = p.child(Rect::new(theme::SPACE_M, 0, r.w - 2 * theme::SPACE_M, r.h));
         let (_, h) = editor.size();
         let line_h = if h > 0 { h } else { s.placeholder.as_ref().map_or(0, |l| l.height()) };
@@ -818,8 +951,9 @@ impl<M: Clone + Send + 'static> Widget<M> for TextInput<M> {
             }
         } else {
             editor.draw(cx.fonts, &mut clip, Point::new(-s.scroll_x, y));
+            paint_selection(&mut clip, &rects, Point::new(-s.scroll_x, y), true);
         }
-        if focused {
+        if focused && rects.is_empty() {
             let x = if self.secret {
                 let n = editor.text()[..editor.cursor()].chars().count();
                 cx.fonts.layout(&[Span::new(BULLET.to_string().repeat(n), theme::body())], None, None).width()
@@ -838,9 +972,24 @@ impl<M: Clone + Send + 'static> Widget<M> for TextInput<M> {
         let s: &mut InputState = tree.state_mut();
         let Some(editor) = s.editor.as_mut() else { return Status::Ignored };
         let before = editor.text().to_owned();
+        let line_h = editor.size().1;
+        let origin = Point::new(theme::SPACE_M - s.scroll_x, (bounds.h - line_h) / 2);
+        let rules = Rules { editable: true, no_copying: self.secret, whole: false };
+        match s.selecting.event(editor, rules, origin, bounds, cx, event) {
+            Did::Nothing | Did::Down => {}
+            Did::Handled => {
+                cx.invalidate();
+                return Status::Handled;
+            }
+            Did::Cut => editor.edit(cx.fonts, Edit::Backspace),
+        }
         match event {
-            Event::Touch(Touch { finger, at, phase: TouchPhase::Down }) if bounds.contains(*at) => {
-                cx.capture(*finger);
+            Event::Paste(text) => {
+                let line: String = text.chars().filter(|c| !c.is_control()).collect();
+                editor.edit(cx.fonts, Edit::Insert(line));
+            }
+            Event::Menu(_) => {}
+            Event::Touch(Touch { at, phase: TouchPhase::Down, .. }) if bounds.contains(*at) => {
                 cx.focus();
                 let x = at.x - theme::SPACE_M + s.scroll_x;
                 if self.secret {
@@ -862,7 +1011,17 @@ impl<M: Clone + Send + 'static> Widget<M> for TextInput<M> {
             Event::Focus(_) => return Status::Handled,
             Event::Key(k) if k.state == KeyState::Pressed => {
                 let word = k.modifiers.ctrl || k.modifiers.alt;
+                if k.modifiers.ctrl
+                    && let Key::Char(c) = k.key
+                    && let Some(edit) = editing_keys(editor, c, self.secret, cx)
+                {
+                    if let Some(edit) = edit {
+                        editor.edit(cx.fonts, edit);
+                    }
+                    cx.invalidate();
+                }
                 match (k.key, k.text) {
+                    (Key::Char(_), _) if k.modifiers.ctrl => {}
                     (Key::Enter, _) => {
                         if let Some(msg) = &self.on_submit {
                             cx.publish(msg.clone());

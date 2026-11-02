@@ -1,13 +1,14 @@
 //! Every widget, to try how they feel: buttons, checkboxes, text fields for
 //! each keyboard layout, dialogs, a grid, rich text, a long list in a scroll
-//! container, and a field at the bottom that the keyboard would cover.
+//! container with a context menu on each item, and a field at the bottom that the
+//! keyboard would cover.
 
 use dwindle_ui::component::{Component, Update, component};
 use dwindle_ui::input::Purpose;
 use dwindle_ui::text::Span;
 use dwindle_ui::theme;
 use dwindle_ui::widget::{Element, Keyed};
-use dwindle_ui::widgets::{Align, Dialog, Track, button, checkbox, column, dialog, expand, grid, list_item, modal, rich, row, rule, scroll, text, text_input};
+use dwindle_ui::widgets::{Align, Dialog, Track, button, checkbox, column, context_menu, dialog, expand, grid, list_item, modal, rich, row, rule, scroll, text, text_input};
 
 use crate::ui::Request;
 
@@ -99,9 +100,13 @@ impl Component for Widgets {
         let body = theme::body();
         let cells = (1..=6).map(|i| button(format!("{i}")).on_press(Msg::Picked(format!("cell {i}"))).into());
         let items = (1..=60).map(|i| {
-            list_item(format!("Item {i}"))
-                .detail(if i % 3 == 0 { "with a detail line" } else { "tap to pick" })
-                .on_press(Msg::Picked(format!("item {i}")))
+            let item = list_item(format!("Item {i}"))
+                .detail(if i % 3 == 0 { "with a detail line" } else { "tap to pick, hold for a menu" })
+                .on_press(Msg::Picked(format!("item {i}")));
+            context_menu(item)
+                .item("Open", Msg::Picked(format!("open on item {i}")))
+                .item("Rename", Msg::Picked(format!("rename on item {i}")))
+                .item("Delete", Msg::Picked(format!("delete on item {i}")))
                 .key(i)
         });
         let list = scroll(column(items));

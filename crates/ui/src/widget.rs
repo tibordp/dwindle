@@ -90,6 +90,12 @@ pub enum Event {
     Timer,
     /// It gained or lost focus.
     Focus(bool),
+    /// An item of the menu it opened was chosen.
+    Menu(usize),
+    /// A finger came down somewhere else: its selection is over.
+    Deselect,
+    /// What it asked to paste.
+    Paste(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -413,6 +419,41 @@ pub struct Shell {
     pub hints: Vec<(Rect, Kind)>,
     /// Something changed that isn't in `hints`: paint everything.
     pub whole: bool,
+    /// A menu to open, for this node: over this area of the screen, with these items.
+    /// A menu that lets other touches through goes away without taking them.
+    pub menu: Option<MenuRequest>,
+    /// Whose menu is open, before this event.
+    pub menu_owner: Option<NodeId>,
+    /// The menu that's open is to go.
+    pub close_menu: bool,
+    /// The node with a selection, to tell when it's over.
+    pub selecting: Option<NodeId>,
+    pub clipboard: Vec<ClipboardOp>,
+}
+
+pub struct MenuRequest {
+    pub owner: NodeId,
+    pub anchor: Rect,
+    pub items: Vec<String>,
+    pub kind: MenuKind,
+}
+
+/// What sort of menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuKind {
+    /// A strip of actions over what's being worked on, side by side if they fit. A touch
+    /// the widget takes leaves it open; one that goes elsewhere closes it and carries on.
+    Strip,
+    /// A list of choices. A touch off it closes it and does nothing else.
+    List,
+}
+
+/// What a tree asks of the clipboard, which it doesn't hold: it's shared between trees.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClipboardOp {
+    Copy(String),
+    /// Answered with [`Event::Paste`] to this node.
+    Paste(NodeId),
 }
 
 pub struct EventCx<'a, M> {
@@ -452,6 +493,37 @@ impl<M> EventCx<'_, M> {
 
     pub fn blur(&mut self) {
         self.shell.focus = Some(None);
+    }
+
+    /// Opens a menu over `anchor` (in this widget's coordinates), above it if there's
+    /// room, in place of any that's open. What's chosen comes back as [`Event::Menu`].
+    pub fn open_menu(&mut self, anchor: Rect, items: Vec<String>, kind: MenuKind) {
+        self.shell.menu = Some(MenuRequest { owner: self.node, anchor: anchor.offset(self.origin.x, self.origin.y), items, kind });
+    }
+
+    /// Whether this widget's menu is open.
+    pub fn has_menu(&self) -> bool {
+        self.shell.menu_owner == Some(self.node)
+    }
+
+    /// Closes this widget's menu, if it's open.
+    pub fn close_menu(&mut self) {
+        self.shell.close_menu |= self.has_menu();
+    }
+
+    /// This widget has a selection: tell it with [`Event::Deselect`] when a finger comes
+    /// down anywhere else.
+    pub fn selecting(&mut self) {
+        self.shell.selecting = Some(self.node);
+    }
+
+    pub fn copy(&mut self, text: String) {
+        self.shell.clipboard.push(ClipboardOp::Copy(text));
+    }
+
+    /// Asks for what's on the clipboard, which comes as [`Event::Paste`].
+    pub fn paste(&mut self) {
+        self.shell.clipboard.push(ClipboardOp::Paste(self.node));
     }
 
     /// An [`Event::Timer`] for this widget, `after` from now.

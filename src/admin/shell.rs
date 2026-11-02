@@ -79,6 +79,8 @@ commands:
                       redraw the front app, or save the screen as a PGM, to
                       stdout without PATH (ssh kindle screen dump > screen.pgm)
   screen sheet        open the system sheet, or close it
+  clipboard [TEXT]    what's on the screen's clipboard, or put TEXT on it;
+                      with - it's taken from stdin
   stay [SECS]         disarm the dead-man timer, or arm it to reboot in SECS
   log [N]             last N lines of this boot's log (default 40)
   log -f              follow the log (ssh kindle log -f)
@@ -114,7 +116,7 @@ starting with a space stays out of it), and the usual Ctrl keys edit.
 
 /// Every command, for completion; as in [`HELP`].
 const COMMANDS: &[&str] = &[
-    "app", "arm", "battery", "cat", "cpu", "date", "dmesg", "help", "insmod", "install", "light", "log", "ls", "power",
+    "app", "arm", "battery", "cat", "clipboard", "cpu", "date", "dmesg", "help", "insmod", "install", "light", "log", "ls", "power",
     "poweroff", "ps", "reboot", "rmmod", "screen", "services", "settings", "status", "stay", "suspend", "udc", "wifi", "write",
 ];
 
@@ -258,6 +260,7 @@ fn loggable(line: &str, words: &[String]) -> String {
     let w: Vec<&str> = words.iter().map(String::as_str).collect();
     let hidden = match w.as_slice() {
         ["wifi", "join", _, _] => vec![3],
+        ["clipboard", _, ..] => (1..w.len()).collect(),
         ["settings", first, ..] if first.starts_with('/') => (2..w.len()).step_by(2).filter(|&i| settings::secret(w[i - 1])).collect(),
         _ => vec![],
     };
@@ -272,7 +275,7 @@ fn loggable(line: &str, words: &[String]) -> String {
 pub fn wants_stdin(line: &str) -> bool {
     let words = words(line).unwrap_or_default();
     let w: Vec<&str> = words.iter().map(String::as_str).collect();
-    matches!(w.as_slice(), ["install"] | ["wifi", "join", _])
+    matches!(w.as_slice(), ["install"] | ["wifi", "join", _] | ["clipboard", "-"])
 }
 
 /// Whether a command's output is an image, which is for a file or a pipe and not
@@ -340,6 +343,15 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
             ["sheet"] => ui::toggle_sheet().await.map(|()| Output::ok(String::new())),
             _ => Ok(Output::err("usage: screen [dump [PATH] | sheet]\n".into())),
         },
+        "clipboard" => {
+            let text = match args.as_slice() {
+                [] => None,
+                ["-"] => Some(String::from_utf8_lossy(stdin).into_owned()),
+                words => Some(words.join(" ")),
+            };
+            let setting = text.is_some();
+            ui::clipboard(text).await.map(|on_it| Output::ok(if setting { String::new() } else if on_it.ends_with('\n') || on_it.is_empty() { on_it } else { format!("{on_it}\n") }))
+        }
         "stay" => Ok(stay(args.first().copied())),
         "log" => {
             let n = args.first().and_then(|n| n.parse().ok()).unwrap_or(40);

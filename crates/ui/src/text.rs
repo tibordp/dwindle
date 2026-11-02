@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use parley::fontique::{Blob, FontInfoOverride};
 use parley::{
+    Affinity, Selection,
     Alignment, AlignmentOptions, FontContext, FontFamily, FontStyle, FontWeight, Layout, LayoutContext, PlainEditor,
     PositionedLayoutItem, StyleProperty,
 };
@@ -16,7 +17,7 @@ use swash::FontRef;
 use swash::scale::{Render, ScaleContext, Source};
 use swash::zeno::{Angle, Format, Transform};
 
-use crate::geom::Point;
+use crate::geom::{Point, Rect};
 use crate::surface::{Grey, Painter};
 
 const ICONS: &[u8] = include_bytes!("../assets/icons.ttf");
@@ -331,6 +332,52 @@ fn draw_layout(
     }
 }
 
+/// A selection in text that's only shown, by byte in the text it was laid out from.
+#[derive(Clone)]
+pub struct TextSelection(Selection);
+
+fn rects_of(geometry: Vec<(parley::BoundingBox, usize)>) -> Vec<Rect> {
+    geometry
+        .into_iter()
+        .map(|(b, _)| Rect::from_corners(b.x0.floor() as i32, b.y0.floor() as i32, b.x1.ceil() as i32, b.y1.ceil() as i32))
+        .filter(|r| r.w > 0 && r.h > 0)
+        .collect()
+}
+
+impl TextSelection {
+    pub fn word_at(text: &TextLayout, at: Point) -> TextSelection {
+        TextSelection(Selection::word_from_point(&text.layout, at.x as f32, at.y as f32))
+    }
+
+    /// All of `text`, as `layout` was laid out from.
+    pub fn all(layout: &TextLayout, text: &str) -> TextSelection {
+        let start = Selection::from_byte_index(&layout.layout, 0, Affinity::Downstream);
+        let end = Selection::from_byte_index(&layout.layout, text.len(), Affinity::Upstream);
+        TextSelection(start.extend(end.focus()))
+    }
+
+    pub fn extend_to(&self, text: &TextLayout, at: Point) -> TextSelection {
+        TextSelection(self.0.extend_to_point(&text.layout, at.x as f32, at.y as f32))
+    }
+
+    /// The same selection, with the end that moves at its start or its end.
+    pub fn with_focus_at_start(&self, start: bool) -> TextSelection {
+        let (anchor, focus) = (self.0.anchor(), self.0.focus());
+        let forward = anchor.index() <= focus.index();
+        TextSelection(if forward == start { Selection::new(focus, anchor) } else { self.0 })
+    }
+
+    /// The bytes it covers.
+    pub fn range(&self) -> std::ops::Range<usize> {
+        self.0.text_range()
+    }
+
+    /// What to show it with, a rectangle a line.
+    pub fn rects(&self, text: &TextLayout) -> Vec<Rect> {
+        rects_of(self.0.geometry(&text.layout))
+    }
+}
+
 /// A change to an [`Editor`]'s text or cursor.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
@@ -368,6 +415,38 @@ impl Editor {
         }
         inner.set_width(None);
         Editor { inner }
+    }
+
+    pub fn select_word_at(&mut self, fonts: &mut Fonts, at: Point) {
+        self.inner.driver(&mut fonts.fcx, &mut fonts.lcx).select_word_at_point(at.x as f32, at.y as f32);
+    }
+
+    pub fn select_all(&mut self, fonts: &mut Fonts) {
+        self.inner.driver(&mut fonts.fcx, &mut fonts.lcx).select_all();
+    }
+
+    pub fn extend_to(&mut self, fonts: &mut Fonts, at: Point) {
+        self.inner.driver(&mut fonts.fcx, &mut fonts.lcx).extend_selection_to_point(at.x as f32, at.y as f32);
+    }
+
+    /// Makes the start or the end of the selection the end that moves.
+    pub fn grab_end(&mut self, fonts: &mut Fonts, start: bool) {
+        let range = self.inner.raw_selection().text_range();
+        let (anchor, focus) = if start { (range.end, range.start) } else { (range.start, range.end) };
+        self.inner.driver(&mut fonts.fcx, &mut fonts.lcx).select_byte_range(anchor, focus);
+    }
+
+    pub fn collapse(&mut self, fonts: &mut Fonts) {
+        self.inner.driver(&mut fonts.fcx, &mut fonts.lcx).collapse_selection();
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        self.inner.selected_text().filter(|t| !t.is_empty()).map(str::to_owned)
+    }
+
+    /// What to show the selection with, a rectangle a line.
+    pub fn selection_rects(&self) -> Vec<Rect> {
+        rects_of(self.inner.selection_geometry())
     }
 
     /// Wraps at this width, for text of several lines.

@@ -87,8 +87,8 @@ impl Component for Status {
         column(
             [text(TITLE).style(theme::title()).into()]
                 .into_iter()
-                .chain(page.lines.iter().map(|l| text(l.clone()).lines(1).into()))
-                .chain([rule().strong().into(), expand(tail(page.log.clone(), log)).into()]),
+                .chain(page.lines.iter().map(|l| text(l.clone()).lines(1).selectable().into()))
+                .chain([rule().strong().into(), expand(tail(page.log.clone(), log).selectable()).into()]),
         )
         .spacing(theme::SPACE_XS)
         .padding(theme::SPACE_L)
