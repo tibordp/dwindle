@@ -124,11 +124,26 @@ fn waveform(w: Waveform) -> u32 {
     }
 }
 
+/// Waits for everything sent to finish on the panel; they may finish in any order.
+fn wait_for_panel(fb: &mut Framebuffer, sent: &mut Vec<u32>) {
+    // One that has finished already is unknown to the driver by now, which it
+    // says with EINVAL.
+    for marker in sent.drain(..) {
+        if let Err(e) = fb.wait(marker)
+            && e.raw_os_error() != Some(libc::EINVAL)
+        {
+            log!("ui: waiting for the panel: {e}");
+        }
+    }
+}
+
 /// Sends updates to the controller. Sending blocks while the controller is
 /// busy, and overlapping updates queue behind each other; whatever piles up
-/// meanwhile goes out as one update per waveform.
+/// meanwhile goes out as one update per waveform. A full refresh waits for what's
+/// running: the controller holds back the pixels a running update is changing,
+/// and flashes them separately afterwards, so a press under way would flash twice.
 fn panel_thread(mut fb: Framebuffer, outbox: SharedOutbox) {
-    // Sent since the last wait; they may finish in any order.
+    // Sent since the last wait.
     let mut sent: Vec<u32> = Vec::new();
     loop {
         let (batch, idle) = {
@@ -158,6 +173,9 @@ fn panel_thread(mut fb: Framebuffer, outbox: SharedOutbox) {
             }
         }
         for (w, full, rects) in groups {
+            if full {
+                wait_for_panel(&mut fb, &mut sent);
+            }
             let mode = if full { display::UPDATE_MODE_FULL } else { display::UPDATE_MODE_PARTIAL };
             for r in merge(rects) {
                 let region = display::Rect { top: r.y as u32, left: r.x as u32, width: r.w as u32, height: r.h as u32 };
@@ -174,15 +192,7 @@ fn panel_thread(mut fb: Framebuffer, outbox: SharedOutbox) {
             }
         }
         if !idle.is_empty() {
-            // One that has finished already is unknown to the driver by
-            // now, which it says with EINVAL.
-            for marker in sent.drain(..) {
-                if let Err(e) = fb.wait(marker)
-                    && e.raw_os_error() != Some(libc::EINVAL)
-                {
-                    log!("ui: waiting for the panel: {e}");
-                }
-            }
+            wait_for_panel(&mut fb, &mut sent);
             for done in idle {
                 let _ = done.send(());
             }
