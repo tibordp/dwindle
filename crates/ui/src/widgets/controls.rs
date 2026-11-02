@@ -7,9 +7,9 @@ use super::icon::{Icon, ROW_SIZE};
 use crate::geom::{Point, Rect};
 use crate::input::{Key, KeyState, Purpose, Touch, TouchPhase};
 use crate::surface::{Grey, Painter};
-use crate::text::{Edit, Editor, Span, TextLayout, TextStyle};
+use crate::text::{Edit, Editor, FontClass, Span, TextLayout, TextStyle};
 use crate::theme;
-use crate::widget::{Constraints, Event, EventCx, LayoutCx, PaintCx, Size, Status, Tree, Widget, for_me};
+use crate::widget::{Constraints, Event, EventCx, LayoutCx, PaintCx, Size, Status, Tree, UNBOUNDED, Widget, for_me};
 
 /// How long a press inside a scroll container waits before it shows, in
 /// case the touch becomes a scroll.
@@ -203,10 +203,11 @@ pub struct Button<M> {
     primary: bool,
     small: bool,
     enabled: bool,
+    height: i32,
 }
 
 pub fn button<M: Clone + Send + 'static>(label: impl Into<String>) -> Button<M> {
-    Button { label: label.into(), on_press: None, primary: false, small: false, enabled: true }
+    Button { label: label.into(), on_press: None, primary: false, small: false, enabled: true, height: theme::TOUCH }
 }
 
 impl<M: Clone + Send + 'static> Button<M> {
@@ -229,6 +230,12 @@ impl<M: Clone + Send + 'static> Button<M> {
 
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+
+    /// At least this tall, for keys that make up a pad.
+    pub fn tall(mut self, height: i32) -> Self {
+        self.height = height;
         self
     }
 
@@ -263,7 +270,7 @@ impl<M: Clone + Send + 'static> Widget<M> for Button<M> {
         let pressed = s.press.shown;
         let label = cx.fonts.layout(&[Span::new(&self.label, self.style(pressed))], None, Some(1));
         let margin = if self.small { theme::SPACE_M } else { theme::SPACE_L };
-        let size = Size::new(label.width() + 2 * margin, (label.height() + 2 * theme::SPACE_S).max(theme::TOUCH));
+        let size = Size::new(label.width() + 2 * margin, (label.height() + 2 * theme::SPACE_S).max(self.height));
         s.label = Some((pressed, label));
         c.constrain(size)
     }
@@ -292,6 +299,60 @@ impl<M: Clone + Send + 'static> Widget<M> for Button<M> {
             cx.publish(msg.clone());
         }
         status
+    }
+}
+
+/// One line of text, as big as fits, between two sizes. Past the smallest it shows
+/// its end. It's as tall as it is at the largest, so it doesn't move what's around it.
+pub struct FitText {
+    text: String,
+    largest: f32,
+    smallest: f32,
+    bold: bool,
+}
+
+/// How much smaller each size it tries is.
+const FIT_STEP: f32 = 4.0;
+
+pub fn fit_text(text: impl Into<String>, largest: f32, smallest: f32) -> FitText {
+    FitText { text: text.into(), largest, smallest, bold: false }
+}
+
+impl FitText {
+    pub fn bold(mut self) -> Self {
+        self.bold = true;
+        self
+    }
+
+    fn style(&self, size: f32) -> TextStyle {
+        let style = TextStyle::new(FontClass::Sans, size);
+        if self.bold { style.bold() } else { style }
+    }
+}
+
+impl<M: 'static> Widget<M> for FitText {
+    fn state(&self) -> Box<dyn Any + Send> {
+        Box::new(None::<TextLayout>)
+    }
+
+    fn layout(&self, tree: &mut Tree, cx: &mut LayoutCx, c: Constraints) -> Size {
+        let width = c.bounded_width().unwrap_or(UNBOUNDED);
+        let mut size = self.largest;
+        let mut text = cx.fonts.layout(&[Span::new(&self.text, self.style(size))], None, Some(1));
+        while text.width() > width && size > self.smallest {
+            size = (size - FIT_STEP).max(self.smallest);
+            text = cx.fonts.layout(&[Span::new(&self.text, self.style(size))], None, Some(1));
+        }
+        let height = cx.fonts.layout(&[Span::new("Ag", self.style(self.largest))], None, Some(1)).height();
+        *tree.state_mut::<Option<TextLayout>>() = Some(text);
+        c.constrain(Size::new(width, height))
+    }
+
+    fn paint(&self, tree: &Tree, cx: &mut PaintCx, p: &mut Painter) {
+        if let Some(text) = tree.state::<Option<TextLayout>>() {
+            // Right aligned, and centred on the line as tall as it could have been.
+            cx.fonts.draw(p, text, Point::new(tree.size.w - text.width(), (tree.size.h - text.height()) / 2));
+        }
     }
 }
 
@@ -468,6 +529,161 @@ impl<M: Clone + Send + 'static> Widget<M> for ListItem<M> {
             cx.publish(msg.clone());
         }
         status
+    }
+}
+
+/// Text of several lines to type into, which wraps and scrolls to keep the cursor in
+/// view. Its value belongs to the app, as in a [`TextInput`]. It takes up the height
+/// it's told: to stay in view with the keyboard up, keep it short enough.
+pub struct TextArea<M> {
+    value: String,
+    placeholder: String,
+    height: i32,
+    on_change: Option<fn(String) -> M>,
+}
+
+pub fn text_area<M: Clone + Send + 'static>(value: impl Into<String>) -> TextArea<M> {
+    TextArea { value: value.into(), placeholder: String::new(), height: 400, on_change: None }
+}
+
+impl<M: Clone + Send + 'static> TextArea<M> {
+    pub fn placeholder(mut self, p: impl Into<String>) -> Self {
+        self.placeholder = p.into();
+        self
+    }
+
+    pub fn height(mut self, height: i32) -> Self {
+        self.height = height;
+        self
+    }
+
+    pub fn on_change(mut self, f: fn(String) -> M) -> Self {
+        self.on_change = Some(f);
+        self
+    }
+}
+
+#[derive(Default)]
+struct AreaState {
+    editor: Option<Editor>,
+    placeholder: Option<TextLayout>,
+    /// How far the text is shifted up so the cursor shows.
+    scroll_y: i32,
+}
+
+impl<M: Clone + Send + 'static> Widget<M> for TextArea<M> {
+    fn state(&self) -> Box<dyn Any + Send> {
+        Box::new(AreaState::default())
+    }
+
+    fn focusable(&self) -> bool {
+        true
+    }
+
+    fn purpose(&self) -> Option<Purpose> {
+        Some(Purpose::Text)
+    }
+
+    fn layout(&self, tree: &mut Tree, cx: &mut LayoutCx, c: Constraints) -> Size {
+        let size = c.constrain(Size::new(c.bounded_width().unwrap_or(600), self.height));
+        let s: &mut AreaState = tree.state_mut();
+        let editor = s.editor.get_or_insert_with(|| Editor::new(theme::body()));
+        editor.set_width(Some((size.w - 2 * theme::SPACE_M) as f32));
+        if editor.text() != self.value {
+            editor.set_text(cx.fonts, &self.value);
+        }
+        editor.refresh(cx.fonts);
+        if s.placeholder.is_none() && !self.placeholder.is_empty() {
+            s.placeholder = Some(cx.fonts.layout(&[Span::new(&self.placeholder, TextStyle { grey: theme::MID, ..theme::body() })], None, Some(1)));
+        }
+        let (_, top, height) = editor.cursor_at();
+        let inner = size.h - 2 * theme::SPACE_S;
+        if top + height - s.scroll_y > inner {
+            s.scroll_y = top + height - inner;
+        } else if top < s.scroll_y {
+            s.scroll_y = top;
+        }
+        size
+    }
+
+    fn paint(&self, tree: &Tree, cx: &mut PaintCx, p: &mut Painter) {
+        let s: &AreaState = tree.state();
+        let r = Rect::new(0, 0, tree.size.w, tree.size.h);
+        let focused = cx.has_focus(tree.id);
+        p.fill_rounded(r, theme::RADIUS, theme::PAPER);
+        p.stroke_rounded(r, theme::RADIUS, if focused { 2 * theme::HAIRLINE } else { theme::HAIRLINE }, theme::INK);
+        let Some(editor) = &s.editor else { return };
+        let mut clip = p.child(Rect::new(theme::SPACE_M, theme::SPACE_S, r.w - 2 * theme::SPACE_M, r.h - 2 * theme::SPACE_S));
+        if editor.text().is_empty() {
+            if let Some(ph) = &s.placeholder {
+                cx.fonts.draw(&mut clip, ph, Point::new(0, 0));
+            }
+        } else {
+            editor.draw(cx.fonts, &mut clip, Point::new(0, -s.scroll_y));
+        }
+        if focused {
+            let (x, y, height) = editor.cursor_at();
+            clip.fill_rect(Rect::new(x, y - s.scroll_y, theme::BORDER, height.max(theme::BODY as i32)), theme::INK);
+        }
+    }
+
+    fn event(&self, tree: &mut Tree, cx: &mut EventCx<M>, event: &Event) -> Status {
+        if !for_me(cx) {
+            return Status::Ignored;
+        }
+        let bounds = Rect::new(0, 0, tree.size.w, tree.size.h);
+        let s: &mut AreaState = tree.state_mut();
+        let scroll_y = s.scroll_y;
+        let Some(editor) = s.editor.as_mut() else { return Status::Ignored };
+        let before = editor.text().to_owned();
+        let (height_before, line_before) = (editor.size().1, editor.cursor_at());
+        match event {
+            Event::Touch(Touch { finger, at, phase: TouchPhase::Down }) if bounds.contains(*at) => {
+                cx.capture(*finger);
+                cx.focus();
+                editor.edit(cx.fonts, Edit::To(Point::new(at.x - theme::SPACE_M, at.y - theme::SPACE_S + scroll_y)));
+                cx.feedback(bounds);
+                return Status::Handled;
+            }
+            Event::Touch(_) | Event::Focus(_) => return Status::Handled,
+            Event::Key(k) if k.state == KeyState::Pressed => {
+                let word = k.modifiers.ctrl || k.modifiers.alt;
+                match (k.key, k.text) {
+                    (Key::Enter, _) => editor.edit(cx.fonts, Edit::Insert("\n".to_owned())),
+                    (Key::Escape, _) => {
+                        cx.blur();
+                        return Status::Handled;
+                    }
+                    (Key::Tab, _) => return Status::Ignored,
+                    (Key::Backspace, _) => editor.edit(cx.fonts, Edit::Backspace),
+                    (Key::Delete, _) => editor.edit(cx.fonts, Edit::Delete),
+                    (Key::Left, _) => editor.edit(cx.fonts, if word { Edit::WordLeft } else { Edit::Left }),
+                    (Key::Right, _) => editor.edit(cx.fonts, if word { Edit::WordRight } else { Edit::Right }),
+                    (Key::Up, _) => editor.edit(cx.fonts, Edit::Up),
+                    (Key::Down, _) => editor.edit(cx.fonts, Edit::Down),
+                    (Key::Home, _) => editor.edit(cx.fonts, Edit::Home),
+                    (Key::End, _) => editor.edit(cx.fonts, Edit::End),
+                    (_, Some(c)) if !k.modifiers.ctrl && !k.modifiers.meta => editor.edit(cx.fonts, Edit::Insert(c.to_string())),
+                    _ => return Status::Ignored,
+                }
+            }
+            _ => return Status::Ignored,
+        }
+        // A key usually changes one line, and a fast update of only that is much less
+        // to look at. It changes more if the lines moved.
+        editor.refresh(cx.fonts);
+        let (height_after, line_after) = (editor.size().1, editor.cursor_at());
+        if height_after == height_before && line_after.1 == line_before.1 {
+            let top = theme::SPACE_S + line_after.1 - scroll_y;
+            cx.feedback(Rect::new(0, top, bounds.w, line_after.2.max(theme::BODY as i32)).intersect(&bounds));
+        } else {
+            cx.feedback(bounds);
+        }
+        let after = editor.text().to_owned();
+        if after != before && let Some(f) = self.on_change {
+            cx.publish(f(after));
+        }
+        Status::Handled
     }
 }
 

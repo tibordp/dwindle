@@ -2,11 +2,21 @@
 //! [`crate::ui`].
 
 #[cfg(feature = "apps")]
+mod calculator;
+#[cfg(feature = "apps")]
+mod calendar;
+#[cfg(feature = "apps")]
 mod launcher;
+#[cfg(all(feature = "apps", feature = "persistence"))]
+mod notes;
+#[cfg(feature = "apps")]
+mod qr;
 mod settings;
 mod sheet;
 #[cfg(feature = "apps")]
 mod sketch;
+#[cfg(feature = "apps")]
+mod snake;
 mod status;
 #[cfg(feature = "apps")]
 mod widgets;
@@ -18,23 +28,33 @@ use crate::ui::{App, Asleep, Hidden, Place, Shell, SystemLayer};
 /// What the system sheet's gear opens.
 const SETTINGS: &str = "settings";
 
-/// What's on screen. Status and settings read everything afresh on opening, and
-/// the sketch app's drawing is all it has.
+/// What's on screen. Most apps start afresh on opening. Sketch's drawing, a note being
+/// written and a game under way are worth keeping.
 pub fn shell() -> Shell {
     #[allow(unused_mut)]
     let mut apps = vec![
-        App { name: "status", icon: Icon::Pulse, root: Box::new(status::root), asleep: Asleep::Zzz, hidden: Hidden::Stop },
-        App { name: SETTINGS, icon: Icon::Gear, root: Box::new(settings::root), asleep: Asleep::Zzz, hidden: Hidden::Stop },
+        App { name: "status", label: "Status", icon: Icon::Pulse, root: Box::new(status::root), asleep: Asleep::Screen, hidden: Hidden::Stop },
+        App { name: SETTINGS, label: "Settings", icon: Icon::Gear, root: Box::new(settings::root), asleep: Asleep::Screen, hidden: Hidden::Stop },
         #[cfg(feature = "apps")]
-        App { name: "sketch", icon: Icon::Pencil, root: Box::new(sketch::root), asleep: Asleep::Repaint, hidden: Hidden::Keep },
+        App { name: "sketch", label: "Sketch", icon: Icon::Pencil, root: Box::new(sketch::root), asleep: Asleep::Repaint, hidden: Hidden::Keep },
         #[cfg(feature = "apps")]
-        App { name: "widgets", icon: Icon::Squares, root: Box::new(widgets::root), asleep: Asleep::Leave, hidden: Hidden::Stop },
+        App { name: "widgets", label: "Widgets", icon: Icon::Squares, root: Box::new(widgets::root), asleep: Asleep::Screen, hidden: Hidden::Stop },
+        #[cfg(feature = "apps")]
+        App { name: "calculator", label: "Calculator", icon: Icon::Calculator, root: Box::new(calculator::root), asleep: Asleep::Screen, hidden: Hidden::Stop },
+        #[cfg(feature = "apps")]
+        App { name: "calendar", label: "Calendar", icon: Icon::Calendar, root: Box::new(calendar::root), asleep: Asleep::Repaint, hidden: Hidden::Stop },
+        #[cfg(all(feature = "apps", feature = "persistence"))]
+        App { name: "notes", label: "Notes", icon: Icon::Notes, root: Box::new(notes::root), asleep: Asleep::Screen, hidden: Hidden::Keep },
+        #[cfg(feature = "apps")]
+        App { name: "qr", label: "QR code", icon: Icon::QrCode, root: Box::new(qr::root), asleep: Asleep::Repaint, hidden: Hidden::Stop },
+        #[cfg(feature = "apps")]
+        App { name: "snake", label: "Snake", icon: Icon::Gamepad, root: Box::new(snake::root), asleep: Asleep::Screen, hidden: Hidden::Keep },
     ];
     #[cfg(feature = "apps")]
     {
-        let others: Vec<(&'static str, Icon)> = apps.iter().map(|a| (a.name, a.icon)).collect();
+        let others: Vec<(&'static str, &'static str, Icon)> = apps.iter().map(|a| (a.name, a.label, a.icon)).collect();
         let root = Box::new(move || launcher::root(others.clone()));
-        apps.insert(0, App { name: launcher::NAME, icon: Icon::Home, root, asleep: Asleep::Zzz, hidden: Hidden::Keep });
+        apps.insert(0, App { name: launcher::NAME, label: "Apps", icon: Icon::Home, root, asleep: Asleep::Screen, hidden: Hidden::Keep });
     }
     Shell {
         apps,

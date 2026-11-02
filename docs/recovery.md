@@ -21,7 +21,7 @@ feature, new or existing. If so, it has to manage without whatever's left out.
 | Feature | Without it |
 |---|---|
 | `persistence` | `/var/local` isn't mounted. Settings live in memory, at their defaults. The log is memory and the kernel's. No entropy seed, and no `authorized_keys`. |
-| `apps` | Only the status page. No launcher, Sketch or showcase. |
+| `apps` | Only the status page and settings. No launcher, Sketch, showcase, calculator, calendar, notes, QR codes or Snake. |
 | `sleep` | It never suspends. |
 | `timezones` | Everything's UTC, and the tz database isn't in the binary. |
 

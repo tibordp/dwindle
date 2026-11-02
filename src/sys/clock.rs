@@ -80,11 +80,16 @@ impl Civil {
     /// `Monday`.
     pub fn weekday(&self) -> &'static str {
         const NAMES: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+        NAMES[self.weekday_number() as usize]
+    }
+
+    /// Sunday is 0.
+    pub fn weekday_number(&self) -> u32 {
         // Sakamoto's method.
         const OFFSETS: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
         let y = self.year - i32::from(self.month < 3);
         let days = y + y / 4 - y / 100 + y / 400 + OFFSETS[self.month as usize - 1] + self.day as i32;
-        NAMES[days.rem_euclid(7) as usize]
+        days.rem_euclid(7) as u32
     }
 
     /// `November`.
@@ -102,6 +107,16 @@ impl std::fmt::Display for Civil {
             "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
             self.year, self.month, self.day, self.hour, self.minute, self.second
         )
+    }
+}
+
+/// How many days a month has.
+pub fn days_in_month(year: i32, month: u32) -> u32 {
+    match month {
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        _ => 31,
     }
 }
 
@@ -176,5 +191,7 @@ mod tests {
         assert_eq!(at(1970, 1, 1).weekday(), "Thursday");
         assert_eq!(at(2024, 2, 29).weekday(), "Thursday");
         assert_eq!(at(2000, 3, 1).weekday(), "Wednesday");
+        assert_eq!((days_in_month(2024, 2), days_in_month(2026, 2), days_in_month(1900, 2), days_in_month(2000, 2)), (29, 28, 28, 29));
+        assert_eq!((days_in_month(2026, 11), days_in_month(2026, 12)), (30, 31));
     }
 }

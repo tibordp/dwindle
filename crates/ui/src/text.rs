@@ -343,6 +343,8 @@ pub enum Edit {
     WordRight,
     Home,
     End,
+    Up,
+    Down,
     /// To the character nearest this point, in the text's coordinates.
     To(Point),
 }
@@ -366,6 +368,11 @@ impl Editor {
         }
         inner.set_width(None);
         Editor { inner }
+    }
+
+    /// Wraps at this width, for text of several lines.
+    pub fn set_width(&mut self, width: Option<f32>) {
+        self.inner.set_width(width);
     }
 
     pub fn text(&self) -> &str {
@@ -395,6 +402,8 @@ impl Editor {
             Edit::WordRight => d.move_word_right(),
             Edit::Home => d.move_to_text_start(),
             Edit::End => d.move_to_text_end(),
+            Edit::Up => d.move_up(),
+            Edit::Down => d.move_down(),
             Edit::To(p) => d.move_to_point(p.x as f32, p.y as f32),
         }
     }

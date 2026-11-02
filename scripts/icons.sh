@@ -8,17 +8,28 @@ set -e
 VERSION=3.50.0
 ICONS="
 activity
+backspace
 battery-2
+calculator
+calendar
 chevron-left
+chevron-right
 clock
+device-gamepad-2
 device-tablet
+divide
+equal
 eraser
 home
 info-circle
 layout-grid
+minus
 moon
+notes
 pencil
+plus
 power
+qrcode
 server
 settings
 sun
@@ -29,6 +40,7 @@ wifi
 wifi-1
 wifi-off
 world
+x
 "
 cd "$(dirname "$0")/.."
 BASE=https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@$VERSION

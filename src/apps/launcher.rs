@@ -17,8 +17,8 @@ const COLUMNS: usize = 4;
 const CLOCK: f32 = 140.0;
 
 struct Launcher {
-    /// The other apps.
-    apps: Vec<(&'static str, Icon)>,
+    /// The other apps: what they're called, what to show and what to show it as.
+    apps: Vec<(&'static str, &'static str, Icon)>,
 }
 
 #[derive(Default)]
@@ -46,12 +46,6 @@ fn look() -> Task<Msg> {
         later("launcher").await;
         Msg::Look
     })
-}
-
-/// "sketch" -> "Sketch".
-fn title(name: &str) -> String {
-    let mut chars = name.chars();
-    chars.next().map_or(String::new(), |c| c.to_uppercase().chain(chars).collect())
 }
 
 impl Component for Launcher {
@@ -82,7 +76,7 @@ impl Component for Launcher {
     }
 
     fn view(&self, clock: &Clock) -> Element<Msg> {
-        let tiles = self.apps.iter().map(|&(name, icon)| app_tile(icon, title(name)).on_press(Msg::Open(name)).into());
+        let tiles = self.apps.iter().map(|&(name, label, icon)| app_tile(icon, label).on_press(Msg::Open(name)).into());
         column([
             column([
                 text(&clock.time).style(TextStyle::new(FontClass::Sans, CLOCK).bold()).into(),
@@ -97,6 +91,6 @@ impl Component for Launcher {
     }
 }
 
-pub fn root(apps: Vec<(&'static str, Icon)>) -> Element<Request> {
+pub fn root(apps: Vec<(&'static str, &'static str, Icon)>) -> Element<Request> {
     component(Launcher { apps })
 }

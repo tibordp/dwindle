@@ -15,6 +15,7 @@ dwindle-ui = { path = "crates/ui" }
 hmac = "0.13"
 jiff-tzdb = { version = "0.1", optional = true }
 libc = "0.2"
+qrcodegen = { version = "1", optional = true }
 russh = { version = "0.65", default-features = false, features = ["ring"] }
 russh-sftp = "3"
 sha1 = "0.11"
@@ -31,7 +32,7 @@ default = ["apps", "persistence", "sleep", "timezones"]
 # host key and authorized_keys.
 persistence = []
 # The apps besides the status page, and the launcher to choose among them.
-apps = []
+apps = ["dep:qrcodegen"]
 # Suspending, whether asked for or when idle.
 sleep = []
 # Showing local time, with the tz database built in. Without it, everything's UTC.

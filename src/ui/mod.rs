@@ -39,7 +39,7 @@ use dwindle_ui::input::{KeyEvent, Purpose, Touch, TouchPhase};
 use dwindle_ui::keyboard::{self, Typed};
 use dwindle_ui::runtime::Ui;
 use dwindle_ui::surface::Surface;
-use dwindle_ui::text::{FontClass, Fonts, Span, TextStyle};
+use dwindle_ui::text::{Fonts, Span};
 use dwindle_ui::widget::{Element, Phase};
 use dwindle_ui::widgets::Icon;
 use tokio::sync::{Notify, mpsc as tmpsc, oneshot};
@@ -70,10 +70,9 @@ pub enum Request {
 /// What an app shows while the system sleeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Asleep {
-    /// Its last picture, and "zzz" in a corner.
-    Zzz,
-    /// Its last picture.
-    Leave,
+    /// The system's sleep screen: for an app with nothing worth showing while the
+    /// system sleeps, and what it was showing would soon be out of date.
+    Screen,
     /// Something it paints when told [`Phase::Sleeping`]. The panel waits for that
     /// before it's left alone.
     Repaint,
@@ -94,6 +93,8 @@ pub enum Hidden {
 pub struct App {
     /// What `app NAME` calls it by.
     pub name: &'static str,
+    /// What the launcher calls it.
+    pub label: &'static str,
     pub icon: Icon,
     pub root: Box<dyn Fn() -> Element<Request> + Send>,
     pub asleep: Asleep,
@@ -126,8 +127,6 @@ pub struct Shell {
     pub power: SystemLayer,
 }
 
-/// The corner the zzz sits in.
-const ZZZ: Rect = Rect::new(1072 - 150, 16, 134, 64);
 /// How long an app gets to paint for sleep.
 const SLEEP_PAINT: Duration = Duration::from_millis(500);
 
@@ -291,6 +290,9 @@ enum Msg {
     Dump(Reply<Vec<u8>>),
     /// The system is about to sleep; answered once the panel is idle.
     Suspend(Sender<()>),
+    /// The app in front has something new to show, even if the system is asleep;
+    /// answered once it's on the panel.
+    ShowAsleep(Reply<()>),
     /// The system is going down, for this reason; answered once that's on the panel.
     GoingDown(&'static str, Sender<()>),
     Resume,
@@ -415,7 +417,7 @@ fn take<O: 'static>(ui: &mut Ui<O>, input: Input<O>, shown: &mut bool) -> bool {
             *shown = match phase {
                 Phase::Shown => true,
                 Phase::Hidden => false,
-                Phase::Sleeping | Phase::Waking => *shown,
+                _ => *shown,
             };
             ui.phase(phase, now);
             return *shown;
@@ -492,7 +494,7 @@ struct Host {
     tx: Sender<Msg>,
     apps: Vec<Slot>,
     front: usize,
-    zzz: (LayerId, SharedSurface),
+    sleep_screen: (LayerId, SharedSurface),
     keyboard: Keyboard,
     sheet: Overlay,
     power: Overlay,
@@ -500,6 +502,11 @@ struct Host {
     /// The system is about to sleep, once the app in front has painted for
     /// it, or by this time: who to tell when the panel is ready.
     going_down: Option<(Sender<()>, Duration)>,
+    /// A quiet wake's refresh, once the app in front has painted for it, or by this
+    /// time: who to tell when it's on the panel.
+    showing_asleep: Option<(Reply<()>, Duration)>,
+    /// A layer of the system's is open over the app in front.
+    covered: bool,
     /// The layer each finger went down on, and where that layer is.
     fingers: Vec<(u32, LayerId, Point)>,
 }
@@ -528,10 +535,11 @@ pub fn run(fb_path: &str, touch_path: &'static str, shell: Shell, runtime: tokio
     let keyboard = Keyboard { id, area, input, purpose: None };
     let sheet = Overlay::start(&mut c, &runtime, Who::Sheet, shell.sheet, &tx);
     let power = Overlay::start(&mut c, &runtime, Who::Power, shell.power, &tx);
-    let zzz = c.add_layer(ZZZ, 100);
+    let screen = c.screen();
+    let sleep_screen = c.add_layer(screen, 100);
     let edge = TopEdge::default();
     let apps = shell.apps.into_iter().map(|app| Slot { app, layer: None }).collect();
-    let mut host = Host { c, runtime, tx, apps, front: 0, zzz, keyboard, sheet, power, edge, going_down: None, fingers: Vec::new() };
+    let mut host = Host { c, runtime, tx, apps, front: 0, sleep_screen, keyboard, sheet, power, edge, going_down: None, showing_asleep: None, covered: false, fingers: Vec::new() };
     if !host.apps.is_empty() {
         host.bring_to_front(0, clock::since_boot());
     }
@@ -546,8 +554,11 @@ impl Host {
             if self.going_down.as_ref().is_some_and(|(_, by)| now >= *by) {
                 self.ready_for_sleep(now);
             }
+            if self.showing_asleep.as_ref().is_some_and(|(_, by)| now >= *by) {
+                self.shown_asleep(now);
+            }
             let next = self.c.tick(now);
-            let next = [next, self.going_down.as_ref().map(|(_, by)| *by)].into_iter().flatten().min();
+            let next = [next, self.going_down.as_ref().map(|(_, by)| *by), self.showing_asleep.as_ref().map(|(_, by)| *by)].into_iter().flatten().min();
             let msg = match next {
                 Some(at) => match rx.recv_timeout(at.saturating_sub(now)) {
                     Ok(m) => m,
@@ -594,6 +605,9 @@ impl Host {
                     if self.going_down.is_some() {
                         self.ready_for_sleep(now);
                     }
+                    if self.showing_asleep.is_some() {
+                        self.shown_asleep(now);
+                    }
                 }
             }
             Msg::System(action) => self.system(action, now),
@@ -639,10 +653,21 @@ impl Host {
                 self.close_sheet();
                 self.going_down = Some((done, now));
                 if self.front_asleep() == Some(Asleep::Repaint) {
+                    // It stays on the panel, without a keyboard over it.
+                    self.tell_front(Input::Blur);
+                }
+                self.tell_front(Input::Phase(Phase::Sleeping));
+                if self.front_asleep() == Some(Asleep::Repaint) {
                     self.going_down = self.going_down.take().map(|(done, _)| (done, now + SLEEP_PAINT));
-                    self.tell_front(Input::Phase(Phase::Sleeping));
                 } else {
                     self.ready_for_sleep(now);
+                }
+            }
+            Msg::ShowAsleep(reply) => {
+                if self.c.is_held() {
+                    self.showing_asleep = Some((reply, now + SLEEP_PAINT));
+                } else {
+                    let _ = reply.send(Ok(()));
                 }
             }
             Msg::GoingDown(message, done) => {
@@ -650,7 +675,10 @@ impl Host {
                 let _ = done.send(());
             }
             Msg::Resume => {
-                self.c.set_visible(self.zzz.0, false, Kind::Content);
+                if let Some((reply, _)) = self.showing_asleep.take() {
+                    let _ = reply.send(Ok(()));
+                }
+                self.c.set_visible(self.sleep_screen.0, false, Kind::Content);
                 self.tell_front(Input::Phase(Phase::Waking));
                 if let Some(id) = self.front_id() {
                     self.c.wait_for(&[id], now);
@@ -676,19 +704,32 @@ impl Host {
 
     fn open_sheet(&mut self, now: Duration) {
         self.sheet.open(&mut self.c, now);
+        self.tell_if_covered();
     }
 
     fn close_sheet(&mut self) {
         self.close_power();
         self.sheet.close(&mut self.c);
+        self.tell_if_covered();
     }
 
     fn open_power(&mut self, now: Duration) {
         self.power.open(&mut self.c, now);
+        self.tell_if_covered();
     }
 
     fn close_power(&mut self) {
         self.power.close(&mut self.c);
+        self.tell_if_covered();
+    }
+
+    /// Tells the app in front if a layer of the system's has just opened over it, or
+    /// the last has closed.
+    fn tell_if_covered(&mut self) {
+        let covered = self.c.is_visible(self.sheet.id) || self.c.is_visible(self.power.id);
+        if covered != std::mem::replace(&mut self.covered, covered) {
+            self.tell_front(Input::Phase(if covered { Phase::Covered } else { Phase::Uncovered }));
+        }
     }
 
     fn system(&mut self, request: Request, now: Duration) {
@@ -884,21 +925,34 @@ impl Host {
         }
     }
 
-    /// Before the system sleeps: rough regions cleaned up, the zzz if the
-    /// app asked for it, the panel finished, and then left alone until the
+    /// Before the system sleeps: the sleep screen unless the app has something to
+    /// show, rough regions cleaned up, the panel finished, and then left alone until the
     /// wake, which shows everything again with a flash.
     fn ready_for_sleep(&mut self, now: Duration) {
         let Some((done, _)) = self.going_down.take() else { return };
-        if self.front_asleep() == Some(Asleep::Zzz) {
-            let (id, surface) = self.zzz.clone();
-            paint_zzz(&mut surface.lock().unwrap());
-            self.c.set_visible(id, true, Kind::Content);
+        if self.front_asleep() == Some(Asleep::Screen) {
+            let (id, surface) = self.sleep_screen.clone();
+            paint_sleep_screen(&mut surface.lock().unwrap(), &crate::net::hostname());
+            self.c.set_visible(id, true, Kind::Full);
         }
         self.c.flush(now);
         self.c.panel().wait_idle();
         // Whatever apps paint from here on waits for the wake.
         self.c.hold();
         let _ = done.send(());
+    }
+
+    /// The app in front has painted what it wants to show during a quiet wake: on to
+    /// the panel, with a full refresh as it may be hours since the last, then left
+    /// alone again.
+    fn shown_asleep(&mut self, now: Duration) {
+        let Some((reply, _)) = self.showing_asleep.take() else { return };
+        log!("ui: showing something new during a quiet wake");
+        self.c.release(now);
+        self.c.flush(now);
+        self.c.panel().wait_idle();
+        self.c.hold();
+        let _ = reply.send(Ok(()));
     }
 }
 
@@ -912,13 +966,18 @@ fn paint_message(s: &mut Surface, message: &str) {
     fonts.draw(&mut p, &text, at);
 }
 
-fn paint_zzz(s: &mut Surface) {
+/// What's on the panel while the system sleeps: nothing that could go out of date.
+fn paint_sleep_screen(s: &mut Surface, name: &str) {
     let mut fonts = Fonts::new();
-    let text = fonts.layout(&[Span::new("zzz", TextStyle::new(FontClass::Sans, 48.0).bold())], None, Some(1));
-    let at = Point::new(s.width - text.width() - 8, (s.height - text.height()) / 2);
+    let middle = Point::new(s.width / 2, s.height / 2);
     let mut p = s.painter();
     p.fill(dwindle_ui::theme::PAPER);
-    fonts.draw(&mut p, &text, at);
+    Icon::Moon.draw(&mut fonts, &mut p, Point::new(middle.x, middle.y - 200), 240.0, dwindle_ui::theme::INK);
+    let lines = [(name, dwindle_ui::theme::title(), 0), ("Press the power button to wake", dwindle_ui::theme::small(), 100)];
+    for (line, style, y) in lines {
+        let text = fonts.layout(&[Span::new(line, style)], None, Some(1));
+        fonts.draw(&mut p, &text, Point::new(middle.x - text.width() / 2, middle.y + y));
+    }
 }
 
 /// A surface as a binary PGM.
@@ -1011,6 +1070,13 @@ pub async fn dump() -> io::Result<Vec<u8>> {
     request(Msg::Dump).await
 }
 
+/// Gets what the app in front has just painted on to the panel, even if the system is
+/// asleep, for an app that keeps itself current through a quiet wake. Keep the wake
+/// until this returns.
+pub async fn show_asleep() -> io::Result<()> {
+    request(Msg::ShowAsleep).await
+}
+
 /// Shows that the system is going down, and that it's on the panel before it does.
 pub fn going_down(exit: Exit) {
     let (done, wait) = mpsc::channel();
@@ -1019,9 +1085,9 @@ pub fn going_down(exit: Exit) {
     }
 }
 
-/// The screen's side of sleeping: rough regions cleaned up, the zzz if the
-/// app in front asked for it, and the panel finished before the system
-/// goes down. Quiet wakes leave it all as it is.
+/// The screen's side of sleeping: the sleep screen unless the app in front has
+/// something to show, rough regions cleaned up, and the panel finished before the
+/// system goes down. Quiet wakes leave it all as it is.
 pub struct Screen;
 
 /// How long the screen may take to get ready for sleep.

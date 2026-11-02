@@ -38,6 +38,18 @@ pub enum Icon {
     Battery,
     Usb,
     Info,
+    Forward,
+    Calculator,
+    Calendar,
+    Notes,
+    QrCode,
+    Gamepad,
+    Divide,
+    Times,
+    Minus,
+    Plus,
+    Equals,
+    Backspace,
 }
 
 /// Pixels per em, about three quarters of which the icons fill: on a button, and
@@ -71,11 +83,23 @@ impl Icon {
             Icon::Battery => glyphs::BATTERY_2,
             Icon::Usb => glyphs::USB,
             Icon::Info => glyphs::INFO_CIRCLE,
+            Icon::Forward => glyphs::CHEVRON_RIGHT,
+            Icon::Calculator => glyphs::CALCULATOR,
+            Icon::Calendar => glyphs::CALENDAR,
+            Icon::Notes => glyphs::NOTES,
+            Icon::QrCode => glyphs::QRCODE,
+            Icon::Gamepad => glyphs::DEVICE_GAMEPAD_2,
+            Icon::Divide => glyphs::DIVIDE,
+            Icon::Times => glyphs::X,
+            Icon::Minus => glyphs::MINUS,
+            Icon::Plus => glyphs::PLUS,
+            Icon::Equals => glyphs::EQUAL,
+            Icon::Backspace => glyphs::BACKSPACE,
         })
     }
 
     /// Draws it around `c`, `size` pixels per em.
-    pub(super) fn draw(self, fonts: &mut Fonts, p: &mut Painter, c: Point, size: f32, ink: Grey) {
+    pub fn draw(self, fonts: &mut Fonts, p: &mut Painter, c: Point, size: f32, ink: Grey) {
         let Some(glyph) = self.glyph() else {
             if let Icon::Pen(width) = self {
                 let reach = (size / 4.0) as i32;
@@ -173,10 +197,11 @@ pub struct IconButton<M> {
     lit: bool,
     small: bool,
     enabled: bool,
+    height: Option<i32>,
 }
 
 pub fn icon_button<M: Clone + Send + 'static>(icon: Icon) -> IconButton<M> {
-    IconButton { icon, on_press: None, lit: false, small: false, enabled: true }
+    IconButton { icon, on_press: None, lit: false, small: false, enabled: true, height: None }
 }
 
 impl<M: Clone + Send + 'static> IconButton<M> {
@@ -201,6 +226,12 @@ impl<M: Clone + Send + 'static> IconButton<M> {
         self
     }
 
+    /// This tall, for keys that make up a pad.
+    pub fn tall(mut self, height: i32) -> Self {
+        self.height = Some(height);
+        self
+    }
+
     fn live(&self) -> bool {
         self.enabled && self.on_press.is_some()
     }
@@ -217,7 +248,7 @@ impl<M: Clone + Send + 'static> Widget<M> for IconButton<M> {
 
     fn layout(&self, _: &mut Tree, _: &mut LayoutCx, c: Constraints) -> Size {
         let side = if self.small { theme::TOUCH } else { theme::ROW };
-        c.constrain(Size::new(side, side))
+        c.constrain(Size::new(side, self.height.unwrap_or(side)))
     }
 
     fn paint(&self, tree: &Tree, cx: &mut PaintCx, p: &mut Painter) {

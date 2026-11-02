@@ -31,6 +31,11 @@ impl<M> Task<M> {
     pub fn future(f: impl Future<Output = M> + Send + 'static) -> Task<M> {
         Task { jobs: vec![Box::pin(f)] }
     }
+
+    /// Several at once.
+    pub fn batch(tasks: impl IntoIterator<Item = Task<M>>) -> Task<M> {
+        Task { jobs: tasks.into_iter().flat_map(|t| t.jobs).collect() }
+    }
 }
 
 /// What handling a message leads to: work to start, and outputs for the

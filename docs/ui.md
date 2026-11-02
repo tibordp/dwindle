@@ -168,22 +168,27 @@ what they painted to stay up, through suspend too.
 
 ### Suspend
 
-By default, an app's last picture simply stays up. The compositor runs the
-suspend sequence as a sleep step:
+By default a sleep screen covers everything, as most apps' last picture would soon
+be out of date, like a clock. The compositor runs the suspend sequence as a sleep
+step, with the app in front told `Phase::Sleeping` as it starts:
 
-1. An app in front that asked for it (`Asleep::Repaint`) is told
-   `Phase::Sleeping`, and has 500 ms to paint something of its own; the sequence
-   goes on once it has presented, or at the deadline. The sketch app takes its
-   toolbar away like this, to leave just the drawing, a picture in a frame.
+1. An app in front with something useful to show (`Asleep::Repaint`) has 500 ms to
+   paint it; the sequence goes on once it has presented, or at the deadline. The
+   sketch app takes its toolbar away like this, to leave just the drawing, a picture
+   in a frame; the calendar and QR code leave just the month and the code.
 2. Rough regions are cleaned up, so nothing stays jagged for the hours the
    screen may sit asleep.
-3. If the app declared it (`Asleep::Zzz`, not a round trip at suspend time), a
-   small **zzz** is drawn in a corner.
+3. For any other app (`Asleep::Screen`, declared in advance, not a round trip at
+   suspend time), the **sleep screen** goes up with a full refresh: the moon, the
+   device's name and how to wake it.
 4. The compositor waits for every update sent to finish (they finish in
    any order), then holds the panel: nothing reaches it until the wake,
    while apps keep painting into their buffers.
 
-Quiet wakes for timers touch nothing. A full wake hides the zzz and shows
+Quiet wakes for timers leave the panel alone, unless the app in front has something
+new to show and asks with `ui::show_asleep`, holding on to its timer's `Wake` until
+that returns. That goes on with a full refresh, as it may be hours since the last.
+The calendar does this at midnight, and signage could on any schedule. A full wake hides the sleep screen and shows
 everything with one full refresh, which also clears whatever the panel
 went through while asleep. The app in front is told `Phase::Waking` as it starts,
 and that refresh waits for it, so a clock is right and an app that repainted is
@@ -376,7 +381,8 @@ fn scan(state: &mut State) -> Task<Msg> {
   everything else stays inside. What an app's root outputs goes to the system as
   a `Request`: to open another app, say, or for the power menu.
 - **Phases:** `Component::phase` is told when the tree is `Shown`, `Hidden`,
-  `Sleeping` or `Waking`, all the way down. A tree starts out shown.
+  `Sleeping`, `Waking`, `Covered` or `Uncovered` (the sheet or the power menu has
+  opened over it), all the way down. A tree starts out shown.
 - **Local re-render:** when a component's state changes, only its `view`
   runs again. **(planned)** Props that are `PartialEq` and unchanged skip
   `view` altogether; for now a parent's render renders its components too.
@@ -397,7 +403,7 @@ fn scan(state: &mut State) -> Task<Msg> {
 ### Widgets for the MVP
 
 Text (rich), button, icon button, app tile, checkbox, text field (single line), list
-item (with an icon, if wanted), slider, meter, tail, page, row, column, grid, corner, expand, space, rule, scroll container
+item (with an icon, if wanted), text area, slider, meter, tail, page, row, column, grid, corner, expand, space, rule, scroll container
 (paged), modal dialogs, and a sketchpad (fingers drawing). **(planned)** A general canvas (raw touches
 and drawing).
 

@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
+use crate::changes::{self, Change};
 use crate::{log, net::wifi, power::{self, backlight}, service, settings, sys::{self, clock, control, udc}, ui};
 
 const BINARY: &str = "/sbin/dwindle";
@@ -444,6 +445,7 @@ fn date(arg: Option<&str>) -> std::io::Result<Output> {
             let before = clock::now();
             clock::set(t)?;
             log!("clock: set to {} (was {:+}s off)", clock::format(t), before - t);
+            changes::notify(Change::Time);
             Ok(Output::ok(format!("{}\n", clock::format(t))))
         }
         Some(Err(_)) => Ok(Output::err("usage: date [UNIX_SECONDS]\n".into())),

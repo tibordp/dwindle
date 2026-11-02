@@ -50,7 +50,7 @@ impl Component for Sketch {
         match phase {
             Phase::Sleeping => page.sleeping = true,
             Phase::Waking => page.sleeping = false,
-            Phase::Shown | Phase::Hidden => {}
+            _ => {}
         }
         Update::none()
     }

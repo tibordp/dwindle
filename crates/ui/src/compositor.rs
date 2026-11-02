@@ -286,6 +286,10 @@ impl<P: Panel> Compositor<P> {
 
     /// Sends nothing to the panel until [`Self::release`]: for while the
     /// system sleeps, when the panel must be left alone.
+    pub fn is_held(&self) -> bool {
+        self.held
+    }
+
     pub fn hold(&mut self) {
         self.held = true;
         self.pending.clear();

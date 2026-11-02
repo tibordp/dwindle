@@ -1,17 +1,28 @@
 //! Written by scripts/icons.sh, from Tabler 3.50.0: the characters in the icon font.
 
 pub const ACTIVITY: char = '\u{ed23}';
+pub const BACKSPACE: char = '\u{ea2d}';
 pub const BATTERY_2: char = '\u{ea30}';
+pub const CALCULATOR: char = '\u{eb80}';
+pub const CALENDAR: char = '\u{ea53}';
 pub const CHEVRON_LEFT: char = '\u{ea60}';
+pub const CHEVRON_RIGHT: char = '\u{ea61}';
 pub const CLOCK: char = '\u{ea70}';
+pub const DEVICE_GAMEPAD_2: char = '\u{f1d2}';
 pub const DEVICE_TABLET: char = '\u{ea8c}';
+pub const DIVIDE: char = '\u{ed5c}';
+pub const EQUAL: char = '\u{ee87}';
 pub const ERASER: char = '\u{eb8b}';
 pub const HOME: char = '\u{eac1}';
 pub const INFO_CIRCLE: char = '\u{eac5}';
 pub const LAYOUT_GRID: char = '\u{edba}';
+pub const MINUS: char = '\u{eaf2}';
 pub const MOON: char = '\u{eaf8}';
+pub const NOTES: char = '\u{eb6e}';
 pub const PENCIL: char = '\u{eb04}';
+pub const PLUS: char = '\u{eb0b}';
 pub const POWER: char = '\u{eb0d}';
+pub const QRCODE: char = '\u{eb11}';
 pub const SERVER: char = '\u{eb1f}';
 pub const SETTINGS: char = '\u{eb20}';
 pub const SUN: char = '\u{eb30}';
@@ -22,3 +33,4 @@ pub const WIFI: char = '\u{eb52}';
 pub const WIFI_1: char = '\u{eba4}';
 pub const WIFI_OFF: char = '\u{ecfa}';
 pub const WORLD: char = '\u{eb54}';
+pub const X: char = '\u{eb55}';

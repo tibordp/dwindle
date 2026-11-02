@@ -108,6 +108,10 @@ pub enum Phase {
     Sleeping,
     /// The system is back, and what's painted now is what the screen wakes to.
     Waking,
+    /// Something of the system's has opened over it, the sheet or the power menu.
+    /// It's still painted, but nobody's looking at it or touching it.
+    Covered,
+    Uncovered,
 }
 
 /// What a widget is.

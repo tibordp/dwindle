@@ -942,7 +942,8 @@ fn every_icon_is_centred_across_its_tile() {
     let icons = [
         Icon::Home, on(true), on(false), Icon::Wifi { on: false, connected: false }, Icon::Gear, Icon::Power, Icon::Back, Icon::Pen(8), Icon::Eraser,
         Icon::Trash, Icon::Pulse, Icon::Squares, Icon::Pencil, Icon::Sun, Icon::Moon, Icon::Clock, Icon::World, Icon::Server, Icon::Tablet, Icon::Tag,
-        Icon::Battery, Icon::Usb, Icon::Info,
+        Icon::Battery, Icon::Usb, Icon::Info, Icon::Forward, Icon::Calculator, Icon::Calendar, Icon::Notes, Icon::QrCode, Icon::Gamepad, Icon::Divide, Icon::Times, Icon::Minus,
+        Icon::Plus, Icon::Equals, Icon::Backspace,
     ];
     for icon in icons {
         let root: Element<()> = app_tile(icon, "").into();
@@ -953,4 +954,24 @@ fn every_icon_is_centred_across_its_tile() {
         let (left, right) = (inked[0], inked[inked.len() - 1]);
         assert!(((left + right) / 2 - 150).abs() <= 2, "{icon:?} is at {left}..{right}");
     }
+}
+
+#[test]
+fn fitted_text_shrinks_to_fit_and_keeps_its_height_and_right_edge() {
+    use crate::widgets::fit_text;
+
+    let extent = |s: &str| {
+        let root: Element<()> = fit_text(s, 150.0, 40.0).into();
+        let mut ui = Ui::new(root, 300, 400);
+        ui.render();
+        let f = ui.frame();
+        let inked: Vec<i32> = (0..300).filter(|&x| (0..400).any(|y| f.get(x, y) < 128)).collect();
+        (inked[0], inked[inked.len() - 1])
+    };
+    let (left, right) = extent("12");
+    assert!(right > 280 && left > 50, "a short one is big and at the right: {left}..{right}");
+    let (left, right) = extent("123456789");
+    assert!(right > 280 && left < 50, "a long one fills the line: {left}..{right}");
+    let (left, right) = extent(&"1234567890".repeat(4));
+    assert!(right > 280 && left == 0, "too long for the smallest, it shows its end: {left}..{right}");
 }
