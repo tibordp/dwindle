@@ -128,7 +128,12 @@ pub fn kernel_log() -> io::Result<String> {
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-const ARM_FILE: &str = "/etc/dwindle.arm";
+/// Names what the next boot runs, once: see `crates/shim`.
+const SLOT_FILE: &str = "/etc/dwindle.slot";
+/// What the init script before the shim looks for, while it's still the one installed.
+const OLD_ARM_FILE: &str = "/etc/dwindle.arm";
+/// What's in the main slot.
+pub const MAIN_SLOT: &str = "main";
 
 pub fn uname_release() -> String {
     let mut uts: libc::utsname = unsafe { std::mem::zeroed() };
@@ -137,15 +142,22 @@ pub fn uname_release() -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// Boots dwindle once more on the next boot; without this, the next boot
-/// comes up in stock.
-pub fn arm() -> io::Result<()> {
-    with_writable_root(|| std::fs::write(ARM_FILE, ""))
+/// Where a slot's binary is.
+pub fn slot_path(slot: &str) -> String {
+    format!("/sbin/dwindle.{slot}")
 }
 
-/// Whether the next boot would come up in dwindle.
+/// Boots this slot once on the next boot; without this, the next boot is recovery.
+pub fn arm(slot: &str) -> io::Result<()> {
+    with_writable_root(|| {
+        std::fs::write(SLOT_FILE, slot)?;
+        std::fs::write(OLD_ARM_FILE, "")
+    })
+}
+
+/// Whether the next boot would be anything but recovery.
 pub fn armed() -> bool {
-    Path::new(ARM_FILE).exists()
+    Path::new(SLOT_FILE).exists()
 }
 
 pub fn reboot() -> ! {

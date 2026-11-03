@@ -25,12 +25,13 @@ SSH and a shell, the E Ink screen and its apps, and power management.
 ## How it boots, for now
 
 Until dwindle can stand on its own, it is installed next to the stock
-system, which stays the default and the way back. `/sbin/init` on the
-Kindle is stock's init script with one addition
-([`shim/init`](shim/init)): if `/etc/dwindle.arm` exists, it deletes it
-and runs `/sbin/dwindle`; otherwise it starts stock as usual. So arming
-lasts exactly one boot, and every reboot that wasn't armed lands in stock.
-Whatever goes wrong, getting back to stock takes a reboot:
+system. `/sbin/init` on the Kindle is a small binary of our own
+([`crates/shim`](crates/shim)) that chooses what boots. If
+`/etc/dwindle.slot` names a slot, it deletes the file and runs
+`/sbin/dwindle.NAME`, so arming lasts exactly one boot. Otherwise, or if
+that won't run, it runs recovery, the build in
+[`docs/recovery.md`](docs/recovery.md).
+Whatever goes wrong, getting back to recovery takes a reboot:
 
 - a panic in dwindle, or in the kernel, reboots;
 - holding the power button for 3 seconds reboots;
@@ -75,15 +76,16 @@ scripts/kindle.sh arm
 scripts/kindle.sh ssh reboot
 ```
 
-This puts the binary at `/sbin/dwindle`, keeps stock's `/sbin/init` as
-`/sbin/init.orig` and installs the shim, copies the panel's waveform where
+This puts the two builds at `/sbin/dwindle.main` and
+`/sbin/dwindle.recovery`, keeps stock's `/sbin/init` as `/sbin/init.orig`
+and installs the shim, copies the panel's waveform where
 dwindle looks for it, and puts your public key in
 `/var/local/dwindle/authorized_keys`. `scripts/kindle.sh uninstall` puts
 stock's init back.
 
 Once dwindle is running, it updates itself: `install` takes a new binary
-on stdin (keeping the running one as `/sbin/dwindle.prev`), and `arm` then
-`reboot` boot it.
+on stdin for the main slot, or for the one it's told (keeping the running
+one as `/sbin/dwindle.main.prev`), and `arm` then `reboot` boot it.
 
 ```sh
 ssh root@192.168.15.244 install < target/armv7-unknown-linux-musleabihf/release/dwindle
@@ -116,7 +118,9 @@ everything else has gone wrong. Both builds are built and tested every time.
 - `crates/ui`: the UI, independent of the device: drawing, text, and the
   compositor's core ([`docs/ui.md`](docs/ui.md) has the design).
 - `crates/sim`: the simulator.
-- `shim/`: the init script that chooses between dwindle and stock.
+- `crates/shim`: `/sbin/init`, which chooses what boots.
+  `scripts/test-shim.sh` and `scripts/test-shim-qemu.sh` run it through its cases.
+- `shim/`: the init script it replaces.
 - `scripts/`: building, testing, installing.
 - [`docs/filesystem.md`](docs/filesystem.md): every path dwindle touches,
   partition by partition.

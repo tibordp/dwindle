@@ -16,7 +16,6 @@ use sha2::{Digest, Sha256};
 use crate::changes::{self, Change};
 use crate::{log, net::wifi, power::{self, backlight}, service, settings, sys::{self, clock, control, udc}, ui, usb};
 
-const BINARY: &str = "/sbin/dwindle";
 #[cfg(feature = "persistence")]
 const BOOT_LOG: &str = "/var/local/dwindle/boot.log";
 const MAX_INSTALL: usize = 32 << 20;
@@ -106,9 +105,11 @@ commands:
   ls [PATH]           list a directory
   cat PATH            print a file
   ps                  processes
-  install             replace /sbin/dwindle with the binary on stdin
+  install [SLOT|PATH] put the binary on stdin in a slot, main unless told
+                      otherwise, or at a path: /sbin/init is what chooses what boots
                       (ssh kindle install < target/.../dwindle)
-  arm                 boot dwindle once more on the next boot
+  arm [SLOT]          boot a slot on the next boot, once, main unless told otherwise;
+                      slots are /sbin/dwindle.NAME
   reboot              reboot (into recovery unless armed)
   poweroff            turn off; the power button starts it again (into recovery
                       unless armed)
@@ -282,7 +283,7 @@ fn loggable(line: &str, words: &[String]) -> String {
 pub fn wants_stdin(line: &str) -> bool {
     let words = words(line).unwrap_or_default();
     let w: Vec<&str> = words.iter().map(String::as_str).collect();
-    matches!(w.as_slice(), ["install"] | ["wifi", "join", _] | ["clipboard", "-"])
+    matches!(w.as_slice(), ["install"] | ["install", _] | ["wifi", "join", _] | ["clipboard", "-"])
 }
 
 /// Whether a command's output is an image, which is for a file or a pipe and not
@@ -417,11 +418,21 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
         },
         "install" => {
             let image = stdin.to_vec();
-            blocking(move || Ok(install(&image))).await
+            let target = match args.first() {
+                Some(path) if path.starts_with('/') => path.to_string(),
+                Some(slot) => sys::slot_path(slot),
+                None => sys::slot_path(sys::MAIN_SLOT),
+            };
+            blocking(move || Ok(install(&target, &image))).await
         }
-        "arm" => blocking(sys::arm).await.map(|()| {
-            Output::ok(format!("armed: next boot runs {BINARY}\n"))
-        }),
+        "arm" => {
+            let slot = args.first().copied().unwrap_or(sys::MAIN_SLOT).to_owned();
+            let binary = sys::slot_path(&slot);
+            if !Path::new(&binary).exists() {
+                return Output::err(format!("arm: there's no {binary}\n"));
+            }
+            blocking(move || sys::arm(&slot)).await.map(|()| Output::ok(format!("armed: next boot runs {}\n", args.first().copied().unwrap_or(sys::MAIN_SLOT))))
+        }
         "reboot" => Ok(Output { after: After::Reboot, ..Output::ok("rebooting\n".into()) }),
         "poweroff" => Ok(Output { after: After::PowerOff, ..Output::ok("powering off\n".into()) }),
         _ => Ok(Output::with_status(format!("unknown command {cmd:?}; try help\n"), 127)),
@@ -718,7 +729,7 @@ async fn wifi_command(args: &[&str], stdin: &[u8]) -> Output {
     }
 }
 
-fn install(image: &[u8]) -> Output {
+fn install(target: &str, image: &[u8]) -> Output {
     // A 32-bit little-endian ARM ELF executable.
     let elf_ok = image.len() > 4096
         && image.starts_with(b"\x7fELF")
@@ -733,7 +744,7 @@ fn install(image: &[u8]) -> Output {
     }
     let digest: String = Sha256::digest(image).iter().map(|b| format!("{b:02x}")).collect();
     let result = sys::with_writable_root(|| {
-        let new = format!("{BINARY}.new");
+        let new = format!("{target}.new");
         let mut file = fs::File::create(&new)?;
         file.write_all(image)?;
         file.set_permissions(fs::Permissions::from_mode(0o755))?;
@@ -742,16 +753,16 @@ fn install(image: &[u8]) -> Output {
         // with no name left on disk makes the remount read-only fail with
         // EBUSY. If an earlier install already moved it there, .prev
         // stays as it is.
-        let prev = format!("{BINARY}.prev");
-        if is_running(BINARY) || fs::metadata(&prev).is_err() {
+        let prev = format!("{target}.prev");
+        if fs::metadata(target).is_ok() && (is_running(target) || fs::metadata(&prev).is_err()) {
             let _ = fs::remove_file(&prev);
-            fs::hard_link(BINARY, &prev)?;
+            fs::hard_link(target, &prev)?;
         }
-        fs::rename(&new, BINARY)
+        fs::rename(&new, target)
     });
     match result {
         Ok(()) => Output::ok(format!(
-            "installed {BINARY}: {} bytes, sha256 {digest}\nrunning version kept as {BINARY}.prev\n",
+            "installed {target}: {} bytes, sha256 {digest}\nrunning version kept as {target}.prev\n",
             image.len()
         )),
         Err(e) => Output::err(format!("install: {e}\n")),
@@ -823,6 +834,6 @@ mod tests {
     fn stdin_only_when_the_passphrase_is_not_given() {
         assert!(wants_stdin("wifi join 'My Net'"));
         assert!(!wants_stdin("wifi join 'My Net' hunter2hunter2"));
-        assert!(wants_stdin("install") && !wants_stdin("wifi forget"));
+        assert!(wants_stdin("install") && wants_stdin("install recovery") && !wants_stdin("wifi forget"));
     }
 }

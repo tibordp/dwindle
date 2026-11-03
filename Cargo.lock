@@ -482,6 +482,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dwindle-shim"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "dwindle-sim"
 version = "0.1.0"
 dependencies = [

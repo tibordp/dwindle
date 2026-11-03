@@ -53,11 +53,14 @@ Read-only except where marked; *rw* means written inside
 
 | Path | Use |
 |---|---|
-| `/sbin/init` | the boot shim (`shim/init` in this repo): boots `/sbin/dwindle` once if armed, else stock |
-| `/sbin/init.exe` | stock's init, run by the shim when not armed |
-| `/sbin/dwindle` | the binary; *rw*: `install` writes `/sbin/dwindle.new` and renames it over |
-| `/sbin/dwindle.prev` | *rw*: hard link to the binary that was running before an `install` |
-| `/etc/dwindle.arm` | *rw*: `arm` and the system sheet's reboot and power off create it; the shim deletes it before booting dwindle |
+| `/sbin/init` | the boot shim (`crates/shim` in this repo): boots a slot once if one is armed, else recovery |
+| `/sbin/init.orig` | stock's init script, as it was found, for `scripts/kindle.sh uninstall` |
+| `/sbin/dwindle.main` | the main build; *rw*: `install` writes `.new` beside it and renames it over |
+| `/sbin/dwindle.recovery` | the recovery build; *rw*: `install recovery` |
+| `/sbin/dwindle.NAME` | any other slot, by name |
+| `/sbin/dwindle.main.prev` | *rw*: hard link to the binary that was running before an `install`, and so on for each path installed to |
+| `/etc/dwindle.slot` | *rw*: names the slot for the next boot; `arm` and the system sheet's reboot and power off write it; the shim deletes it before booting that |
+| `/etc/dwindle.arm` | *rw*: also written by `arm`, for the init script the shim replaces, until that's gone from the device |
 | `/lib/modules/<release>/…` | kernel modules (`init_module` from memory); see below |
 | `/lib/firmware/<name>` | firmware served to the kernel on request |
 | `/lib/firmware/dwindle/epdc.wrf.gz` | the E Ink waveform, preferred for EPDC requests |

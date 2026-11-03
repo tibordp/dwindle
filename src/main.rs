@@ -69,6 +69,7 @@ fn main() {
         .enable_all()
         .build()
         .unwrap_or_else(|e| control::bail(&format!("tokio runtime: {e}")));
+    log!("booted from {}", std::env::current_exe().map_or_else(|e| e.to_string(), |p| p.display().to_string()));
     service::start(services(runtime.handle().clone()), runtime.handle());
     runtime.block_on(std::future::pending::<()>());
 }

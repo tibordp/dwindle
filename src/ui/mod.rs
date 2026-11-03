@@ -805,7 +805,7 @@ impl Host {
     /// that fails, it stays put rather than coming back up in stock.
     fn leave(&mut self, exit: Exit, arm: bool, why: &'static str) {
         if arm
-            && let Err(e) = sys::arm()
+            && let Err(e) = sys::arm(sys::MAIN_SLOT)
         {
             log!("ui: arming: {e}");
             return self.close_power();

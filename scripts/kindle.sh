@@ -6,7 +6,7 @@
 # Through dwindle, while it is running:
 #   scripts/kindle.sh update           build, install, arm, reboot into it and wait for it
 #   scripts/kindle.sh shell [cmd]      dwindle's shell
-#   scripts/kindle.sh recovery         build recovery, install it in the main slot, reboot into it
+#   scripts/kindle.sh recovery         build recovery, install it, reboot into it
 #
 # Through recovery, with KINDLE_PASSWORD set to what its screen shows, over USB
 # unless RECOVERY_HOST says otherwise:
@@ -16,7 +16,7 @@
 # Through stock:
 #   scripts/kindle.sh ssh [cmd]        shell on the Kindle
 #   scripts/kindle.sh log              print the last PID 1 boot log
-#   scripts/kindle.sh install          put /sbin/dwindle, the waveform and the shim on the rootfs
+#   scripts/kindle.sh install          put both builds, the waveform and the shim on the rootfs
 #   scripts/kindle.sh arm              boot dwindle once on the next boot
 #   scripts/kindle.sh uninstall        restore Amazon's /sbin/init
 set -eu
@@ -35,6 +35,7 @@ TARGET=armv7-unknown-linux-musleabihf
 BIN=target/$TARGET/release/dwindle
 RECOVERY_TARGET=target/recovery
 RECOVERY_BIN=$RECOVERY_TARGET/$TARGET/release/dwindle
+SHIM_BIN=target/$TARGET/release/dwindle-shim
 
 cd "$(dirname "$0")/.."
 
@@ -56,6 +57,12 @@ r() {
 
 build() {
     cargo zigbuild --release --target "$TARGET"
+}
+
+# The shim, built alone: it's its own small binary.
+build_shim() {
+    cargo zigbuild --release -p dwindle-shim --target "$TARGET"
+    echo "shim $(wc -c < "$SHIM_BIN") bytes"
 }
 
 # Fails if the recovery build reaches for what it must do without.
@@ -93,6 +100,7 @@ case "$cmd" in
     build)
         build
         build_recovery
+        build_shim
         ;;
     update)
         d status >/dev/null
@@ -106,8 +114,7 @@ case "$cmd" in
     recovery)
         d status >/dev/null
         build_recovery
-        d install < "$RECOVERY_BIN"
-        d arm
+        d install recovery < "$RECOVERY_BIN"
         d reboot || true
         echo "rebooting into recovery; its password is on the panel"
         ;;
@@ -123,10 +130,12 @@ case "$cmd" in
     log) k 'cat /var/local/dwindle/boot.log' ;;
     install)
         build
+        build_recovery
+        build_shim
         k 'cat > /tmp/dwindle' < "$BIN"
-        k 'cat > /tmp/init.dwindle' < shim/init
+        k 'cat > /tmp/dwindle-recovery' < "$RECOVERY_BIN"
+        k 'cat > /tmp/init.dwindle' < "$SHIM_BIN"
         k 'set -e
-            sh -n /tmp/init.dwindle
             # First install: refuse unless /sbin/init is still the stock 5.16.2.1.1 one.
             if [ ! -e /sbin/init.orig ]; then
                 md5sum /sbin/init | grep -q 0a269aebd272b98a02bca338e4c8c688
@@ -134,21 +143,22 @@ case "$cmd" in
             mount -o rw,remount /
             trap "sync; mount -o ro,remount /" EXIT
             [ -e /sbin/init.orig ] || cp -p /sbin/init /sbin/init.orig
-            cp /tmp/dwindle /sbin/dwindle.new && chmod 755 /sbin/dwindle.new && mv /sbin/dwindle.new /sbin/dwindle
+            cp /tmp/dwindle /sbin/dwindle.new && chmod 755 /sbin/dwindle.new && mv /sbin/dwindle.new /sbin/dwindle.main
+            cp /tmp/dwindle-recovery /sbin/dwindle.new && chmod 755 /sbin/dwindle.new && mv /sbin/dwindle.new /sbin/dwindle.recovery
             mkdir -p /lib/firmware/dwindle
             cp /var/local/eink/waveforms/*.wrf.gz /lib/firmware/dwindle/epdc.wrf.gz
             cp /tmp/init.dwindle /sbin/init.new && chmod 755 /sbin/init.new && mv /sbin/init.new /sbin/init
-            ls -la /sbin/init /sbin/init.orig /sbin/dwindle /lib/firmware/dwindle'
+            ls -la /sbin/init /sbin/init.orig /sbin/dwindle.main /sbin/dwindle.recovery /lib/firmware/dwindle'
         # SSH access and an initial RNG seed live on /var/local.
         k 'mkdir -p /var/local/dwindle && cat > /var/local/dwindle/authorized_keys' < "${DWINDLE_PUBKEY:-$HOME/.ssh/id_ed25519.pub}"
         head -c 512 /dev/urandom | k 'cat > /var/local/dwindle/random-seed'
         ;;
-    arm) k 'mount -o rw,remount / && touch /etc/dwindle.arm && sync; mount -o ro,remount /; ls -la /etc/dwindle.arm' ;;
+    arm) k 'mount -o rw,remount / && echo main > /etc/dwindle.slot && sync; mount -o ro,remount /; ls -la /etc/dwindle.slot' ;;
     uninstall)
         k 'set -e; [ -e /sbin/init.orig ]
             mount -o rw,remount /
             trap "sync; mount -o ro,remount /" EXIT
-            rm -f /etc/dwindle.arm
+            rm -f /etc/dwindle.slot
             cp /sbin/init.orig /sbin/init.new && mv /sbin/init.new /sbin/init
             md5sum /sbin/init'
         ;;

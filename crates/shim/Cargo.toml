@@ -1,0 +1,8 @@
+[package]
+name = "dwindle-shim"
+version = "0.1.0"
+edition = "2024"
+description = "/sbin/init on the Kindle: chooses what boots"
+
+[dependencies]
+libc = { version = "0.2", default-features = false }

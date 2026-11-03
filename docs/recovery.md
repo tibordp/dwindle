@@ -1,12 +1,34 @@
 # The recovery build
 
 A second build of dwindle, for when everything else has gone wrong: a fixed,
-known-good userspace to fall back on, once stock is gone. It's the same code
-built with `--no-default-features`, so it needs nothing but its own binary.
+known-good userspace to fall back on. It's the same code built with
+`--no-default-features`, so it needs nothing but its own binary.
 
-The slots and the small init that chooses between them aren't built yet. For
-now, recovery can only be tried by installing it in the main slot, and stock
-is still the way back.
+## What boots
+
+`/sbin/init` is the shim, `crates/shim`, small enough to read in one sitting since it
+can't be fixed in place if it's wrong:
+
+- `/etc/dwindle.slot` names a slot, `/sbin/dwindle.NAME`, for one boot. It's off the disk
+  before that runs, so a slot that dies leads to recovery rather than to itself. Anything
+  in that file that isn't a plain short word is ignored.
+- With no slot file, or if the slot won't run, it's recovery. If that won't run either,
+  PID 1 ending reboots.
+
+Recovery is the last resort, with nothing below it. It has much less to go wrong than a
+full system, and it only changes after it's been running in a slot for long enough to be
+trusted: `install trial`, then `arm trial`, then `install recovery` once it's proved
+itself. A recovery that doesn't work would reboot forever, with only a serial adapter to
+get out of that, as a firmware update takes getting a file onto p4.
+
+`scripts/test-shim.sh` runs the real binary through these in a throwaway root in Docker,
+and `scripts/test-shim-qemu.sh` boots the ARMv7 binary as PID 1 under QEMU on an ext3 root
+as bare as the Kindle's, with a kernel told `panic=0`, so that a dying slot only gets back
+to recovery if the shim did its part.
+
+**Installing the shim is the one risky step**, as a shim that crashes before setting the
+panic timeout would hang at every boot. So it's first run as what the init before it
+boots, where a failure still reboots into stock, and only then installed as `/sbin/init`.
 
 ## Everything is decided at build time
 
@@ -92,9 +114,9 @@ anyone, so it can't carry anyone's key.
   secure boot.
 
 **USB** can be a drive instead of a network, from the settings app or the shell's
-`usb` command, showing a computer stock's user store (p4) raw. That's the way to drop
-`DO_FACTORY_RESTORE` or an `update*.bin` on it when nothing else works, or to reformat
-it. It can also be a serial port with the shell on it and no password, as getting
+`usb` command, showing a computer stock's user store (p4) raw. That's the way to drop an
+`update*.bin` on it when nothing else works, which Amazon's initramfs installs on the next
+boot, or to reformat it. It can also be a serial port with the shell on it and no password, as getting
 there takes the screen or a shell already, or just charge. A drive that's been ejected
 comes back when the cable's pulled. What's chosen lasts until the next boot here, which
 is a network; the main build keeps it in the `/usb/mode` setting.
