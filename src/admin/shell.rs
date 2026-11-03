@@ -58,13 +58,14 @@ commands:
   light [N|N%|off]    frontlight level, 0-4095 or a percentage; it dims
                       when idle
   cpu [GOVERNOR]      CPU frequency and governor (ondemand, powersave, ...)
-  usb [network|drive|serial|charge|mouse]
+  usb [network|drive|serial|charge]
                       what the USB port is, or change it, for now and whenever the
                       cable goes in: a network; a drive showing the user store; a
-                      serial port with this shell on it; nothing but charging; or a
-                      test mouse that goes round in circles (needs a module). A
+                      serial port with this shell on it; or nothing but charging. A
                       drive that's been ejected comes back when the cable's pulled, or
-                      by choosing it again. (A session over USB ends.)
+                      by choosing it again. (A session over USB ends.) While an app
+                      has borrowed it as a HID device, what's chosen waits until
+                      that's over.
   suspend [SECS]      sleep until the power button, or SECS seconds
                       (USB goes down while asleep; this session ends)
   power               what keeps the system awake, timers, idle timeouts
@@ -182,7 +183,7 @@ pub(super) fn complete(words: &[String], partial: &str) -> Vec<String> {
         ["power"] => words(&["dim", "sleep", "usb-sleep"]),
         ["power", _] => words(&["never"]),
         ["screen"] => words(&["dump", "sheet"]),
-        ["usb"] => words(&["network", "drive", "serial", "charge", "mouse"]),
+        ["usb"] => words(&["network", "drive", "serial", "charge"]),
         ["settings"] => {
             let mut paths = setting_paths(partial);
             paths.extend(words(&["reset"]));
@@ -374,7 +375,11 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
         "dmesg" => sys::kernel_log().map(Output::ok),
         "udc" => blocking(|| Ok(udc::dump())).await.map(Output::ok),
         "usb" => match args.as_slice() {
-            [] => Ok(Output::ok(format!("{}{}\n", usb::mode(), if usb::ejected() { ", ejected" } else { "" }))),
+            [] => {
+                let (now, chosen) = (usb::active(), usb::mode());
+                let then = if now == usb::Mode::Hid { format!(", then {chosen}") } else { String::new() };
+                Ok(Output::ok(format!("{now}{then}{}\n", if usb::ejected() { ", ejected" } else { "" })))
+            }
             [mode] => match usb::Mode::parse(mode) {
                 Some(mode) => blocking(move || usb::choose(mode)).await.map(|()| Output::ok(String::new())),
                 None => Ok(Output::err("usage: usb [network|drive|serial|charge]\n".into())),

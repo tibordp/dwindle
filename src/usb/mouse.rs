@@ -1,21 +1,22 @@
-//! The port as a USB mouse, to prove that a USB device can be written in Rust on this
-//! kernel. There's nothing behind it yet: each time a computer takes it up it moves the
-//! pointer around in a slow circle for a while, and then leaves it alone.
+//! The port as a USB mouse. What's told to it through [`moved`] and the like goes to the
+//! computer as reports, as fast as it comes for them: whatever arrives in between is
+//! added up, except that every press and release gets a report of its own.
 
-use std::sync::Mutex;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use super::gadgetfs::{self, ANY_INDEX, Control, Endpoint, Event, Reply, Setup};
+use crate::changes::{self, Change};
 use crate::log;
 
 /// pid.codes' id for testing.
 const VENDOR: u16 = 0x1209;
 const PRODUCT: u16 = 0x0001;
 const MANUFACTURER: &str = "dwindle";
-const NAME: &str = "Kindle mouse";
+const NAME: &str = "Kindle trackpad";
 
 const ENDPOINT: &str = "ep1in";
 const ENDPOINT_ADDRESS: u8 = 0x81;
@@ -51,8 +52,8 @@ const OUT_INTERFACE: u8 = 0x01;
 const IN_CLASS: u8 = 0xa1;
 const OUT_CLASS: u8 = 0x21;
 
-/// Buttons, then movement in X and Y and the wheel, each -127 to 127.
-const REPORT: [u8; 52] = [
+/// Buttons, then movement in X and Y, the wheel and sideways scrolling, each -127 to 127.
+const REPORT: [u8; 61] = [
     0x05, 0x01, // Usage page: generic desktop
     0x09, 0x02, // Usage: mouse
     0xa1, 0x01, // Collection: application
@@ -78,10 +79,14 @@ const REPORT: [u8; 52] = [
     0x75, 0x08, //     Report size: 8
     0x95, 0x03, //     Report count: 3
     0x81, 0x06, //     Input: data, variable, relative
+    0x05, 0x0c, //     Usage page: consumer
+    0x0a, 0x38, 0x02, // Usage: AC pan
+    0x95, 0x01, //     Report count: 1
+    0x81, 0x06, //     Input: data, variable, relative
     0xc0, //       End collection
     0xc0, // End collection
 ];
-const REPORT_SIZE: usize = 4;
+const REPORT_SIZE: usize = 5;
 
 const HID: [u8; 9] = [9, DESCRIPTOR_HID, 0x11, 0x01, 0, 1, DESCRIPTOR_REPORT, REPORT.len() as u8, 0];
 
@@ -159,42 +164,127 @@ fn answer(s: &Setup) -> Answer {
 
 /// How often it looks to see whether it's been told to stop.
 const LOOK: Duration = Duration::from_millis(200);
-const STEP: Duration = Duration::from_millis(16);
-const CIRCLE_FOR: Duration = Duration::from_secs(15);
-/// Radians and pixels per step: a turn about every 6 s, about 300 pixels wide on a Mac.
-const TURN: f32 = 0.0167;
-const SPEED: f32 = 2.5;
+/// The most movement to save up, for a computer that's stopped asking for reports, so
+/// that the pointer doesn't leap when it starts again.
+const MOST_SAVED: f32 = 1000.0;
 
-/// A signed byte to move by, keeping what's left over for the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Left = 1,
+    Right = 2,
+    Middle = 4,
+}
+
+/// What's waiting to go to the computer.
+#[derive(Default)]
+struct Pending {
+    /// A computer is listening; while none is, nothing's kept.
+    listening: bool,
+    x: f32,
+    y: f32,
+    wheel: f32,
+    pan: f32,
+    /// What's down, as told so far.
+    pressed: u8,
+    /// What's down, for each change that hasn't gone yet.
+    changes: VecDeque<u8>,
+    /// What's down, as last reported.
+    reported: u8,
+}
+
+impl Pending {
+    fn due(&self) -> bool {
+        !self.changes.is_empty() || [self.x, self.y, self.wheel, self.pan].iter().any(|v| v.abs() >= 1.0)
+    }
+
+    fn report(&mut self) -> [u8; REPORT_SIZE] {
+        if let Some(buttons) = self.changes.pop_front() {
+            self.reported = buttons;
+        }
+        [self.reported, whole(&mut self.x) as u8, whole(&mut self.y) as u8, whole(&mut self.wheel) as u8, whole(&mut self.pan) as u8]
+    }
+}
+
+static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
+static DUE: Condvar = Condvar::new();
+
+fn pending() -> MutexGuard<'static, Option<Pending>> {
+    PENDING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Does this to what's waiting, if a computer is listening.
+fn tell(change: impl FnOnce(&mut Pending)) {
+    if let Some(p) = pending().as_mut().filter(|p| p.listening) {
+        change(p);
+        DUE.notify_all();
+    }
+}
+
+/// Moves the pointer by this much, in whatever a computer takes a mouse's counts as.
+pub fn moved(x: f32, y: f32) {
+    tell(|p| {
+        p.x = (p.x + x).clamp(-MOST_SAVED, MOST_SAVED);
+        p.y = (p.y + y).clamp(-MOST_SAVED, MOST_SAVED);
+    });
+}
+
+/// Scrolls by this much: in notches of a wheel, up and to the right being positive.
+pub fn scrolled(x: f32, y: f32) {
+    tell(|p| {
+        p.pan = (p.pan + x).clamp(-MOST_SAVED, MOST_SAVED);
+        p.wheel = (p.wheel + y).clamp(-MOST_SAVED, MOST_SAVED);
+    });
+}
+
+pub fn press(button: Button) {
+    tell(|p| {
+        p.pressed |= button as u8;
+        p.changes.push_back(p.pressed);
+    });
+}
+
+pub fn release(button: Button) {
+    tell(|p| {
+        p.pressed &= !(button as u8);
+        p.changes.push_back(p.pressed);
+    });
+}
+
+/// Whether a computer has taken it up, and is there to hear about it.
+pub fn connected() -> bool {
+    pending().as_ref().is_some_and(|p| p.listening)
+}
+
+/// A signed byte to move by, keeping what's left over for the next. It's always towards
+/// zero: what's left over must never be worth a report of its own.
 fn whole(moved: &mut f32) -> i8 {
-    let whole = moved.round().clamp(-127.0, 127.0);
+    let whole = moved.trunc().clamp(-127.0, 127.0);
     *moved -= whole;
     whole as i8
 }
 
-/// Sends the circle, then waits to be told to stop.
-fn circle(mut endpoint: Endpoint, stop: Arc<AtomicBool>) {
-    let (mut angle, mut x, mut y) = (0.0f32, 0.0f32, 0.0f32);
-    let steps = CIRCLE_FOR.as_millis() / STEP.as_millis();
-    log!("usb mouse: going round in circles");
-    for _ in 0..steps {
-        if stop.load(Ordering::SeqCst) {
-            return;
-        }
-        angle += TURN;
-        x += SPEED * angle.cos();
-        y += SPEED * angle.sin();
-        let report = [0, whole(&mut x) as u8, whole(&mut y) as u8, 0];
+/// Sends reports as they're due, until told to stop.
+fn report(mut endpoint: Endpoint, stop: Arc<AtomicBool>) {
+    loop {
+        let report = {
+            let mut waiting = pending();
+            loop {
+                if stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                match waiting.as_mut() {
+                    Some(p) if p.due() => break p.report(),
+                    _ => waiting = DUE.wait_timeout(waiting, LOOK).unwrap_or_else(|e| e.into_inner()).0,
+                }
+            }
+        };
         if let Err(e) = endpoint.send(&report) {
-            log!("usb mouse: reporting: {e}");
+            // The computer going away ends it like this.
+            if e.raw_os_error() != Some(libc::ESHUTDOWN) {
+                log!("usb mouse: reporting: {e}");
+            }
             return;
         }
-        std::thread::sleep(STEP);
-    }
-    log!("usb mouse: leaving the pointer alone now");
-    // The endpoint stays set up until there's no need for it.
-    while !stop.load(Ordering::SeqCst) {
-        std::thread::sleep(LOOK);
     }
 }
 
@@ -208,19 +298,28 @@ impl Reporter {
         let endpoint = Endpoint::open(ENDPOINT, &self::endpoint(INTERVAL_FULL), &self::endpoint(INTERVAL_HIGH))?;
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
-        let thread = std::thread::Builder::new().name("usb mouse".into()).spawn(move || circle(endpoint, flag))?;
+        let thread = std::thread::Builder::new().name("usb mouse".into()).spawn(move || report(endpoint, flag))?;
+        listening(true);
         Ok(Reporter { stop, thread })
     }
 
     /// Stops it. If it's waiting on the computer, that takes the device going away.
     fn tell_to_stop(&self) {
+        listening(false);
         self.stop.store(true, Ordering::SeqCst);
+        DUE.notify_all();
     }
 
     fn join(self) {
         self.tell_to_stop();
         let _ = self.thread.join();
     }
+}
+
+/// Starts from nothing: whatever was waiting was for a computer no longer there.
+fn listening(listening: bool) {
+    *pending() = Some(Pending { listening, ..Pending::default() });
+    changes::notify(Change::Usb);
 }
 
 /// Answers the computer until told to stop, and takes the device away.
@@ -236,7 +335,7 @@ fn serve(mut control: Control, stop: Arc<AtomicBool>) {
             }
         };
         match event {
-            Event::Connect => log!("usb mouse: connected"),
+            Event::Connect => log!("usb mouse: on a computer"),
             Event::Disconnect => {
                 log!("usb mouse: disconnected");
                 if let Some(r) = &reporter {
@@ -254,6 +353,7 @@ fn serve(mut control: Control, stop: Arc<AtomicBool>) {
                         Ok(())
                     }
                     Answer::Configure(config) => {
+                        log!("usb mouse: configuration {config}");
                         configure(config, &mut reporter);
                         control.ack()
                     }
@@ -359,7 +459,7 @@ mod tests {
     }
 
     #[test]
-    fn the_report_descriptor_comes_to_four_bytes() {
+    fn the_report_descriptor_comes_to_as_many_bytes_as_a_report() {
         // Walk its items, adding up the bits of each input.
         let (mut size, mut count, mut bits, mut depth, mut at) = (0u32, 0u32, 0u32, 0i32, 0);
         while at < REPORT.len() {
@@ -399,10 +499,54 @@ mod tests {
     #[test]
     fn what_doesnt_fit_a_report_is_kept_for_the_next() {
         let mut moved = 2.6f32;
-        assert_eq!(whole(&mut moved), 3);
-        assert!((moved + 0.4).abs() < 0.001);
+        assert_eq!(whole(&mut moved), 2);
+        assert!((moved - 0.6).abs() < 0.001);
+        let mut back = -2.6f32;
+        assert_eq!(whole(&mut back), -2);
+        assert!((back + 0.6).abs() < 0.001);
         let mut far = 400.0f32;
         assert_eq!(whole(&mut far), 127);
         assert_eq!(far, 273.0);
+    }
+
+    #[test]
+    fn reports_stop_once_whats_left_is_less_than_a_count() {
+        for tenths in -40..=40 {
+            let start = tenths as f32 / 10.0;
+            let mut p = Pending { listening: true, x: start, y: -start, wheel: start, pan: -start, ..Pending::default() };
+            let mut reports = 0;
+            while p.due() {
+                p.report();
+                reports += 1;
+                assert!(reports <= 4, "{start} goes on reporting");
+            }
+        }
+    }
+
+    #[test]
+    fn every_press_and_release_gets_a_report() {
+        let mut p = Pending { listening: true, x: 3.0, wheel: -1.0, ..Pending::default() };
+        p.pressed = Button::Left as u8;
+        p.changes.push_back(p.pressed);
+        p.pressed = 0;
+        p.changes.push_back(p.pressed);
+        assert!(p.due());
+        assert_eq!(p.report(), [1, 3, 0, 0xff, 0]);
+        assert!(p.due());
+        assert_eq!(p.report(), [0, 0, 0, 0, 0]);
+        assert!(!p.due());
+    }
+
+    #[test]
+    fn a_fraction_of_a_count_waits_until_theres_a_whole_one() {
+        let mut p = Pending { listening: true, x: 0.3, ..Pending::default() };
+        assert!(!p.due());
+        p.x += 0.3;
+        assert!(!p.due());
+        p.x += 0.5;
+        assert!(p.due());
+        assert_eq!(p.report()[1], 1);
+        assert!((p.x - 0.1).abs() < 0.001);
+        assert!(!p.due());
     }
 }

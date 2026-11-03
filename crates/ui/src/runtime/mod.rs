@@ -213,7 +213,7 @@ impl<O: 'static> Ui<O> {
             self.whole = true;
         }
         self.whole |= shell.whole;
-        self.dirty = true;
+        self.dirty |= !shell.unchanged;
         if let Some(focus) = shell.focus {
             self.set_focus(focus, false, now);
         }

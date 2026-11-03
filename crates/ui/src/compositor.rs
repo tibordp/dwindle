@@ -102,6 +102,8 @@ struct Layer {
     area: Rect,
     surface: SharedSurface,
     visible: bool,
+    /// Painted sideways: see [`Compositor::add_landscape_layer`].
+    landscape: bool,
 }
 
 /// A change not sent yet.
@@ -168,6 +170,11 @@ fn without(rects: Vec<Rect>, cover: &[Rect]) -> Vec<Rect> {
     cover.iter().fold(rects, |rects, c| rects.iter().flat_map(|r| r.subtract(c)).collect())
 }
 
+/// `rect` of a landscape layer, on a screen `height` tall.
+fn from_landscape(rect: Rect, height: i32) -> Rect {
+    Rect::new(rect.y, height - rect.right(), rect.h, rect.w)
+}
+
 impl<P: Panel> Compositor<P> {
     pub fn new(mut panel: P) -> Compositor<P> {
         let screen = panel.framebuffer().bounds();
@@ -204,7 +211,20 @@ impl<P: Panel> Compositor<P> {
         self.next_id += 1;
         let surface = Arc::new(Mutex::new(Surface::new(area.w, area.h, 255)));
         let at = self.layers.partition_point(|l| l.z <= z);
-        self.layers.insert(at, Layer { id, z, area, surface: surface.clone(), visible: false });
+        self.layers.insert(at, Layer { id, z, area, surface: surface.clone(), visible: false, landscape: false });
+        (id, surface)
+    }
+
+    /// A hidden layer covering the screen that's painted as if the device were on its
+    /// side, with the screen's top edge on the right: its surface is as wide as the
+    /// screen is tall, and what's painted and touched on it is turned on the way
+    /// through.
+    pub fn add_landscape_layer(&mut self, z: i32) -> (LayerId, SharedSurface) {
+        let (id, _) = self.add_layer(self.screen, z);
+        let surface = Arc::new(Mutex::new(Surface::new(self.screen.h, self.screen.w, 255)));
+        let layer = self.layers.iter_mut().find(|l| l.id == id).expect("just added");
+        layer.surface = surface.clone();
+        layer.landscape = true;
         (id, surface)
     }
 
@@ -242,16 +262,31 @@ impl<P: Panel> Compositor<P> {
 
     /// The topmost visible layer under `p`, and `p` in its coordinates.
     pub fn route(&self, p: Point) -> Option<(LayerId, Point)> {
-        self.layers.iter().rev().find(|l| l.visible && l.area.contains(p)).map(|l| (l.id, Point::new(p.x - l.area.x, p.y - l.area.y)))
+        self.layers.iter().rev().find(|l| l.visible && l.area.contains(p)).map(|l| (l.id, self.in_layer(l, p)))
+    }
+
+    /// `p` in a layer's coordinates, if there's such a layer.
+    pub fn local(&self, id: LayerId, p: Point) -> Option<Point> {
+        self.layers.iter().find(|l| l.id == id).map(|l| self.in_layer(l, p))
+    }
+
+    fn in_layer(&self, layer: &Layer, p: Point) -> Point {
+        if layer.landscape {
+            Point::new(self.screen.h - 1 - p.y, p.x)
+        } else {
+            Point::new(p.x - layer.area.x, p.y - layer.area.y)
+        }
     }
 
     /// A layer painted `damage` (in its own coordinates): what of it shows
     /// goes to the panel at the next commit.
     pub fn present(&mut self, id: LayerId, damage: &[Rect], kind: Kind) {
         let Some(layer) = self.layers.iter().find(|l| l.id == id) else { return };
-        let area = layer.area;
+        let (area, landscape) = (layer.area, layer.landscape);
+        let height = self.screen.h;
         for d in damage {
-            self.record(d.offset(area.x, area.y), kind, Some(id));
+            let rect = if landscape { from_landscape(*d, height) } else { d.offset(area.x, area.y) };
+            self.record(rect, kind, Some(id));
         }
     }
 
@@ -453,7 +488,11 @@ impl<P: Panel> Compositor<P> {
             for piece in left {
                 let part = piece.intersect(&layer.area);
                 if !part.is_empty() {
-                    fb.copy_rect(&surface, part.offset(-layer.area.x, -layer.area.y), Point::new(part.x, part.y));
+                    if layer.landscape {
+                        fb.copy_landscape(&surface, part);
+                    } else {
+                        fb.copy_rect(&surface, part.offset(-layer.area.x, -layer.area.y), Point::new(part.x, part.y));
+                    }
                 }
                 rest.extend(piece.subtract(&layer.area));
             }
@@ -512,6 +551,31 @@ mod tests {
 
     fn take(c: &mut Compositor<Fake>) -> Vec<PanelUpdate> {
         sent(c, ms(0))
+    }
+
+    #[test]
+    fn a_landscape_layer_is_turned_on_the_way_to_the_panel_and_back() {
+        let mut c = compositor();
+        let (id, surface) = c.add_landscape_layer(0);
+        assert_eq!(surface.lock().unwrap().bounds(), Rect::new(0, 0, 960, 640));
+        // Its top left corner is the screen's bottom left, and its top right the screen's top left.
+        surface.lock().unwrap().painter().fill_rect(Rect::new(0, 0, 20, 10), 0);
+        c.set_visible(id, true, Kind::Full);
+        c.commit(ms(0));
+        c.panel().updates.clear();
+        assert_eq!(c.panel().framebuffer().get(0, 959), 0);
+        assert_eq!(c.panel().framebuffer().get(9, 940), 0);
+        assert_eq!(c.panel().framebuffer().get(10, 959), 255);
+        assert_eq!(c.panel().framebuffer().get(0, 939), 255);
+        assert_eq!(c.panel().framebuffer().get(639, 0), 255);
+
+        c.present(id, &[Rect::new(100, 30, 40, 20)], Kind::Content);
+        c.commit(ms(1));
+        assert_eq!(c.panel().updates[0].rect, Rect::new(30, 820, 20, 40));
+
+        assert_eq!(c.route(Point::new(0, 959)), Some((id, Point::new(0, 0))));
+        assert_eq!(c.route(Point::new(0, 0)), Some((id, Point::new(959, 0))));
+        assert_eq!(c.local(id, Point::new(639, 0)), Some(Point::new(959, 639)));
     }
 
     fn app(c: &mut Compositor<Fake>) -> (LayerId, SharedSurface) {

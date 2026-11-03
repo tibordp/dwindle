@@ -26,6 +26,7 @@ pub const INFO_CIRCLE: char = '\u{eac5}';
 pub const LAYOUT_GRID: char = '\u{edba}';
 pub const MINUS: char = '\u{eaf2}';
 pub const MOON: char = '\u{eaf8}';
+pub const MOUSE: char = '\u{eaf9}';
 pub const NOTES: char = '\u{eb6e}';
 pub const PENCIL: char = '\u{eb04}';
 pub const PLAYER_PLAY: char = '\u{ed46}';

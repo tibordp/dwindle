@@ -118,12 +118,12 @@ fn lines() -> Vec<String> {
         Ok(b) => format!("battery {}% {} {:.2} V", b.capacity, b.status.to_lowercase(), b.voltage_mv as f32 / 1000.0),
         Err(e) => format!("battery: {e}"),
     });
-    lines.push(match usb::mode() {
+    lines.push(match usb::active() {
         usb::Mode::Network => format!("usb {} {}", net::KINDLE_IP, if net::usb_connected() { "connected" } else { "not connected" }),
         usb::Mode::Drive => "usb drive".to_owned(),
         usb::Mode::Serial => "usb serial console".to_owned(),
         usb::Mode::Charge => "usb charge only".to_owned(),
-        usb::Mode::Mouse => "usb mouse".to_owned(),
+        usb::Mode::Hid => "usb HID".to_owned(),
     });
     lines.push(format!("wifi {}", wifi::status()));
     if let Ok(usb) = power::usb_power() {

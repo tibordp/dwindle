@@ -378,7 +378,7 @@ fn root_page() -> Element<Msg> {
         entry(Icon::Sun, "Display & power", "brightness, dimming, sleeping".to_owned(), Page::Power),
         entry(Icon::Clock, "Time", clock::format_local(clock::now()), Page::Time),
         entry(Icon::Tablet, "Device", net::hostname(), Page::Device),
-        entry(Icon::Usb, "USB", usb_title(usb::mode()).to_owned(), Page::Usb),
+        entry(Icon::Usb, "USB", usb_title(usb::active()).to_owned(), Page::Usb),
     ])
 }
 
@@ -391,23 +391,31 @@ pub(super) fn usb_title(mode: usb::Mode) -> &'static str {
         usb::Mode::Drive => "Drive",
         usb::Mode::Serial => "Serial console",
         usb::Mode::Charge => "Charge only",
-        usb::Mode::Mouse => "Mouse",
+        usb::Mode::Hid => "HID",
     }
 }
 
 fn usb_page() -> Element<Msg> {
-    let now = usb::mode();
+    let (active, chosen) = (usb::active(), usb::mode());
+    let borrowed = active == usb::Mode::Hid;
     let choice = |mode, detail: &str| {
-        let label = if mode == now { format!("{} (now)", usb_title(mode)) } else { usb_title(mode).to_owned() };
+        let label = if mode == active {
+            format!("{} (now)", usb_title(mode))
+        } else if borrowed && mode == chosen {
+            format!("{} (afterwards)", usb_title(mode))
+        } else {
+            usb_title(mode).to_owned()
+        };
         let item = list_item(label).detail(detail.to_owned());
-        if mode == now { item } else { item.on_press(Msg::AskedUsb(mode)) }.into()
+        if mode == chosen { item } else { item.on_press(Msg::AskedUsb(mode)) }.into()
     };
-    rows([
+    let hid = borrowed.then(|| list_item(format!("{} (now)", usb_title(active))).detail("an app is using the port as a mouse".to_owned()).into());
+    rows(hid.into_iter().chain([
         choice(usb::Mode::Network, "the shell, over IP"),
         choice(usb::Mode::Drive, "shows a computer the user store"),
         choice(usb::Mode::Serial, "the shell, over a serial port"),
         choice(usb::Mode::Charge, "nothing for a computer to see"),
-    ])
+    ]))
 }
 
 fn wifi_page(s: &State) -> Element<Msg> {

@@ -33,6 +33,7 @@ info-circle
 layout-grid
 minus
 moon
+mouse
 notes
 pencil
 player-play

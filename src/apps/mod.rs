@@ -20,6 +20,8 @@ mod sketch;
 #[cfg(feature = "apps")]
 mod snake;
 mod status;
+#[cfg(feature = "apps")]
+mod trackpad;
 #[cfg(all(feature = "apps", feature = "persistence"))]
 mod weather;
 #[cfg(feature = "apps")]
@@ -37,35 +39,37 @@ const SETTINGS: &str = "settings";
 pub fn shell() -> Shell {
     #[allow(unused_mut)]
     let mut apps = vec![
-        App { name: "status", label: "Status", icon: Icon::Pulse, root: Box::new(status::root), asleep: Asleep::Screen, hidden: Hidden::Stop },
-        App { name: SETTINGS, label: "Settings", icon: Icon::Gear, root: Box::new(settings::root), asleep: Asleep::Screen, hidden: Hidden::Stop },
+        App { name: "status", label: "Status", icon: Icon::Pulse, root: Box::new(status::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: false },
+        App { name: SETTINGS, label: "Settings", icon: Icon::Gear, root: Box::new(settings::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: false },
         #[cfg(feature = "apps")]
-        App { name: "sketch", label: "Sketch", icon: Icon::Pencil, root: Box::new(sketch::root), asleep: Asleep::Repaint, hidden: Hidden::Keep },
+        App { name: "sketch", label: "Sketch", icon: Icon::Pencil, root: Box::new(sketch::root), asleep: Asleep::Repaint, hidden: Hidden::Keep, landscape: false },
         #[cfg(feature = "apps")]
-        App { name: "widgets", label: "Widgets", icon: Icon::Squares, root: Box::new(widgets::root), asleep: Asleep::Screen, hidden: Hidden::Stop },
+        App { name: "widgets", label: "Widgets", icon: Icon::Squares, root: Box::new(widgets::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: false },
         #[cfg(feature = "apps")]
-        App { name: "calculator", label: "Calculator", icon: Icon::Calculator, root: Box::new(calculator::root), asleep: Asleep::Screen, hidden: Hidden::Stop },
+        App { name: "calculator", label: "Calculator", icon: Icon::Calculator, root: Box::new(calculator::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: false },
         #[cfg(feature = "apps")]
-        App { name: "calendar", label: "Calendar", icon: Icon::Calendar, root: Box::new(calendar::root), asleep: Asleep::Repaint, hidden: Hidden::Stop },
+        App { name: "calendar", label: "Calendar", icon: Icon::Calendar, root: Box::new(calendar::root), asleep: Asleep::Repaint, hidden: Hidden::Stop, landscape: false },
         #[cfg(all(feature = "apps", feature = "persistence"))]
-        App { name: "notes", label: "Notes", icon: Icon::Notes, root: Box::new(notes::root), asleep: Asleep::Screen, hidden: Hidden::Keep },
+        App { name: "notes", label: "Notes", icon: Icon::Notes, root: Box::new(notes::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false },
         #[cfg(all(feature = "apps", feature = "persistence"))]
-        App { name: "weather", label: "Weather", icon: Icon::PartlyCloudy { day: true }, root: Box::new(weather::root), asleep: Asleep::Repaint, hidden: Hidden::Stop },
+        App { name: "weather", label: "Weather", icon: Icon::PartlyCloudy { day: true }, root: Box::new(weather::root), asleep: Asleep::Repaint, hidden: Hidden::Stop, landscape: false },
         #[cfg(feature = "apps")]
-        App { name: "qr", label: "QR code", icon: Icon::QrCode, root: Box::new(qr::root), asleep: Asleep::Repaint, hidden: Hidden::Stop },
+        App { name: "trackpad", label: "Trackpad", icon: Icon::Mouse, root: Box::new(trackpad::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: true },
         #[cfg(feature = "apps")]
-        App { name: "snake", label: "Snake", icon: Icon::Gamepad, root: Box::new(snake::root), asleep: Asleep::Screen, hidden: Hidden::Keep },
+        App { name: "qr", label: "QR code", icon: Icon::QrCode, root: Box::new(qr::root), asleep: Asleep::Repaint, hidden: Hidden::Stop, landscape: false },
+        #[cfg(feature = "apps")]
+        App { name: "snake", label: "Snake", icon: Icon::Gamepad, root: Box::new(snake::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false },
     ];
     #[cfg(feature = "apps")]
     {
         let others: Vec<(&'static str, &'static str, Icon)> = apps.iter().map(|a| (a.name, a.label, a.icon)).collect();
         let root = Box::new(move || launcher::root(others.clone()));
-        apps.insert(0, App { name: launcher::NAME, label: "Apps", icon: Icon::Home, root, asleep: Asleep::Screen, hidden: Hidden::Keep });
+        apps.insert(0, App { name: launcher::NAME, label: "Apps", icon: Icon::Home, root, asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false });
     }
     #[cfg(not(feature = "persistence"))]
     {
-        apps.insert(0, App { name: "home", label: "Recovery", icon: Icon::Home, root: Box::new(recovery::root), asleep: Asleep::Screen, hidden: Hidden::Stop });
-        apps.push(App { name: recovery::WIFI, label: "Wi-Fi", icon: Icon::Wifi { on: true, connected: true }, root: Box::new(settings::wifi_root), asleep: Asleep::Screen, hidden: Hidden::Stop });
+        apps.insert(0, App { name: "home", label: "Recovery", icon: Icon::Home, root: Box::new(recovery::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: false });
+        apps.push(App { name: recovery::WIFI, label: "Wi-Fi", icon: Icon::Wifi { on: true, connected: true }, root: Box::new(settings::wifi_root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: false });
     }
     Shell {
         apps,

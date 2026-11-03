@@ -71,3 +71,10 @@ rather than 0 to the device's file puts a table of answers before the configurat
 `setup()` answers IN requests from it, stalling any it doesn't have. So a device can't
 work out what to answer when asked, only say up front, which suits HID. OUT requests go
 to userspace as usual. The comment at the top of the patch has the table's format.
+
+It also disables a gadget's endpoints when the computer goes away. When the cable's
+pulled, `arcotg_udc` doesn't end what's queued: it waits up to 15 s for the gadget to
+disable its endpoints, as stock's gadgets do, and then stops the controller. GadgetFS
+leaves that to userspace, so a write waiting on a report stayed stuck, and closing the
+device during those 15 s turned the controller's clock off under that wait, which then
+touched the controller and took the kernel down.

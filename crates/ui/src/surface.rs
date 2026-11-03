@@ -63,6 +63,19 @@ impl Surface {
             self.pixels[d..d + dst.w as usize].copy_from_slice(&src.pixels[s..s + dst.w as usize]);
         }
     }
+
+    /// Copies `rect` here from `src`, which is this surface turned on its side: as wide
+    /// as this is tall, with this one's top edge on its right.
+    pub fn copy_landscape(&mut self, src: &Surface, rect: Rect) {
+        let rect = rect.intersect(&self.bounds());
+        for y in rect.y..rect.bottom() {
+            let column = self.height - 1 - y;
+            let at = (y * self.width + rect.x) as usize;
+            for (x, p) in (rect.x..).zip(&mut self.pixels[at..at + rect.w as usize]) {
+                *p = src.pixels[(x * src.width + column) as usize];
+            }
+        }
+    }
 }
 
 /// Mixes `grey` into `p` by `coverage` (0 to 255).

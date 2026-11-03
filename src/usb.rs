@@ -4,9 +4,15 @@
 //! loading another. To the computer that looks like the cable being pulled and plugged
 //! back in. What it is is a setting, kept for every time the cable goes in. A drive the
 //! computer has ejected stays gone until the cable's pulled, then it's offered again.
+//!
+//! An app can also borrow the port as an input device, with [`borrow_hid`]. That's not a
+//! setting: the port goes back to what's chosen once the app lets go, and a reboot
+//! forgets it.
 
 mod gadgetfs;
 mod mouse;
+
+pub use self::mouse::Button;
 
 use std::fs::{self, File};
 use std::io;
@@ -50,8 +56,9 @@ pub enum Mode {
     Serial,
     /// Nothing a computer can see.
     Charge,
-    /// A mouse, written here on top of GadgetFS.
-    Mouse,
+    /// A mouse, written here on top of GadgetFS, for as long as it's [borrowed](borrow_hid).
+    /// Nobody can choose it.
+    Hid,
 }
 
 impl Mode {
@@ -61,7 +68,6 @@ impl Mode {
             "drive" => Some(Mode::Drive),
             "serial" => Some(Mode::Serial),
             "charge" => Some(Mode::Charge),
-            "mouse" => Some(Mode::Mouse),
             _ => None,
         }
     }
@@ -73,14 +79,14 @@ impl Mode {
             Mode::Serial => Some(("kernel/drivers/usb/gadget/g_serial.ko", "g_serial", SERIAL_PARAMS.to_owned())),
             Mode::Charge => None,
             // Not under the modules' directory, which joining leaves out for this.
-            Mode::Mouse => Some((gadgetfs::MODULE, gadgetfs::MODULE_NAME, String::new())),
+            Mode::Hid => Some((gadgetfs::MODULE, gadgetfs::MODULE_NAME, String::new())),
         }
     }
 
     /// Whether there's someone on the other end who'd notice it sleeping: that'd pull a
-    /// drive from under the computer, or end a console.
+    /// drive from under the computer, end a console, or leave a pointer stuck.
     fn stays_awake(self) -> bool {
-        matches!(self, Mode::Drive | Mode::Serial | Mode::Mouse)
+        matches!(self, Mode::Drive | Mode::Serial | Mode::Hid)
     }
 }
 
@@ -91,14 +97,14 @@ impl std::fmt::Display for Mode {
             Mode::Drive => "drive",
             Mode::Serial => "serial",
             Mode::Charge => "charge",
-            Mode::Mouse => "mouse",
+            Mode::Hid => "hid",
         })
     }
 }
 
 impl settings::Type for Mode {
     fn parse(text: &str) -> Result<Mode, String> {
-        Mode::parse(text).ok_or_else(|| format!("{text:?} is none of network, drive, serial, charge or mouse"))
+        Mode::parse(text).ok_or_else(|| format!("{text:?} is none of network, drive, serial or charge"))
     }
 
     fn format(&self) -> String {
@@ -108,6 +114,8 @@ impl settings::Type for Mode {
 
 /// What's loaded, readable while [`PORT`] is held through a change.
 static LOADED: AtomicU8 = AtomicU8::new(Mode::Network as u8);
+/// An app has the port as HID, whatever's chosen. Written with [`PORT`] held.
+static BORROWED: AtomicBool = AtomicBool::new(false);
 /// `g_serial` is there for the console to use.
 static SERIAL_UP: AtomicBool = AtomicBool::new(false);
 
@@ -149,7 +157,7 @@ fn load(mode: Mode) -> io::Result<()> {
     match mode {
         Mode::Network => net::configure_usb(),
         Mode::Serial => SERIAL_UP.store(true, Ordering::SeqCst),
-        Mode::Mouse => mouse::start()?,
+        Mode::Hid => mouse::start()?,
         Mode::Drive | Mode::Charge => {}
     }
     changes::notify(Change::Usb);
@@ -165,7 +173,7 @@ fn unload(mode: Mode) -> io::Result<()> {
         SERIAL_UP.store(false, Ordering::SeqCst);
         changes::notify(Change::Usb);
     }
-    if mode == Mode::Mouse {
+    if mode == Mode::Hid {
         mouse::stop();
     }
     if let Some((_, name, _)) = mode.gadget() {
@@ -224,11 +232,6 @@ pub fn start() {
         Ok(()) => LOADED.store(want as u8, Ordering::SeqCst),
         Err(e) => {
             log!("usb: {want}: {e}");
-            if want == Mode::Mouse
-                && let Err(e) = unload(want)
-            {
-                log!("usb: {e}");
-            }
             if let Err(e) = load(Mode::Network) {
                 log!("usb: {e}");
             }
@@ -241,25 +244,85 @@ fn loaded() -> Mode {
         m if m == Mode::Drive as u8 => Mode::Drive,
         m if m == Mode::Serial as u8 => Mode::Serial,
         m if m == Mode::Charge as u8 => Mode::Charge,
-        m if m == Mode::Mouse as u8 => Mode::Mouse,
+        m if m == Mode::Hid as u8 => Mode::Hid,
         _ => Mode::Network,
     }
 }
 
-/// What it is, now and whenever the cable goes in.
+/// What's chosen, for whenever the cable goes in.
 pub fn mode() -> Mode {
     settings::get(&keys::USB_MODE)
 }
 
-/// Makes it this, now and from now on, and offers a drive that was ejected again. It
-/// blocks for as long as the modules take.
+/// What it is right now: what's chosen, unless an app has borrowed it.
+pub fn active() -> Mode {
+    loaded()
+}
+
+/// What it should be right now.
+fn wanted() -> Mode {
+    if BORROWED.load(Ordering::SeqCst) { Mode::Hid } else { mode() }
+}
+
+/// Makes it this, now and from now on, and offers a drive that was ejected again. If an
+/// app has borrowed the port, it's from when that's over. It blocks for as long as the
+/// modules take.
 pub fn choose(mode: Mode) -> io::Result<()> {
-    set(mode)?;
-    if ejected() {
-        reoffer()?;
+    if !BORROWED.load(Ordering::SeqCst) {
+        set(mode)?;
+        if ejected() {
+            reoffer()?;
+        }
     }
     settings::set(&keys::USB_MODE, mode);
     Ok(())
+}
+
+/// The port as an input device, for as long as this lives. Letting go only says so:
+/// [`follow`] puts the port back, as that takes a moment.
+pub struct Hid(());
+
+/// Makes the port a mouse until what this returns goes away, or says why it can't be, in
+/// which case it stays as it was. It blocks for as long as the modules take.
+pub fn borrow_hid() -> io::Result<Hid> {
+    let port = port();
+    change(&port, Mode::Hid)?;
+    BORROWED.store(true, Ordering::SeqCst);
+    drop(port);
+    changes::notify(Change::Usb);
+    Ok(Hid(()))
+}
+
+impl Hid {
+    /// Whether there's a computer listening.
+    pub fn connected(&self) -> bool {
+        mouse::connected()
+    }
+
+    /// Moves the pointer by this much, in a mouse's counts.
+    pub fn moved(&self, x: f32, y: f32) {
+        mouse::moved(x, y);
+    }
+
+    /// Scrolls by this much, in notches of a wheel, up and to the right being positive.
+    pub fn scrolled(&self, x: f32, y: f32) {
+        mouse::scrolled(x, y);
+    }
+
+    pub fn press(&self, button: Button) {
+        mouse::press(button);
+    }
+
+    pub fn release(&self, button: Button) {
+        mouse::release(button);
+    }
+}
+
+impl Drop for Hid {
+    fn drop(&mut self) {
+        BORROWED.store(false, Ordering::SeqCst);
+        changes::notify(Change::Usb);
+    }
 }
 
 /// Whether the computer has ejected the drive.
@@ -283,10 +346,10 @@ fn reoffer() -> io::Result<()> {
     Ok(())
 }
 
-/// What [`follow`] goes by: whether the cable's in, what's chosen, and whether it's an
-/// ejected drive.
+/// What [`follow`] goes by: whether the cable's in, what it should be, and whether it's
+/// an ejected drive.
 pub fn state() -> (bool, Mode, bool) {
-    (power::usb_power().unwrap_or(true), mode(), ejected())
+    (power::usb_power().unwrap_or(true), wanted(), ejected())
 }
 
 /// Whether there's a serial port for the console to offer the shell on.
@@ -294,8 +357,14 @@ pub fn serial_up() -> bool {
     SERIAL_UP.load(Ordering::SeqCst)
 }
 
-async fn set_on_the_side(want: Mode) -> io::Result<()> {
-    tokio::task::spawn_blocking(move || set(want)).await.map_err(io::Error::other)?
+/// Makes the port what it should be by the time it's its turn.
+async fn settle() -> io::Result<()> {
+    tokio::task::spawn_blocking(|| {
+        let port = port();
+        change(&port, wanted())
+    })
+    .await
+    .map_err(io::Error::other)?
 }
 
 fn stay_awake(mode: Mode, wanted: bool) {
@@ -308,7 +377,7 @@ fn stay_awake(mode: Mode, wanted: bool) {
 /// Makes the port what [`state`] says, for as long as that stays as it is. With a drive
 /// in a computer it watches for the eject, since nothing says when that happens.
 pub async fn follow((plugged, mode, was_ejected): (bool, Mode, bool)) -> io::Result<()> {
-    set_on_the_side(mode).await?;
+    settle().await?;
     if was_ejected && !plugged {
         tokio::task::spawn_blocking(reoffer).await.map_err(io::Error::other)??;
         return Ok(());
@@ -324,9 +393,12 @@ pub async fn follow((plugged, mode, was_ejected): (bool, Mode, bool)) -> io::Res
     Ok(())
 }
 
-/// Makes the port this. On failure it goes back to what it was.
 fn set(want: Mode) -> io::Result<()> {
-    let port = port();
+    change(&port(), want)
+}
+
+/// Makes the port this. On failure it goes back to what it was.
+fn change(port: &Port, want: Mode) -> io::Result<()> {
     let was = loaded();
     if was == want {
         return Ok(());
@@ -381,10 +453,12 @@ mod tests {
 
     #[test]
     fn modes_go_by_the_names_they_show() {
-        for mode in [Mode::Network, Mode::Drive, Mode::Serial, Mode::Charge, Mode::Mouse] {
+        for mode in [Mode::Network, Mode::Drive, Mode::Serial, Mode::Charge] {
             assert_eq!(Mode::parse(&mode.to_string()), Some(mode));
         }
         assert_eq!(Mode::parse("host"), None);
+        // It can be borrowed, not chosen.
+        assert_eq!(Mode::parse(&Mode::Hid.to_string()), None);
     }
 
     #[test]

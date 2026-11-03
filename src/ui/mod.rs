@@ -99,6 +99,9 @@ pub struct App {
     pub root: Box<dyn Fn() -> Element<Request> + Send>,
     pub asleep: Asleep,
     pub hidden: Hidden,
+    /// It's used with the device on its side, the screen's top edge on the right. The
+    /// system's own layers stay upright, and it gets no on-screen keyboard.
+    pub landscape: bool,
 }
 
 /// Where a system layer goes.
@@ -527,8 +530,8 @@ struct Host {
     covered: bool,
     /// What was last copied, by any tree or the shell. It's gone at reboot.
     clipboard: String,
-    /// The layer each finger went down on, and where that layer is.
-    fingers: Vec<(u32, LayerId, Point)>,
+    /// The layer each finger went down on.
+    fingers: Vec<(u32, LayerId)>,
 }
 
 /// Runs the screen on the calling thread: opens the panel and the
@@ -832,6 +835,7 @@ impl Host {
     /// keyboard is laid out for it and comes up as the app makes room for it,
     /// or goes as the app takes the room back.
     fn keyboard_for(&mut self, purpose: Option<Purpose>, now: Duration) {
+        let purpose = purpose.filter(|_| !self.apps.get(self.front).is_some_and(|s| s.app.landscape));
         if purpose == self.keyboard.purpose {
             return;
         }
@@ -899,7 +903,7 @@ impl Host {
                 layer.id
             }
             None => {
-                let (id, surface) = self.c.add_layer(screen, 0);
+                let (id, surface) = if slot.app.landscape { self.c.add_landscape_layer(0) } else { self.c.add_layer(screen, 0) };
                 let (input, rx) = tmpsc::unbounded_channel();
                 self.runtime.spawn(ui_task(Who::App(id), (slot.app.root)(), surface, rx, true, self.tx.clone(), |r| Some(Msg::System(r))));
                 slot.layer = Some(Layer { id, input });
@@ -933,9 +937,9 @@ impl Host {
     /// Hands a touch to the layer under the finger.
     fn deliver(&mut self, t: Touch) {
         let at = t.at;
-        let (layer, origin) = match t.phase {
+        let layer = match t.phase {
             TouchPhase::Down => {
-                let Some((layer, local)) = self.c.route(at) else { return };
+                let Some((layer, _)) = self.c.route(at) else { return };
                 // What's over the rest takes all of the screen's attention.
                 let power = self.c.is_visible(self.power.id);
                 if power && layer != self.power.id {
@@ -944,20 +948,20 @@ impl Host {
                 if !power && self.c.is_visible(self.sheet.id) && layer != self.sheet.id {
                     return self.close_sheet();
                 }
-                let origin = Point::new(at.x - local.x, at.y - local.y);
-                self.fingers.retain(|(f, ..)| *f != t.finger);
-                self.fingers.push((t.finger, layer, origin));
-                (layer, origin)
+                self.fingers.retain(|(f, _)| *f != t.finger);
+                self.fingers.push((t.finger, layer));
+                layer
             }
-            _ => match self.fingers.iter().find(|(f, ..)| *f == t.finger) {
-                Some(&(_, layer, origin)) => (layer, origin),
+            _ => match self.fingers.iter().find(|(f, _)| *f == t.finger) {
+                Some(&(_, layer)) => layer,
                 None => return,
             },
         };
         if t.phase == TouchPhase::Up {
-            self.fingers.retain(|(f, ..)| *f != t.finger);
+            self.fingers.retain(|(f, _)| *f != t.finger);
         }
-        let touch = Touch { at: Point::new(at.x - origin.x, at.y - origin.y), ..t };
+        let Some(local) = self.c.local(layer, at) else { return };
+        let touch = Touch { at: local, ..t };
         if layer == self.keyboard.id {
             let _ = self.keyboard.input.send(Input::Touch(touch));
         } else if layer == self.sheet.id {

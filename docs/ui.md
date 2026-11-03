@@ -89,10 +89,12 @@ the hardware is behind a trait.
   `Phase::Hidden`, and `Hidden::Stop` is gone, with its memory and whatever it was
   doing, and starts afresh next time. Either way, opening one asks it to paint,
   and the commit waits for it, so it's one full refresh.
-- **Landscape is per app**, opted into by the app (for signage and the
-  like). Its buffer is 1448×1072; the compositor rotates damaged rectangles
-  as it copies them, and rotates touches back. The shell and every system
-  overlay are portrait only.
+- **Landscape is per app**, opted into by the app (the trackpad, signage and
+  the like), with the screen's top edge on the right as it's held. Its buffer
+  is 1448×1072; the compositor rotates damaged rectangles as it copies them,
+  and rotates touches back. The shell and every system overlay are portrait
+  only, and the system sheet's swipe stays where it is, which for a landscape
+  app is in from the right-hand edge.
 
 ### Update kinds
 
@@ -404,7 +406,8 @@ fn scan(state: &mut State) -> Task<Msg> {
 
 Text (rich), button, icon button, app tile, checkbox, text field (single line), list
 item (with an icon, if wanted), icon, text area, slider, meter, chart (a line over bars), tail, page, row, column, grid, corner, expand, space, rule, scroll container
-(paged), modal dialogs, and a sketchpad (fingers drawing). **(planned)** A general canvas (raw touches
+(paged), modal dialogs, a sketchpad (fingers drawing), and a trackpad (fingers
+moving a pointer on something else, which paints nothing as they do). **(planned)** A general canvas (raw touches
 and drawing).
 
 ### Dialogs

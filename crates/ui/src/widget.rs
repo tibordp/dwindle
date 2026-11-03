@@ -419,6 +419,8 @@ pub struct Shell {
     pub hints: Vec<(Rect, Kind)>,
     /// Something changed that isn't in `hints`: paint everything.
     pub whole: bool,
+    /// Nothing changed at all: nothing to lay out or paint.
+    pub unchanged: bool,
     /// A menu to open, for this node: over this area of the screen, with these items.
     /// A menu that lets other touches through goes away without taking them.
     pub menu: Option<MenuRequest>,
@@ -547,6 +549,12 @@ impl<M> EventCx<'_, M> {
     /// otherwise only marked areas are painted again, and it doesn't show.
     pub fn invalidate(&mut self) {
         self.shell.whole = true;
+    }
+
+    /// Handling this changed nothing on screen, so there's no need to look. For what
+    /// comes often enough for that to be worth saying.
+    pub fn unchanged(&mut self) {
+        self.shell.unchanged = true;
     }
 
     /// Whether a scroll container is above: presses wait a moment, in case

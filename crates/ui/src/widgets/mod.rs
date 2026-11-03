@@ -10,6 +10,7 @@ pub(crate) mod layout;
 mod level;
 mod select;
 mod sketchpad;
+mod trackpad;
 
 pub use self::chart::{Chart, chart};
 pub use self::context_menu::{ContextMenu, context_menu};
@@ -23,6 +24,7 @@ pub use self::layout::{
 };
 pub use self::level::{Meter, Slider, meter, slider};
 pub use self::sketchpad::{Sketchpad, sketchpad};
+pub use self::trackpad::{Gesture, PadButton, Trackpad, trackpad};
 
 use crate::widget::Element;
 
@@ -40,7 +42,7 @@ macro_rules! into_element {
 pub trait Any {}
 impl<T> Any for T {}
 
-into_element!(Any: Text, FitText, Space, Rule, Sketchpad, Chart, IconView, Checkbox<M>, Flex<M>, Expand<M>, Grid<M>, Scroll<M>, Modal<M>, Meter, Corner<M>, Panel<M>, Tail);
+into_element!(Any: Text, FitText, Space, Rule, Sketchpad, Chart, IconView, Checkbox<M>, Flex<M>, Expand<M>, Grid<M>, Scroll<M>, Modal<M>, Meter, Corner<M>, Panel<M>, Trackpad<M>, Tail);
 /// What a widget holding a message to send needs of it.
 pub trait Message: Clone + Send {}
 impl<T: Clone + Send> Message for T {}
