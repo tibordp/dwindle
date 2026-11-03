@@ -59,7 +59,7 @@ pub struct Charger {
 
 pub fn charger() -> io::Result<Charger> {
     Ok(Charger {
-        online: read(format!("{CHARGER}/online"))? == "1",
+        online: usb_power()?,
         kind: read(format!("{CHARGER}/type"))?,
     })
 }
