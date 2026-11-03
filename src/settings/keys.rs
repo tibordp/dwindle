@@ -40,6 +40,9 @@ pub const TIME_SERVER: Key<Text> = Key::new("/time/server", Text(Cow::Borrowed("
 #[cfg(feature = "timezones")]
 pub const TIME_ZONE: Key<Zone> = Key::new("/time/zone", Zone(Cow::Borrowed("UTC")), "a zone like Europe/Ljubljana, or a TZ string like CET-1CEST,M3.5.0,M10.5.0/3");
 
+#[cfg(feature = "apps")]
+pub const WEATHER_PLACE: Key<Option<super::Place>> = Key::new("/weather/place", None, "where the weather app shows the weather for: latitude, longitude and a name, or nowhere");
+
 pub const WIFI_ENABLED: Key<bool> = Key::new("/wifi/enabled", true, "whether the Wi-Fi radio is on");
 
 pub(super) static ALL: &[&dyn Entry] = &[
@@ -55,4 +58,6 @@ pub(super) static ALL: &[&dyn Entry] = &[
     &USB_MODE,
     &WIFI_ENABLED,
     &WIFI_PMK,
+    #[cfg(feature = "apps")]
+    &WEATHER_PLACE,
 ];

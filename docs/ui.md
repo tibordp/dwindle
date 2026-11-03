@@ -175,7 +175,7 @@ step, with the app in front told `Phase::Sleeping` as it starts:
 1. An app in front with something useful to show (`Asleep::Repaint`) has 500 ms to
    paint it; the sequence goes on once it has presented, or at the deadline. The
    sketch app takes its toolbar away like this, to leave just the drawing, a picture
-   in a frame; the calendar and QR code leave just the month and the code.
+   in a frame; the calendar, QR code and weather leave just the month, the code and the forecast.
 2. Rough regions are cleaned up, so nothing stays jagged for the hours the
    screen may sit asleep.
 3. For any other app (`Asleep::Screen`, declared in advance, not a round trip at
@@ -188,7 +188,7 @@ step, with the app in front told `Phase::Sleeping` as it starts:
 Quiet wakes for timers leave the panel alone, unless the app in front has something
 new to show and asks with `ui::show_asleep`, holding on to its timer's `Wake` until
 that returns. That goes on with a full refresh, as it may be hours since the last.
-The calendar does this at midnight, and signage could on any schedule. A full wake hides the sleep screen and shows
+The calendar does this at midnight and the weather app hourly, and signage could on any schedule. A full wake hides the sleep screen and shows
 everything with one full refresh, which also clears whatever the panel
 went through while asleep. The app in front is told `Phase::Waking` as it starts,
 and that refresh waits for it, so a clock is right and an app that repainted is
@@ -403,7 +403,7 @@ fn scan(state: &mut State) -> Task<Msg> {
 ### Widgets for the MVP
 
 Text (rich), button, icon button, app tile, checkbox, text field (single line), list
-item (with an icon, if wanted), text area, slider, meter, tail, page, row, column, grid, corner, expand, space, rule, scroll container
+item (with an icon, if wanted), icon, text area, slider, meter, chart (a line over bars), tail, page, row, column, grid, corner, expand, space, rule, scroll container
 (paged), modal dialogs, and a sketchpad (fingers drawing). **(planned)** A general canvas (raw touches
 and drawing).
 

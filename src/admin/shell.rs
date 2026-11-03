@@ -90,6 +90,7 @@ commands:
   log [N]             last N lines of this boot's log (default 40)
   log -f              follow the log (ssh kindle log -f)
   dmesg               kernel log
+  fetch URL           what's at an https:// URL (main build only)
   udc                 USB controller registers and queues
   write PATH VALUE    write VALUE to a file, as `echo -n VALUE > PATH`
   wifi                Wi-Fi status and radio capabilities
@@ -123,7 +124,7 @@ starting with a space stays out of it), and the usual Ctrl keys edit.
 
 /// Every command, for completion; as in [`HELP`].
 const COMMANDS: &[&str] = &[
-    "app", "arm", "battery", "cat", "clipboard", "cpu", "date", "dmesg", "help", "insmod", "install", "light", "log", "ls", "power",
+    "app", "arm", "battery", "cat", "clipboard", "cpu", "date", "dmesg", "fetch", "help", "insmod", "install", "light", "log", "ls", "power",
     "poweroff", "ps", "reboot", "rmmod", "screen", "services", "settings", "status", "stay", "suspend", "udc", "usb", "wifi", "write",
 ];
 
@@ -401,6 +402,13 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
             _ => Ok(Output::err("usage: write PATH VALUE\n".into())),
         },
         "wifi" => Ok(wifi_command(&args, stdin).await),
+        #[cfg(feature = "https")]
+        "fetch" => match args.as_slice() {
+            [url] => crate::net::http::get(url).await.map(|r| Output { bytes: r.body, status: u32::from(!(200..300).contains(&r.status)), after: After::Nothing }),
+            _ => Ok(Output::err("usage: fetch URL\n".into())),
+        },
+        #[cfg(not(feature = "https"))]
+        "fetch" => Ok(Output::err("this build has no HTTPS\n".into())),
         "insmod" => match args.split_first() {
             Some((path, params)) => {
                 let path = Path::new("/lib/modules").join(sys::uname_release()).join(path);

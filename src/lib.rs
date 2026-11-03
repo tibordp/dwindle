@@ -8,7 +8,7 @@
 //!   ways out (dead-man timer, power button, reaping), and a look inside
 //!   the USB controller.
 //! - `net`: interfaces and routes, USB networking and its DHCP server,
-//!   generic netlink, and Wi-Fi.
+//!   generic netlink, Wi-Fi, and fetching over HTTPS.
 //! - `power`: the controller that decides sleep, the light and Wi-Fi
 //!   power saving from what everything else holds, the timers that wake
 //!   the system, and the hardware: battery, charger, CPU, frontlight.

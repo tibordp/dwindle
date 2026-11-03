@@ -1,5 +1,6 @@
 //! The widgets apps build views from.
 
+mod chart;
 mod context_menu;
 mod controls;
 mod dialog;
@@ -10,12 +11,13 @@ mod level;
 mod select;
 mod sketchpad;
 
+pub use self::chart::{Chart, chart};
 pub use self::context_menu::{ContextMenu, context_menu};
 pub use self::controls::{
     Button, Checkbox, FitText, ListItem, PRESS_DELAY, Tail, Text, TextArea, TextInput, button, checkbox, fit_text, list_item, rich, tail, text, text_area, text_input,
 };
 pub use self::dialog::{Dialog, Modal, dialog, modal};
-pub use self::icon::{AppTile, Icon, IconButton, app_tile, icon_button};
+pub use self::icon::{AppTile, Icon, IconButton, IconView, app_tile, icon, icon_button};
 pub use self::layout::{
     Align, Corner, Expand, Flex, Grid, Page, Panel, Rule, SLOP, Scroll, Space, Track, column, corner, expand, grid, page, panel, reveal, row, rule, scroll, space,
 };
@@ -38,7 +40,7 @@ macro_rules! into_element {
 pub trait Any {}
 impl<T> Any for T {}
 
-into_element!(Any: Text, FitText, Space, Rule, Sketchpad, Checkbox<M>, Flex<M>, Expand<M>, Grid<M>, Scroll<M>, Modal<M>, Meter, Corner<M>, Panel<M>, Tail);
+into_element!(Any: Text, FitText, Space, Rule, Sketchpad, Chart, IconView, Checkbox<M>, Flex<M>, Expand<M>, Grid<M>, Scroll<M>, Modal<M>, Meter, Corner<M>, Panel<M>, Tail);
 /// What a widget holding a message to send needs of it.
 pub trait Message: Clone + Send {}
 impl<T: Clone + Send> Message for T {}

@@ -52,6 +52,18 @@ pub enum Icon {
     Backspace,
     Play,
     Restart,
+    Search,
+    Cloud,
+    /// Sun or moon behind some cloud.
+    PartlyCloudy { day: bool },
+    Fog,
+    Rain,
+    Snow,
+    Storm,
+    Droplet,
+    Wind,
+    Sunrise,
+    Sunset,
 }
 
 /// Pixels per em, about three quarters of which the icons fill: on a button, and
@@ -99,6 +111,18 @@ impl Icon {
             Icon::Backspace => glyphs::BACKSPACE,
             Icon::Play => glyphs::PLAYER_PLAY,
             Icon::Restart => glyphs::REFRESH,
+            Icon::Search => glyphs::SEARCH,
+            Icon::Cloud => glyphs::CLOUD,
+            Icon::PartlyCloudy { day: true } => glyphs::HAZE,
+            Icon::PartlyCloudy { day: false } => glyphs::HAZE_MOON,
+            Icon::Fog => glyphs::CLOUD_FOG,
+            Icon::Rain => glyphs::CLOUD_RAIN,
+            Icon::Snow => glyphs::CLOUD_SNOW,
+            Icon::Storm => glyphs::CLOUD_STORM,
+            Icon::Droplet => glyphs::DROPLET,
+            Icon::Wind => glyphs::WIND,
+            Icon::Sunrise => glyphs::SUNRISE,
+            Icon::Sunset => glyphs::SUNSET,
         })
     }
 
@@ -114,6 +138,45 @@ impl Icon {
         let style = TextStyle { grey: ink, ..TextStyle::new(FontClass::Icons, size) };
         let text = fonts.layout(&[Span::new(glyph.to_string(), style)], None, Some(1));
         fonts.draw(p, &text, Point::new(c.x - text.width() / 2, c.y - text.height() / 2));
+    }
+}
+
+/// An icon on its own, doing nothing, in a square as wide as it's big.
+pub struct IconView {
+    icon: Icon,
+    size: f32,
+    grey: Grey,
+}
+
+pub fn icon(icon: Icon) -> IconView {
+    IconView { icon, size: ROW_SIZE, grey: theme::INK }
+}
+
+impl IconView {
+    /// Pixels per em, about three quarters of which it fills.
+    pub fn size(mut self, size: f32) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub fn grey(mut self, grey: Grey) -> Self {
+        self.grey = grey;
+        self
+    }
+}
+
+impl<M: 'static> Widget<M> for IconView {
+    fn state(&self) -> Box<dyn Any + Send> {
+        Box::new(())
+    }
+
+    fn layout(&self, _: &mut Tree, _: &mut LayoutCx, c: Constraints) -> Size {
+        let side = self.size.ceil() as i32;
+        c.constrain(Size::new(side, side))
+    }
+
+    fn paint(&self, tree: &Tree, cx: &mut PaintCx, p: &mut Painter) {
+        self.icon.draw(cx.fonts, p, Point::new(tree.size.w / 2, tree.size.h / 2), self.size, self.grey);
     }
 }
 

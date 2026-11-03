@@ -180,3 +180,19 @@ fn a_zone_has_to_be_one() {
     assert_eq!(Zone::parse("Europe/Ljubljana").unwrap().format(), "Europe/Ljubljana");
     assert!(Zone::parse("Mars/Olympus").is_err());
 }
+
+#[cfg(feature = "apps")]
+#[test]
+fn a_place_reads_back_with_all_of_its_name() {
+    let place = Place { latitude: 46.16551, longitude: 14.30626, name: "Škofja Loka, Slovenia".into() };
+    let text = Some(place.clone()).format();
+    assert_eq!(text, "46.16551 14.30626 Škofja Loka, Slovenia");
+    assert_eq!(<Option<Place>>::parse(&text).unwrap(), Some(place));
+    assert_eq!(<Option<Place>>::parse("nowhere").unwrap(), None);
+    let (store, warnings) = Store::parse(super::keys::ALL, "[weather]\nplace=53.33306 -6.24889 Dublin, Ireland\n");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(store.render().contains("place=53.33306 -6.24889 Dublin, Ireland"));
+    for bad in ["", "46", "46 14", "46 14 ", "91 14 Nowhere", "46 181 Nowhere", "a b c", "46 14 two\nlines"] {
+        assert!(<Option<Place>>::parse(bad).is_err(), "{bad:?}");
+    }
+}

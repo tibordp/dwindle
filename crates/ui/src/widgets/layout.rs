@@ -322,15 +322,22 @@ pub struct Grid<M> {
     columns: Vec<Track>,
     children: Vec<Element<M>>,
     spacing: i32,
+    centred: bool,
 }
 
 pub fn grid<M: 'static>(columns: impl IntoIterator<Item = Track>, children: impl IntoIterator<Item = Element<M>>) -> Grid<M> {
-    Grid { columns: columns.into_iter().collect(), children: children.into_iter().collect(), spacing: 0 }
+    Grid { columns: columns.into_iter().collect(), children: children.into_iter().collect(), spacing: 0, centred: false }
 }
 
 impl<M: 'static> Grid<M> {
     pub fn spacing(mut self, spacing: i32) -> Self {
         self.spacing = spacing;
+        self
+    }
+
+    /// Cells in the middle of their row's height, rather than at its top.
+    pub fn centred(mut self) -> Self {
+        self.centred = true;
         self
     }
 }
@@ -378,6 +385,14 @@ impl<M: 'static> Widget<M> for Grid<M> {
             row_h = row_h.max(s.h);
         }
         let height = if self.children.is_empty() { 0 } else { y + row_h };
+        if self.centred {
+            for cells in tree.children.chunks_mut(n) {
+                let tallest = cells.iter().map(|t| t.size.h).max().unwrap_or(0);
+                for t in cells {
+                    t.offset.y += (tallest - t.size.h) / 2;
+                }
+            }
+        }
         c.constrain(Size::new(widths.iter().sum::<i32>() + gaps, height))
     }
 }

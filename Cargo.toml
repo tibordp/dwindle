@@ -13,16 +13,23 @@ default-members = ["."]
 aes = "0.9"
 dwindle-ui = { path = "crates/ui" }
 hmac = "0.13"
+http-body-util = { version = "0.1", optional = true }
+hyper = { version = "1", default-features = false, features = ["client", "http1"], optional = true }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"], optional = true }
 jiff-tzdb = { version = "0.1", optional = true }
 libc = "0.2"
 qrcodegen = { version = "1", optional = true }
 russh = { version = "0.65", default-features = false, features = ["ring"] }
 russh-sftp = "3"
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
 sha1 = "0.11"
 sha2 = "0.11"
 socket2 = { version = "0.6", features = ["all"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros", "fs"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
 tz-rs = { version = "0.7", optional = true }
+webpki-roots = { version = "1", optional = true }
 
 # What the main build has beyond recovery, which is the build without them:
 # scripts/kindle.sh recovery, docs/recovery.md.
@@ -32,7 +39,9 @@ default = ["apps", "persistence", "sleep", "timezones"]
 # host key and authorized_keys.
 persistence = []
 # The apps besides the status page, and the launcher to choose among them.
-apps = ["dep:qrcodegen"]
+apps = ["dep:qrcodegen", "dep:serde", "dep:serde_json", "https"]
+# Fetching over HTTPS: rustls and webpki's roots, with hyper for HTTP/1.1.
+https = ["dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:tokio-rustls", "dep:webpki-roots"]
 # Suspending, whether asked for or when idle.
 sleep = []
 # Showing local time, with the tz database built in. Without it, everything's UTC.

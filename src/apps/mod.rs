@@ -20,6 +20,8 @@ mod sketch;
 #[cfg(feature = "apps")]
 mod snake;
 mod status;
+#[cfg(all(feature = "apps", feature = "persistence"))]
+mod weather;
 #[cfg(feature = "apps")]
 mod widgets;
 
@@ -47,6 +49,8 @@ pub fn shell() -> Shell {
         App { name: "calendar", label: "Calendar", icon: Icon::Calendar, root: Box::new(calendar::root), asleep: Asleep::Repaint, hidden: Hidden::Stop },
         #[cfg(all(feature = "apps", feature = "persistence"))]
         App { name: "notes", label: "Notes", icon: Icon::Notes, root: Box::new(notes::root), asleep: Asleep::Screen, hidden: Hidden::Keep },
+        #[cfg(all(feature = "apps", feature = "persistence"))]
+        App { name: "weather", label: "Weather", icon: Icon::PartlyCloudy { day: true }, root: Box::new(weather::root), asleep: Asleep::Repaint, hidden: Hidden::Stop },
         #[cfg(feature = "apps")]
         App { name: "qr", label: "QR code", icon: Icon::QrCode, root: Box::new(qr::root), asleep: Asleep::Repaint, hidden: Hidden::Stop },
         #[cfg(feature = "apps")]

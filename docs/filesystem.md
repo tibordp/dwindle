@@ -96,6 +96,7 @@ missing), plus stock's waveforms.
 | `boot.log.1` | renamed from `boot.log` at boot | the previous boot's log |
 | `dmesg.log` | before dwindle reboots or powers off | the kernel log, for the post-mortem |
 | `notes/<time>.txt` (+ `.new`) | safe save, a moment after typing | the notes app's notes |
+| `weather.json` (+ `.new`) | safe save, after each fetch | the weather app's last forecast, to show with no network |
 | `random-seed` (+ `.new`) | safe save at boot | entropy credited at the next boot |
 | `ssh_host_ed25519_key` (+ `.new`) | safe save, once, if missing or unreadable | the SSH host key |
 | `authorized_keys` | never (put there by hand) | SSH public keys, read on every login |

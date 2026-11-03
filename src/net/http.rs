@@ -1,0 +1,274 @@
+//! Fetching over HTTPS, the only way out to the internet there is: rustls with
+//! webpki's roots for the connection, hyper for HTTP/1.1 on it. One connection
+//! per request. It trusts what's in the binary and checks certificates against
+//! the clock, so a clock far enough off fails here, saying so.
+//!
+//! Dropping the future drops the connection, so an app that goes away takes its
+//! requests with it. What a server sends is limited in time and size.
+
+use std::io;
+use std::net::SocketAddr;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
+
+use http_body_util::{BodyExt, Empty};
+use hyper::Request;
+use hyper::body::Bytes;
+use hyper::header::{ACCEPT, CONNECTION, HOST, LOCATION, USER_AGENT};
+use hyper_util::rt::TokioIo;
+use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
+use tokio_rustls::rustls::pki_types::ServerName;
+use tokio_rustls::rustls::{ClientConfig, RootCertStore, crypto};
+
+use crate::{net, power};
+
+/// All of a request, redirects included.
+const WITHIN: Duration = Duration::from_secs(30);
+/// For there to be a network at all: it comes back a few seconds after a wake.
+const NETWORK_WITHIN: Duration = Duration::from_secs(10);
+const CONNECT_WITHIN: Duration = Duration::from_secs(10);
+/// Addresses to try out of those a name gives.
+const TRIES: usize = 3;
+const REDIRECTS: usize = 5;
+/// The most a response may be; memory is what it would otherwise cost.
+const MOST: usize = 4 << 20;
+const AGENT: &str = concat!("dwindle/", env!("CARGO_PKG_VERSION"));
+
+static TLS: LazyLock<TlsConnector> = LazyLock::new(|| {
+    let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+    let config = ClientConfig::builder_with_provider(Arc::new(crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("ring does the default protocol versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    TlsConnector::from(Arc::new(config))
+});
+
+#[derive(Debug)]
+pub struct Response {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+impl Response {
+    /// The body if the server says all's well, and otherwise what it said as an error.
+    pub fn ok(self) -> io::Result<Vec<u8>> {
+        if (200..300).contains(&self.status) {
+            Ok(self.body)
+        } else {
+            Err(io::Error::other(format!("the server answered {}", self.status)))
+        }
+    }
+}
+
+/// Fetches `url`, which must be `https://`, following redirects. Stays awake for it.
+pub async fn get(url: &str) -> io::Result<Response> {
+    let _awake = power::hold("https").awake().low_latency().at_most(WITHIN);
+    tokio::time::timeout(WITHIN, async {
+        net::online(NETWORK_WITHIN).await?;
+        follow(url).await
+    })
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the server took too long"))?
+}
+
+/// `text` as it can go in a URL's query.
+pub fn encode(text: &str) -> String {
+    let mut out = String::new();
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message.into())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Url {
+    host: String,
+    port: u16,
+    /// The path and the query.
+    target: String,
+}
+
+impl Url {
+    fn parse(url: &str) -> io::Result<Url> {
+        let rest = url.strip_prefix("https://").ok_or_else(|| invalid(format!("{url} isn't an https:// URL")))?;
+        let rest = rest.split('#').next().unwrap_or_default();
+        let (authority, target) = match rest.find(['/', '?']) {
+            Some(at) => rest.split_at(at),
+            None => (rest, "/"),
+        };
+        let target = if target.starts_with('?') { format!("/{target}") } else { target.to_owned() };
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((host, port)) => (host, port.parse().map_err(|_| invalid(format!("{url} has a bad port")))?),
+            None => (authority, 443),
+        };
+        if host.is_empty() || host.contains('@') {
+            return Err(invalid(format!("{url} has a bad host")));
+        }
+        Ok(Url { host: host.to_owned(), port, target })
+    }
+
+    fn authority(&self) -> String {
+        if self.port == 443 { self.host.clone() } else { format!("{}:{}", self.host, self.port) }
+    }
+
+    /// Where a redirect from here to `location` leads.
+    fn join(&self, location: &str) -> io::Result<Url> {
+        if location.starts_with("https://") {
+            return Url::parse(location);
+        }
+        if location.contains("://") {
+            return Err(invalid(format!("redirected away from HTTPS, to {location}")));
+        }
+        if let Some(network_path) = location.strip_prefix("//") {
+            return Url::parse(&format!("https://{network_path}"));
+        }
+        let target = if location.starts_with('/') {
+            location.to_owned()
+        } else {
+            let path = self.target.split('?').next().unwrap_or_default();
+            format!("{}{location}", &path[..path.rfind('/').map_or(0, |i| i + 1)])
+        };
+        Ok(Url { host: self.host.clone(), port: self.port, target })
+    }
+}
+
+async fn follow(url: &str) -> io::Result<Response> {
+    let mut url = Url::parse(url)?;
+    for _ in 0..=REDIRECTS {
+        let (response, location) = fetch(&url).await?;
+        match location.filter(|_| matches!(response.status, 301 | 302 | 303 | 307 | 308)) {
+            Some(location) => url = url.join(&location)?,
+            None => return Ok(response),
+        }
+    }
+    Err(io::Error::other("too many redirects"))
+}
+
+async fn connect(url: &Url) -> io::Result<TcpStream> {
+    let addresses: Vec<SocketAddr> = tokio::time::timeout(CONNECT_WITHIN, tokio::net::lookup_host((url.host.as_str(), url.port)))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "looking up the name timed out"))??
+        .filter(SocketAddr::is_ipv4)
+        .take(TRIES)
+        .collect();
+    let mut last = io::Error::new(io::ErrorKind::NotFound, format!("{} has no IPv4 address", url.host));
+    for address in addresses {
+        match tokio::time::timeout(CONNECT_WITHIN, TcpStream::connect(address)).await {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(e)) => last = e,
+            Err(_) => last = io::Error::new(io::ErrorKind::TimedOut, format!("connecting to {address} timed out")),
+        }
+    }
+    Err(last)
+}
+
+/// One request on one connection: the response, and where it redirects to if it does.
+async fn fetch(url: &Url) -> io::Result<(Response, Option<String>)> {
+    let name = ServerName::try_from(url.host.clone()).map_err(|_| invalid(format!("{} isn't a host name", url.host)))?;
+    let tcp = connect(url).await?;
+    let tls = TLS.connect(name, tcp).await?;
+    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls)).await.map_err(io::Error::other)?;
+    let request = Request::get(url.target.as_str())
+        .header(HOST, url.authority())
+        .header(USER_AGENT, AGENT)
+        .header(ACCEPT, "*/*")
+        .header(CONNECTION, "close")
+        .body(Empty::<Bytes>::new())
+        .map_err(|e| invalid(e.to_string()))?;
+    let exchange = async move {
+        let mut response = sender.send_request(request).await.map_err(io::Error::other)?;
+        let status = response.status().as_u16();
+        let location = response.headers().get(LOCATION).and_then(|l| l.to_str().ok()).map(str::to_owned);
+        let mut body = Vec::new();
+        while let Some(frame) = response.body_mut().frame().await {
+            if let Some(data) = frame.map_err(io::Error::other)?.data_ref() {
+                if body.len() + data.len() > MOST {
+                    return Err(io::Error::other(format!("the response is over {MOST} bytes")));
+                }
+                body.extend_from_slice(data);
+            }
+        }
+        Ok((Response { status, body }, location))
+    };
+    // Together, so that dropping this drops the connection too. Reading the body is
+    // what drives it, and it ends once the sender and the body are gone.
+    let (_, result) = tokio::join!(connection, exchange);
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn url(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn urls_come_apart() {
+        assert_eq!(url("https://a.example"), Url { host: "a.example".into(), port: 443, target: "/".into() });
+        assert_eq!(url("https://a.example:8443/b/c?d=e#f"), Url { host: "a.example".into(), port: 8443, target: "/b/c?d=e".into() });
+        assert_eq!(url("https://a.example?d=e").target, "/?d=e");
+        assert_eq!(url("https://a.example:8443").authority(), "a.example:8443");
+        assert_eq!(url("https://a.example/").authority(), "a.example");
+    }
+
+    #[test]
+    fn only_https_will_do() {
+        for bad in ["http://a.example/", "a.example", "ftp://a.example", "https://", "https://:443/", "https://u@a.example/", "https://a.example:port/"] {
+            assert!(Url::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn redirects_stay_on_https() {
+        let from = url("https://a.example/b/c?d=e");
+        assert_eq!(from.join("https://z.example/y").unwrap(), url("https://z.example/y"));
+        assert_eq!(from.join("//z.example/y").unwrap(), url("https://z.example/y"));
+        assert_eq!(from.join("/y?z=1").unwrap(), url("https://a.example/y?z=1"));
+        assert_eq!(from.join("y").unwrap(), url("https://a.example/b/y"));
+        assert!(from.join("http://z.example/").is_err());
+    }
+
+    #[test]
+    fn queries_are_encoded_byte_by_byte() {
+        assert_eq!(encode("Škofja Loka"), "%C5%A0kofja%20Loka");
+        assert_eq!(encode("a-b_c.d~e"), "a-b_c.d~e");
+        assert_eq!(encode("a&b=c"), "a%26b%3Dc");
+    }
+
+    #[test]
+    fn a_failing_status_is_an_error() {
+        assert_eq!(Response { status: 200, body: vec![1] }.ok().unwrap(), [1]);
+        assert!(Response { status: 429, body: vec![] }.ok().is_err());
+    }
+
+    /// Over the real internet, so not with the rest: `cargo test -- --ignored https`.
+    #[tokio::test]
+    #[ignore]
+    async fn https_against_real_servers() {
+        let ok = follow("https://api.open-meteo.com/v1/forecast?latitude=46&longitude=14&current=temperature_2m").await.unwrap();
+        assert_eq!(ok.status, 200);
+        assert!(std::str::from_utf8(&ok.body).unwrap().contains("temperature_2m"));
+
+        // "latest" redirects to whichever release that is.
+        let redirected = follow("https://github.com/rustls/rustls/releases/latest").await.unwrap();
+        assert_eq!(redirected.status, 200);
+
+        // The roots are what say no to these.
+        for bad in ["https://expired.badssl.com/", "https://self-signed.badssl.com/", "https://wrong.host.badssl.com/", "https://untrusted-root.badssl.com/"] {
+            let e = follow(bad).await.expect_err(bad);
+            println!("{bad}: {e}");
+        }
+    }
+}
