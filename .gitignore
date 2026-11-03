@@ -6,3 +6,4 @@
 *.wbf
 # Device backups: Amazon's software, and too big anyway.
 /backup_full/
+/kernel/

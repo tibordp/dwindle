@@ -5,6 +5,9 @@
 //! back in. What it is is a setting, kept for every time the cable goes in. A drive the
 //! computer has ejected stays gone until the cable's pulled, then it's offered again.
 
+mod gadgetfs;
+mod mouse;
+
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::AsRawFd;
@@ -47,6 +50,8 @@ pub enum Mode {
     Serial,
     /// Nothing a computer can see.
     Charge,
+    /// A mouse, written here on top of GadgetFS.
+    Mouse,
 }
 
 impl Mode {
@@ -56,6 +61,7 @@ impl Mode {
             "drive" => Some(Mode::Drive),
             "serial" => Some(Mode::Serial),
             "charge" => Some(Mode::Charge),
+            "mouse" => Some(Mode::Mouse),
             _ => None,
         }
     }
@@ -66,13 +72,15 @@ impl Mode {
             Mode::Drive => Some(("kernel/drivers/usb/gadget/g_file_storage.ko", "g_file_storage", format!("file={DRIVE} {DRIVE_PARAMS}"))),
             Mode::Serial => Some(("kernel/drivers/usb/gadget/g_serial.ko", "g_serial", SERIAL_PARAMS.to_owned())),
             Mode::Charge => None,
+            // Not under the modules' directory, which joining leaves out for this.
+            Mode::Mouse => Some((gadgetfs::MODULE, gadgetfs::MODULE_NAME, String::new())),
         }
     }
 
     /// Whether there's someone on the other end who'd notice it sleeping: that'd pull a
     /// drive from under the computer, or end a console.
     fn stays_awake(self) -> bool {
-        matches!(self, Mode::Drive | Mode::Serial)
+        matches!(self, Mode::Drive | Mode::Serial | Mode::Mouse)
     }
 }
 
@@ -83,13 +91,14 @@ impl std::fmt::Display for Mode {
             Mode::Drive => "drive",
             Mode::Serial => "serial",
             Mode::Charge => "charge",
+            Mode::Mouse => "mouse",
         })
     }
 }
 
 impl settings::Type for Mode {
     fn parse(text: &str) -> Result<Mode, String> {
-        Mode::parse(text).ok_or_else(|| format!("{text:?} is none of network, drive, serial or charge"))
+        Mode::parse(text).ok_or_else(|| format!("{text:?} is none of network, drive, serial, charge or mouse"))
     }
 
     fn format(&self) -> String {
@@ -140,6 +149,7 @@ fn load(mode: Mode) -> io::Result<()> {
     match mode {
         Mode::Network => net::configure_usb(),
         Mode::Serial => SERIAL_UP.store(true, Ordering::SeqCst),
+        Mode::Mouse => mouse::start()?,
         Mode::Drive | Mode::Charge => {}
     }
     changes::notify(Change::Usb);
@@ -154,6 +164,9 @@ fn unload(mode: Mode) -> io::Result<()> {
         // The console has the tty open until it hears about this.
         SERIAL_UP.store(false, Ordering::SeqCst);
         changes::notify(Change::Usb);
+    }
+    if mode == Mode::Mouse {
+        mouse::stop();
     }
     if let Some((_, name, _)) = mode.gadget() {
         let mut tries = if mode == Mode::Serial { 30 } else { 0 };
@@ -211,6 +224,11 @@ pub fn start() {
         Ok(()) => LOADED.store(want as u8, Ordering::SeqCst),
         Err(e) => {
             log!("usb: {want}: {e}");
+            if want == Mode::Mouse
+                && let Err(e) = unload(want)
+            {
+                log!("usb: {e}");
+            }
             if let Err(e) = load(Mode::Network) {
                 log!("usb: {e}");
             }
@@ -223,6 +241,7 @@ fn loaded() -> Mode {
         m if m == Mode::Drive as u8 => Mode::Drive,
         m if m == Mode::Serial as u8 => Mode::Serial,
         m if m == Mode::Charge as u8 => Mode::Charge,
+        m if m == Mode::Mouse as u8 => Mode::Mouse,
         _ => Mode::Network,
     }
 }
@@ -362,7 +381,7 @@ mod tests {
 
     #[test]
     fn modes_go_by_the_names_they_show() {
-        for mode in [Mode::Network, Mode::Drive, Mode::Serial, Mode::Charge] {
+        for mode in [Mode::Network, Mode::Drive, Mode::Serial, Mode::Charge, Mode::Mouse] {
             assert_eq!(Mode::parse(&mode.to_string()), Some(mode));
         }
         assert_eq!(Mode::parse("host"), None);

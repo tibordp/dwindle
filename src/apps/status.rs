@@ -123,6 +123,7 @@ fn lines() -> Vec<String> {
         usb::Mode::Drive => "usb drive".to_owned(),
         usb::Mode::Serial => "usb serial console".to_owned(),
         usb::Mode::Charge => "usb charge only".to_owned(),
+        usb::Mode::Mouse => "usb mouse".to_owned(),
     });
     lines.push(format!("wifi {}", wifi::status()));
     if let Ok(usb) = power::usb_power() {

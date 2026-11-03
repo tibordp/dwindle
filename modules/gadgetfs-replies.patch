@@ -1,0 +1,136 @@
+--- a/drivers/usb/gadget/inode.c
++++ b/drivers/usb/gadget/inode.c
+@@ -79,6 +79,17 @@
+ static const char driver_desc [] = DRIVER_DESC;
+ static const char shortname [] = "gadgetfs";
+ 
++/* dwindle: this controller primes the status stage of a control transfer as soon
++ * as the gadget's setup() returns, and takes the endpoint's direction from that, so
++ * IN data queued any later, as from userspace, never goes out. So the answers to IN
++ * requests are given up front, and sent from setup(). Writing tag 2 instead of 0 to
++ * the device's file puts them before the configurations: a u32 with their length in
++ * bytes, then for each: bRequestType, bRequest, wValue, wIndex (0xffff for any),
++ * length of the data, the three words little endian, and the data. An IN request
++ * that isn't among them is stalled. Tag 0 behaves as it always did.
++ */
++#define TAG_WITH_REPLIES 2
++
+ MODULE_DESCRIPTION (DRIVER_DESC);
+ MODULE_AUTHOR ("David Brownell");
+ MODULE_LICENSE ("GPL");
+@@ -143,6 +154,10 @@
+ 					setup_abort : 1;
+ 	unsigned			setup_wLength;
+ 
++	/* dwindle: answers to IN requests, inside buf */
++	const u8			*replies;
++	u32				replies_len;
++
+ 	/* the rest is basically write-once */
+ 	struct usb_config_descriptor	*config, *hs_config;
+ 	struct usb_device_descriptor	*dev;
+@@ -1295,6 +1310,7 @@
+ 
+ 	kfree (dev->buf);
+ 	dev->buf = NULL;
++	dev->replies = NULL;
+ 	put_dev (dev);
+ 
+ 	/* other endpoints were all decoupled from this device */
+@@ -1417,6 +1433,33 @@
+ 	return len;
+ }
+ 
++/* dwindle: the data answering this request, and its length; -1 if there's none */
++static int find_reply(struct dev_data *dev, const struct usb_ctrlrequest *ctrl,
++		const u8 **data)
++{
++	const u8 *p = dev->replies;
++	u32 left = dev->replies_len;
++
++	while (left >= 8) {
++		u16 value = p[2] | (p[3] << 8);
++		u16 index = p[4] | (p[5] << 8);
++		u16 len = p[6] | (p[7] << 8);
++
++		if (left - 8 < len)
++			return -1;
++		if (p[0] == ctrl->bRequestType && p[1] == ctrl->bRequest
++				&& value == le16_to_cpu(ctrl->wValue)
++				&& (index == 0xffff
++					|| index == le16_to_cpu(ctrl->wIndex))) {
++			*data = p + 8;
++			return len;
++		}
++		p += 8 + len;
++		left -= 8 + len;
++	}
++	return -1;
++}
++
+ static int
+ gadgetfs_setup (struct usb_gadget *gadget, const struct usb_ctrlrequest *ctrl)
+ {
+@@ -1568,6 +1611,16 @@
+ 
+ 	default:
+ unrecognized:
++		if (dev->replies && (ctrl->bRequestType & USB_DIR_IN)) {
++			const u8 *data;
++			int len = find_reply(dev, ctrl, &data);
++
++			if (len >= 0) {
++				req->buf = (void *) data;
++				value = min (w_length, (u16) len);
++			}
++			break;
++		}
+ 		VDEBUG (dev, "%s req%02x.%02x v%04x i%04x l%d\n",
+ 			dev->usermode_setup ? "delegate" : "fail",
+ 			ctrl->bRequestType, ctrl->bRequest,
+@@ -1965,7 +2018,7 @@
+ 	/* we might need to change message format someday */
+ 	if (copy_from_user (&tag, buf, 4))
+ 		return -EFAULT;
+-	if (tag != 0)
++	if (tag != 0 && tag != TAG_WITH_REPLIES)
+ 		return -EINVAL;
+ 	buf += 4;
+ 	length -= 4;
+@@ -1980,6 +2033,20 @@
+ 		goto fail;
+ 	dev->buf = kbuf;
+ 
++	if (tag == TAG_WITH_REPLIES) {
++		u32 replies_len;
++
++		if (length < 4)
++			goto fail;
++		memcpy (&replies_len, kbuf, 4);
++		if (replies_len > length - 4)
++			goto fail;
++		dev->replies = kbuf + 4;
++		dev->replies_len = replies_len;
++		kbuf += 4 + replies_len;
++		length -= 4 + replies_len;
++	}
++
+ 	/* full or low speed config */
+ 	dev->config = (void *) kbuf;
+ 	total = le16_to_cpu(dev->config->wTotalLength);
+@@ -2017,6 +2084,7 @@
+ 	if (value != 0) {
+ 		kfree (dev->buf);
+ 		dev->buf = NULL;
++		dev->replies = NULL;
+ 	} else {
+ 		/* at this point "good" hardware has for the first time
+ 		 * let the USB the host see us.  alternatively, if users
+@@ -2037,6 +2105,7 @@
+ 	pr_debug ("%s: %s fail %Zd, %p\n", shortname, __func__, value, dev);
+ 	kfree (dev->buf);
+ 	dev->buf = NULL;
++	dev->replies = NULL;
+ 	return value;
+ }
+ 

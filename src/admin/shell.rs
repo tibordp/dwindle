@@ -58,10 +58,11 @@ commands:
   light [N|N%|off]    frontlight level, 0-4095 or a percentage; it dims
                       when idle
   cpu [GOVERNOR]      CPU frequency and governor (ondemand, powersave, ...)
-  usb [network|drive|serial|charge]
+  usb [network|drive|serial|charge|mouse]
                       what the USB port is, or change it, for now and whenever the
                       cable goes in: a network; a drive showing the user store; a
-                      serial port with this shell on it; or nothing but charging. A
+                      serial port with this shell on it; nothing but charging; or a
+                      test mouse that goes round in circles (needs a module). A
                       drive that's been ejected comes back when the cable's pulled, or
                       by choosing it again. (A session over USB ends.)
   suspend [SECS]      sleep until the power button, or SECS seconds
@@ -181,7 +182,7 @@ pub(super) fn complete(words: &[String], partial: &str) -> Vec<String> {
         ["power"] => words(&["dim", "sleep", "usb-sleep"]),
         ["power", _] => words(&["never"]),
         ["screen"] => words(&["dump", "sheet"]),
-        ["usb"] => words(&["network", "drive", "serial", "charge"]),
+        ["usb"] => words(&["network", "drive", "serial", "charge", "mouse"]),
         ["settings"] => {
             let mut paths = setting_paths(partial);
             paths.extend(words(&["reset"]));

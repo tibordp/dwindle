@@ -391,6 +391,7 @@ pub(super) fn usb_title(mode: usb::Mode) -> &'static str {
         usb::Mode::Drive => "Drive",
         usb::Mode::Serial => "Serial console",
         usb::Mode::Charge => "Charge only",
+        usb::Mode::Mouse => "Mouse",
     }
 }
 
