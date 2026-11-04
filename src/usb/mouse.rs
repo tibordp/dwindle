@@ -1,6 +1,10 @@
 //! The port as a USB mouse. What's told to it through [`moved`] and the like goes to the
 //! computer as reports, as fast as it comes for them: whatever arrives in between is
 //! added up, except that every press and release gets a report of its own.
+//!
+//! A touchscreen says where a finger is about 63 times a second, and a computer asks for
+//! reports a thousand times. Handed over as it arrives, movement would come in lumps that
+//! show, so each lump is spread over the reports until the next is due.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -167,6 +171,10 @@ const LOOK: Duration = Duration::from_millis(200);
 /// The most movement to save up, for a computer that's stopped asking for reports, so
 /// that the pointer doesn't leap when it starts again.
 const MOST_SAVED: f32 = 1000.0;
+/// How many reports a move is spread over: the touchscreen's 16 ms, at one a millisecond,
+/// as measured with a Mac. A computer's own acceleration goes by how big each report is,
+/// so it hardly sees any: speeding up is left to whatever's saying how far to move.
+const SPREAD_REPORTS: f32 = 16.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
@@ -180,8 +188,14 @@ pub enum Button {
 struct Pending {
     /// A computer is listening; while none is, nothing's kept.
     listening: bool,
+    /// Movement yet to be spread over reports, and how much of it goes in each.
     x: f32,
     y: f32,
+    x_rate: f32,
+    y_rate: f32,
+    /// Movement due, of which what's a whole count goes in the next report.
+    x_due: f32,
+    y_due: f32,
     wheel: f32,
     pan: f32,
     /// What's down, as told so far.
@@ -194,14 +208,25 @@ struct Pending {
 
 impl Pending {
     fn due(&self) -> bool {
-        !self.changes.is_empty() || [self.x, self.y, self.wheel, self.pan].iter().any(|v| v.abs() >= 1.0)
+        !self.changes.is_empty() || self.x != 0.0 || self.y != 0.0 || [self.x_due, self.y_due, self.wheel, self.pan].iter().any(|v| v.abs() >= 1.0)
+    }
+
+    fn moved(&mut self, x: f32, y: f32) {
+        self.x = (self.x + x).clamp(-MOST_SAVED, MOST_SAVED);
+        self.y = (self.y + y).clamp(-MOST_SAVED, MOST_SAVED);
+        self.x_rate = self.x.abs() / SPREAD_REPORTS;
+        self.y_rate = self.y.abs() / SPREAD_REPORTS;
     }
 
     fn report(&mut self) -> [u8; REPORT_SIZE] {
+        // A press or a release is where the pointer's been going, so it goes there first.
+        let (x_rate, y_rate) = if self.changes.is_empty() { (self.x_rate, self.y_rate) } else { (f32::MAX, f32::MAX) };
+        self.x_due += take(&mut self.x, x_rate);
+        self.y_due += take(&mut self.y, y_rate);
         if let Some(buttons) = self.changes.pop_front() {
             self.reported = buttons;
         }
-        [self.reported, whole(&mut self.x) as u8, whole(&mut self.y) as u8, whole(&mut self.wheel) as u8, whole(&mut self.pan) as u8]
+        [self.reported, whole(&mut self.x_due) as u8, whole(&mut self.y_due) as u8, whole(&mut self.wheel) as u8, whole(&mut self.pan) as u8]
     }
 }
 
@@ -222,10 +247,7 @@ fn tell(change: impl FnOnce(&mut Pending)) {
 
 /// Moves the pointer by this much, in whatever a computer takes a mouse's counts as.
 pub fn moved(x: f32, y: f32) {
-    tell(|p| {
-        p.x = (p.x + x).clamp(-MOST_SAVED, MOST_SAVED);
-        p.y = (p.y + y).clamp(-MOST_SAVED, MOST_SAVED);
-    });
+    tell(|p| p.moved(x, y));
 }
 
 /// Scrolls by this much: in notches of a wheel, up and to the right being positive.
@@ -253,6 +275,13 @@ pub fn release(button: Button) {
 /// Whether a computer has taken it up, and is there to hear about it.
 pub fn connected() -> bool {
     pending().as_ref().is_some_and(|p| p.listening)
+}
+
+/// As much of `left` as `most` allows, taken from it.
+fn take(left: &mut f32, most: f32) -> f32 {
+    let taken = left.clamp(-most, most);
+    *left -= taken;
+    taken
 }
 
 /// A signed byte to move by, keeping what's left over for the next. It's always towards
@@ -513,19 +542,93 @@ mod tests {
     fn reports_stop_once_whats_left_is_less_than_a_count() {
         for tenths in -40..=40 {
             let start = tenths as f32 / 10.0;
-            let mut p = Pending { listening: true, x: start, y: -start, wheel: start, pan: -start, ..Pending::default() };
+            let mut p = Pending { listening: true, wheel: start, pan: -start, ..Pending::default() };
+            p.moved(start, -start);
             let mut reports = 0;
             while p.due() {
                 p.report();
                 reports += 1;
-                assert!(reports <= 4, "{start} goes on reporting");
+                assert!(reports <= SPREAD_REPORTS as i32 + 8, "{start} goes on reporting");
             }
         }
     }
 
+    /// All the reports a move comes to, as how far each went.
+    fn drained(p: &mut Pending) -> Vec<i8> {
+        let mut steps = Vec::new();
+        while p.due() {
+            steps.push(p.report()[1] as i8);
+            assert!(steps.len() < 2000, "it goes on");
+        }
+        steps
+    }
+
+    #[test]
+    fn a_move_gets_there_in_the_end_a_little_at_a_time() {
+        let mut p = Pending { listening: true, ..Pending::default() };
+        p.moved(100.0, 0.0);
+        let steps = drained(&mut p);
+        assert_eq!(steps.iter().map(|s| i32::from(*s)).sum::<i32>(), 100);
+        assert_eq!(steps.len(), SPREAD_REPORTS as usize);
+        assert!(steps.iter().all(|s| (6..=7).contains(s)), "{steps:?}");
+    }
+
+    #[test]
+    fn going_backwards_is_just_as_smooth() {
+        let mut p = Pending { listening: true, ..Pending::default() };
+        p.moved(-30.0, 0.0);
+        let steps = drained(&mut p);
+        assert_eq!(steps.iter().map(|s| i32::from(*s)).sum::<i32>(), -30);
+        assert!(steps.iter().all(|s| (-2..=0).contains(s)), "{steps:?}");
+    }
+
+    #[test]
+    fn a_steady_finger_is_a_steady_pointer() {
+        let mut p = Pending { listening: true, ..Pending::default() };
+        let mut steps = Vec::new();
+        for _ in 0..10 {
+            p.moved(32.0, 0.0);
+            for _ in 0..SPREAD_REPORTS as usize {
+                steps.push(p.report()[1] as i8);
+            }
+        }
+        assert_eq!(steps.iter().map(|s| i32::from(*s)).sum::<i32>(), 320);
+        assert!(steps.iter().all(|s| *s == 2), "{steps:?}");
+    }
+
+    #[test]
+    fn a_new_move_takes_what_was_left_along_with_it() {
+        let mut p = Pending { listening: true, ..Pending::default() };
+        p.moved(100.0, 0.0);
+        let mut total = 0;
+        for _ in 0..8 {
+            total += i32::from(p.report()[1] as i8);
+        }
+        p.moved(50.0, 0.0);
+        total += drained(&mut p).iter().map(|s| i32::from(*s)).sum::<i32>();
+        assert_eq!(total, 150);
+    }
+
+    #[test]
+    fn a_vast_move_fits_what_a_report_can_say_and_loses_nothing() {
+        let mut p = Pending { listening: true, ..Pending::default() };
+        p.moved(MOST_SAVED * 2.0, 0.0);
+        let steps = drained(&mut p);
+        assert_eq!(steps.iter().map(|s| i32::from(*s)).sum::<i32>(), MOST_SAVED as i32);
+    }
+
+    #[test]
+    fn a_click_goes_where_the_pointer_was_heading() {
+        let mut p = Pending { listening: true, ..Pending::default() };
+        p.moved(30.0, 0.0);
+        p.changes.push_back(Button::Left as u8);
+        assert_eq!(p.report()[..2], [1, 30]);
+    }
+
     #[test]
     fn every_press_and_release_gets_a_report() {
-        let mut p = Pending { listening: true, x: 3.0, wheel: -1.0, ..Pending::default() };
+        let mut p = Pending { listening: true, wheel: -1.0, ..Pending::default() };
+        p.moved(3.0, 0.0);
         p.pressed = Button::Left as u8;
         p.changes.push_back(p.pressed);
         p.pressed = 0;
@@ -539,14 +642,13 @@ mod tests {
 
     #[test]
     fn a_fraction_of_a_count_waits_until_theres_a_whole_one() {
-        let mut p = Pending { listening: true, x: 0.3, ..Pending::default() };
-        assert!(!p.due());
-        p.x += 0.3;
-        assert!(!p.due());
-        p.x += 0.5;
-        assert!(p.due());
-        assert_eq!(p.report()[1], 1);
-        assert!((p.x - 0.1).abs() < 0.001);
-        assert!(!p.due());
+        let mut p = Pending { listening: true, ..Pending::default() };
+        p.moved(0.6, 0.0);
+        let steps = drained(&mut p);
+        assert!(steps.iter().all(|s| *s == 0), "{steps:?}");
+        p.moved(0.6, 0.0);
+        let steps = drained(&mut p);
+        assert_eq!(steps.iter().map(|s| i32::from(*s)).sum::<i32>(), 1);
+        assert!((p.x_due - 0.2).abs() < 0.01, "{}", p.x_due);
     }
 }

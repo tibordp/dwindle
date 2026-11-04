@@ -5,6 +5,9 @@
 //! One finger moves the pointer. A tap clicks: with one finger the first button, with two
 //! the second, with three the third. Two fingers scroll.
 //!
+//! A finger left behind when others lift carries on with the pointer, so a hand can shift
+//! its grip, unless they were scrolling, when it's on its way off too.
+//!
 //! A finger down again straight after a tap drags, holding the first button down until it
 //! lifts. A computer takes a press soon after a click as a double click, and many things
 //! won't start a drag on one of those, so a drag has to be all one press. So a one-finger
@@ -60,6 +63,11 @@ struct Recogniser {
     most: usize,
     /// How far they've gone, each as far as one report's worth of all of them.
     travelled: i32,
+    /// How far they'd gone when the number of fingers last changed: a new number of
+    /// them has its own wobble to get past.
+    settled_at: i32,
+    /// Two fingers have scrolled.
+    scrolled: bool,
     /// Holding the first button down until the last lifts.
     holding: bool,
     /// A tap has the first button down, until this time.
@@ -90,6 +98,8 @@ impl Recogniser {
             self.began = now;
             self.most = 0;
             self.travelled = 0;
+            self.settled_at = 0;
+            self.scrolled = false;
             self.scroll = Point::default();
             if self.letting_go.is_some_and(|at| now < at) {
                 self.letting_go = None;
@@ -101,6 +111,7 @@ impl Recogniser {
         self.fingers.retain(|(f, _)| *f != finger);
         self.fingers.push((finger, at));
         self.most = self.most.max(self.fingers.len());
+        self.settled_at = self.travelled;
     }
 
     fn moved(&mut self, finger: Finger, at: Point, out: &mut Vec<Gesture>) {
@@ -111,15 +122,19 @@ impl Recogniser {
         if (x, y) == (0, 0) {
             return;
         }
-        let was_moving = self.travelled > WOBBLE;
+        let was_moving = self.travelled - self.settled_at > WOBBLE;
         self.travelled += (x.abs().max(y.abs()) + self.fingers.len() as i32 - 1) / self.fingers.len() as i32;
-        match (self.most, self.fingers.len()) {
+        if !was_moving {
             // A move that only just got past the wobble goes from here, not from where it landed.
-            (1, _) if was_moving => out.push(Gesture::Move { x, y }),
-            (2, 2) if was_moving => {
+            return;
+        }
+        match self.fingers.len() {
+            1 if !self.scrolled => out.push(Gesture::Move { x, y }),
+            2 if self.most == 2 => {
                 // Each finger reports for itself, so each is half of how far they went.
                 let (sum_x, sum_y) = (self.scroll.x + x, self.scroll.y + y);
                 self.scroll = Point::new(sum_x % 2, sum_y % 2);
+                self.scrolled = true;
                 out.push(Gesture::Scroll { x: sum_x / 2, y: sum_y / 2 });
             }
             _ => {}
@@ -130,6 +145,7 @@ impl Recogniser {
     fn lifted(&mut self, finger: Finger, now: Duration, tap: bool, out: &mut Vec<Gesture>) {
         self.fingers.retain(|(f, _)| *f != finger);
         if !self.fingers.is_empty() {
+            self.settled_at = self.travelled;
             return;
         }
         let tapped = tap && self.travelled <= WOBBLE && now.saturating_sub(self.began) <= TAP;
@@ -317,8 +333,45 @@ mod tests {
     #[test]
     fn a_finger_left_after_scrolling_doesnt_move_the_pointer() {
         let mut r = Recogniser::default();
-        run(&mut r, &[(F, 100, 100, Down, 0), (G, 300, 100, Down, 10), (G, 300, 100, Up, 900)]);
-        assert_eq!(run(&mut r, &[(F, 200, 300, Move, 950), (F, 200, 300, Up, 1000)]), []);
+        let scrolled = run(&mut r, &[(F, 100, 100, Down, 0), (G, 300, 100, Down, 10), (F, 100, 180, Move, 20), (G, 300, 180, Move, 30), (F, 100, 260, Move, 40), (G, 300, 260, Move, 50), (G, 300, 260, Up, 900)]);
+        assert!(scrolled.iter().any(|g| matches!(g, Gesture::Scroll { .. })), "{scrolled:?}");
+        assert_eq!(run(&mut r, &[(F, 200, 500, Move, 950), (F, 200, 700, Move, 960), (F, 200, 900, Up, 1000)]), []);
+    }
+
+    #[test]
+    fn a_second_finger_can_take_over_from_the_first() {
+        let mut r = Recogniser::default();
+        // The first moves the pointer and stays down, the second lands, the first lifts.
+        let first = run(&mut r, &[(F, 100, 100, Down, 0), (F, 200, 100, Move, 10), (F, 300, 100, Move, 20), (G, 600, 500, Down, 500), (F, 300, 100, Up, 600)]);
+        assert_eq!(first, [Gesture::Move { x: 100, y: 0 }]);
+        // Past its own wobble, the second carries on with it.
+        let second = run(&mut r, &[(G, 650, 500, Move, 700), (G, 700, 500, Move, 710), (G, 750, 500, Move, 720)]);
+        assert_eq!(second, [Gesture::Move { x: 50, y: 0 }, Gesture::Move { x: 50, y: 0 }]);
+        assert_eq!(run(&mut r, &[(G, 750, 500, Up, 800)]), []);
+    }
+
+    #[test]
+    fn resting_a_second_finger_while_pointing_doesnt_scroll_on_a_tremble() {
+        let mut r = Recogniser::default();
+        run(&mut r, &[(F, 100, 100, Down, 0), (F, 300, 100, Move, 10), (F, 500, 100, Move, 20)]);
+        // Everything's moved a long way by now, but these two haven't.
+        let out = run(&mut r, &[(G, 800, 500, Down, 100), (G, 806, 500, Move, 110), (F, 506, 100, Move, 120), (G, 812, 500, Move, 130)]);
+        assert_eq!(out, []);
+    }
+
+    #[test]
+    fn the_remaining_finger_of_a_two_finger_tap_doesnt_move_anything() {
+        let mut r = Recogniser::default();
+        let out = run(&mut r, &[(F, 100, 100, Down, 0), (G, 300, 100, Down, 10), (F, 100, 100, Up, 60), (G, 304, 100, Move, 70), (G, 304, 100, Up, 80)]);
+        assert_eq!(out, click(PadButton::Second));
+    }
+
+    #[test]
+    fn a_held_button_stays_held_through_a_change_of_finger() {
+        let mut r = Recogniser::default();
+        assert_eq!(run(&mut r, &[(F, 100, 100, Down, 0), (F, 100, 100, Up, 100)]), [Gesture::Press(PadButton::First)]);
+        let out = run(&mut r, &[(F, 100, 100, Down, 150), (G, 600, 500, Down, 400), (F, 100, 100, Up, 500), (G, 650, 500, Move, 600), (G, 700, 500, Move, 610), (G, 700, 500, Up, 700)]);
+        assert_eq!(out, [Gesture::Move { x: 50, y: 0 }, Gesture::Release(PadButton::First)]);
     }
 
     #[test]
