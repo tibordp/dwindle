@@ -9,9 +9,12 @@
 //! setting: the port goes back to what's chosen once the app lets go, and a reboot
 //! forgets it.
 
+#[cfg(feature = "apps")]
 mod gadgetfs;
+#[cfg(feature = "apps")]
 mod mouse;
 
+#[cfg(feature = "apps")]
 pub use self::mouse::Button;
 
 use std::fs::{self, File};
@@ -79,7 +82,11 @@ impl Mode {
             Mode::Serial => Some(("kernel/drivers/usb/gadget/g_serial.ko", "g_serial", SERIAL_PARAMS.to_owned())),
             Mode::Charge => None,
             // Not under the modules' directory, which joining leaves out for this.
+            #[cfg(feature = "apps")]
             Mode::Hid => Some((gadgetfs::MODULE, gadgetfs::MODULE_NAME, String::new())),
+            // Only an app can borrow the port, and recovery has none of those.
+            #[cfg(not(feature = "apps"))]
+            Mode::Hid => None,
         }
     }
 
@@ -157,7 +164,10 @@ fn load(mode: Mode) -> io::Result<()> {
     match mode {
         Mode::Network => net::configure_usb(),
         Mode::Serial => SERIAL_UP.store(true, Ordering::SeqCst),
+        #[cfg(feature = "apps")]
         Mode::Hid => mouse::start()?,
+        #[cfg(not(feature = "apps"))]
+        Mode::Hid => {}
         Mode::Drive | Mode::Charge => {}
     }
     changes::notify(Change::Usb);
@@ -173,6 +183,7 @@ fn unload(mode: Mode) -> io::Result<()> {
         SERIAL_UP.store(false, Ordering::SeqCst);
         changes::notify(Change::Usb);
     }
+    #[cfg(feature = "apps")]
     if mode == Mode::Hid {
         mouse::stop();
     }
@@ -280,10 +291,12 @@ pub fn choose(mode: Mode) -> io::Result<()> {
 
 /// The port as an input device, for as long as this lives. Letting go only says so:
 /// [`follow`] puts the port back, as that takes a moment.
+#[cfg(feature = "apps")]
 pub struct Hid(());
 
 /// Makes the port a mouse until what this returns goes away, or says why it can't be, in
 /// which case it stays as it was. It blocks for as long as the modules take.
+#[cfg(feature = "apps")]
 pub fn borrow_hid() -> io::Result<Hid> {
     let port = port();
     change(&port, Mode::Hid)?;
@@ -293,6 +306,7 @@ pub fn borrow_hid() -> io::Result<Hid> {
     Ok(Hid(()))
 }
 
+#[cfg(feature = "apps")]
 impl Hid {
     /// Whether there's a computer listening.
     pub fn connected(&self) -> bool {
@@ -318,6 +332,7 @@ impl Hid {
     }
 }
 
+#[cfg(feature = "apps")]
 impl Drop for Hid {
     fn drop(&mut self) {
         BORROWED.store(false, Ordering::SeqCst);
