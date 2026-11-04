@@ -5,6 +5,7 @@ pub mod control;
 pub mod devices;
 pub mod input;
 pub mod log;
+pub mod process;
 pub mod rng;
 pub mod udc;
 #[cfg(feature = "timezones")]

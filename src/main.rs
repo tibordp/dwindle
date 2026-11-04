@@ -1,7 +1,8 @@
-//! dwindle: a single-process userland for the Kindle Paperwhite 3.
+//! dwindle: the userland for the Kindle Paperwhite 3.
 //!
 //! As PID 1 it brings the system up (device nodes, persistent log), then runs
-//! its services: USB networking, the display, SSH and the rest.
+//! its services: USB networking, the display, SSH and the rest. It's also what some
+//! apps run as, each in a process of its own.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -52,6 +53,14 @@ fn parse_args() -> Args {
 }
 
 fn main() {
+    // An app in a process of its own: see ui::child.
+    #[cfg(feature = "apps")]
+    {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if let Some(("app", rest)) = args.split_first().map(|(first, rest)| (first.as_str(), rest)) {
+            ui::child::main(rest);
+        }
+    }
     let args = parse_args();
     if std::process::id() != 1 {
         eprintln!("dwindle only runs as PID 1");
@@ -63,6 +72,11 @@ fn main() {
     log!("dwindle {} starting as pid {}", env!("CARGO_PKG_VERSION"), std::process::id());
     control::spawn_deadman(args.deadman);
     boot();
+    // Anything else goes first if the kernel runs out of memory and has to choose.
+    #[cfg(feature = "apps")]
+    if let Err(e) = std::fs::write("/proc/self/oom_score_adj", "-1000") {
+        log!("oom_score_adj: {e}");
+    }
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

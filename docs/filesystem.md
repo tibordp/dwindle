@@ -42,6 +42,9 @@ Mounted at boot besides: `proc` on `/proc`, `sysfs` on `/sys`, a `tmpfs`
 on `/dev` (mode 755), populated by dwindle (there is no devtmpfs), and a `tmpfs`
 on `/var/run`.
 
+An app in a process of its own has a screenful of pixels in a file on `/var/run`,
+unlinked as soon as it's made, so it isn't there to see.
+
 `/var/run/resolv.conf` is written there from the Wi-Fi lease or
 `/net/nameservers`, and `/etc/resolv.conf` on the root is a symlink to it, which
 musl reads for each name lookup, along with `/etc/hosts` and `/etc/services`.

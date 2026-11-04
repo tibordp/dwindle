@@ -61,6 +61,7 @@ enum Msg {
     Press,
     Reset,
     Tab(usize),
+    Crash,
     Tick(bool),
     Note(String),
     Email(String),
@@ -88,6 +89,7 @@ impl Component for Widgets {
             Msg::Press => s.presses += 1,
             Msg::Reset => s.presses = 0,
             Msg::Tab(tab) => s.tab = tab,
+            Msg::Crash => panic!("the Widgets app was asked to crash"),
             Msg::Tick(t) => s.ticked = t,
             Msg::Note(n) => s.note = n,
             Msg::Email(e) => s.email = e,
@@ -138,6 +140,7 @@ impl Component for Widgets {
             .spacing(theme::SPACE_M)
             .into(),
             tabs(["First", "Second", "Third"], s.tab).on_select(Msg::Tab).into(),
+            button("Crash this app").on_press(Msg::Crash).into(),
             facts([("Tab", format!("{}", s.tab + 1)), ("Pressed", format!("{} times", s.presses))]).into(),
             checkbox("A checkbox", s.ticked).on_toggle(Msg::Tick).into(),
             text_input(&s.note).placeholder("A text field").on_change(Msg::Note).into(),

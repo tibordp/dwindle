@@ -81,6 +81,7 @@ commands:
   settings reset PATH..
                       back to the default: a setting or a whole directory
   app [NAME]          list the screen apps, or bring NAME to the front
+  app signal NAME N   send signal N to an app in a process of its own
   services            what runs in the background, and how it's doing
   services stop|start NAME
                       stop one until it's started again, or start it
@@ -88,6 +89,7 @@ commands:
                       redraw the front app, or save the screen as a PGM, to
                       stdout without PATH (ssh kindle screen dump > screen.pgm)
   screen sheet        open the system sheet, or close it
+  screen tap X Y [MS] tap the screen there, as if with a finger, for MS ms
   clipboard [TEXT]    what's on the screen's clipboard, or put TEXT on it;
                       with - it's taken from stdin
   stay [SECS]         disarm the dead-man timer, or arm it to reboot in SECS
@@ -184,7 +186,7 @@ pub(super) fn complete(words: &[String], partial: &str) -> Vec<String> {
         ["log"] => words(&["-f"]),
         ["power"] => words(&["dim", "sleep", "usb-sleep"]),
         ["power", _] => words(&["never"]),
-        ["screen"] => words(&["dump", "sheet"]),
+        ["screen"] => words(&["dump", "sheet", "tap"]),
         ["usb"] => words(&["network", "drive", "serial", "charge"]),
         ["settings"] => {
             let mut paths = setting_paths(partial);
@@ -332,16 +334,29 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
         },
         "app" => match args.as_slice() {
             [] => ui::apps().await.map(|apps| {
-                let line = |a: &ui::AppInfo| match (a.front, a.running) {
-                    (true, _) => format!("{} (front)", a.name),
-                    (false, true) => format!("{} (in the background)", a.name),
-                    (false, false) => a.name.to_string(),
+                let line = |a: &ui::AppInfo| {
+                    let pid = a.pid.map_or(String::new(), |pid| format!(", pid {pid}"));
+                    match (a.front, a.running) {
+                        (true, _) => format!("{} (front{pid})", a.name),
+                        (false, true) => format!("{} (in the background{pid})", a.name),
+                        (false, false) => a.name.to_string(),
+                    }
                 };
                 let list: Vec<String> = apps.iter().map(line).collect();
                 Output::ok(format!("{}\n", list.join("\n")))
             }),
             [name] => ui::switch(name).await.map(|()| Output::ok(String::new())),
-            _ => Ok(Output::err("usage: app [NAME]\n".into())),
+            ["signal", name, signal] => match signal.parse() {
+                Ok(signal) => ui::apps().await.map(|apps| {
+                    let pid = apps.iter().find(|a| a.name == *name).and_then(|a| a.pid);
+                    match pid.filter(|pid| sys::process::signal(*pid, signal)) {
+                        Some(pid) => Output::ok(format!("signal {signal} to pid {pid}\n")),
+                        None => Output::err(format!("{name} isn't running in a process of its own\n")),
+                    }
+                }),
+                Err(_) => Ok(Output::err("usage: app signal NAME SIGNAL\n".into())),
+            },
+            _ => Ok(Output::err("usage: app [NAME | signal NAME SIGNAL]\n".into())),
         },
         "screen" => match args.as_slice() {
             [] => ui::redraw().await.map(|()| Output::ok(String::new())),
@@ -354,7 +369,16 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
                 Err(e) => Err(e),
             },
             ["sheet"] => ui::toggle_sheet().await.map(|()| Output::ok(String::new())),
-            _ => Ok(Output::err("usage: screen [dump [PATH] | sheet]\n".into())),
+            ["tap", x, y, rest @ ..] => match (x.parse(), y.parse(), rest.first().map_or(Ok(50), |ms| ms.parse())) {
+                (Ok(x), Ok(y), Ok(ms)) if rest.len() <= 1 => {
+                    ui::remote_touch(ui::touch::Phase::Down, x, y);
+                    tokio::time::sleep(Duration::from_millis(ms)).await;
+                    ui::remote_touch(ui::touch::Phase::Up, x, y);
+                    Ok(Output::ok(String::new()))
+                }
+                _ => Ok(Output::err("usage: screen tap X Y [MS]\n".into())),
+            },
+            _ => Ok(Output::err("usage: screen [dump [PATH] | sheet | tap X Y [MS]]\n".into())),
         },
         "clipboard" => {
             let text = match args.as_slice() {

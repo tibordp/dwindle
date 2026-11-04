@@ -7,4 +7,9 @@ description = "dwindle's compositor core and UI toolkit, independent of the devi
 [dependencies]
 epaint_default_fonts = "0.37"
 parley = { version = "0.12", default-features = false, features = ["std"] }
+serde = { version = "1", default-features = false, features = ["derive"], optional = true }
 swash = "0.2"
+
+[features]
+# What crosses between processes can be sent.
+serde = ["dep:serde"]

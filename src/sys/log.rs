@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use tokio::sync::broadcast;
@@ -37,7 +38,19 @@ pub fn uptime() -> f64 {
     ts.tv_sec as f64 + ts.tv_nsec as f64 / 1e9
 }
 
+/// In a process that isn't PID 1: lines go to stderr as they are, for PID 1 to log.
+static STDERR_ONLY: AtomicBool = AtomicBool::new(false);
+
+/// From now on, lines only go to stderr, as they are.
+pub fn to_stderr_only() {
+    STDERR_ONLY.store(true, Ordering::SeqCst);
+}
+
 pub fn write(msg: &str) {
+    if STDERR_ONLY.load(Ordering::SeqCst) {
+        let _ = writeln!(io::stderr(), "{msg}");
+        return;
+    }
     let line = format!("[{:9.3}] {}\n", uptime(), msg);
     let mut sinks = SINKS.lock().unwrap_or_else(|e| e.into_inner());
     let _ = io::stderr().write_all(line.as_bytes());

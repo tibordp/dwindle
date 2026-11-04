@@ -5,7 +5,7 @@ use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::{log, sys::input};
+use crate::{log, sys::{input, process}};
 
 #[cfg(feature = "persistence")]
 const DMESG_LOG: &str = "/var/local/dwindle/dmesg.log";
@@ -135,7 +135,7 @@ pub fn reap_orphans() -> io::Result<()> {
         let mut status = 0;
         let pid = unsafe { libc::waitpid(-1, &mut status, 0) };
         if pid > 0 {
-            log!("reaped pid {pid} (status {status:#x})");
+            process::reaped(pid as u32, process::Status(status));
         } else {
             std::thread::sleep(Duration::from_secs(1));
         }

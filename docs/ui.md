@@ -43,6 +43,19 @@ system-wide landscape mode, autocorrect or suggestions.
   and the zzz are tasks with layers like any app, and only their z-order
   and the routing rules are special. That makes them the toolkit's first
   stress test.
+- **An app can be in a process of its own**, so that if it fails, it alone is gone.
+  The binary runs itself as `dwindle app NAME ...`, and the same tree loop runs there.
+  In PID 1 a relay stands in for the tree, with the same input and the same messages,
+  so the host and the compositor don't know the difference. Between them is a socket
+  for messages, and a screenful of pixels in a file both have mapped: the app writes
+  what changed, says so, and doesn't write again until told the pixels were taken. It
+  gets less CPU than PID 1, a limit on memory, and it's the first the kernel kills if
+  it runs out. PID 1 kills what doesn't stop within a second of its socket closing.
+  One that ends by itself while in front is replaced by a page saying so, which can
+  open it again but doesn't by itself; behind others, it just starts afresh next time.
+  An app can't ask the system for much this way: going home and opening another app.
+  What can run this way is what doesn't use anything of PID 1's, as its statics are
+  all empty in another process: that's set by `process` in the table in `src/apps`.
 
 ### Crates
 

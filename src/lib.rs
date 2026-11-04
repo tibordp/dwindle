@@ -1,7 +1,7 @@
-//! dwindle: a single-process userland for the Kindle Paperwhite 3.
+//! dwindle: the userland for the Kindle Paperwhite 3.
 //!
-//! The binary (`src/main.rs`) is PID 1; this library is everything it is
-//! built from, usable on its own.
+//! The binary (`src/main.rs`) is PID 1, and some of the apps, each in a process of its
+//! own; this library is everything it is built from, usable on its own.
 //!
 //! - `sys`: the kernel and the boot plumbing: syscalls, device nodes,
 //!   uevents and firmware, entropy, the log, the clock, input devices, the

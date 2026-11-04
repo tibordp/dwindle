@@ -7,6 +7,7 @@ use crate::geom::Point;
 pub type Finger = u32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TouchPhase {
     Down,
     Move,
@@ -14,6 +15,7 @@ pub enum TouchPhase {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Touch {
     pub finger: Finger,
     pub at: Point,
@@ -22,6 +24,7 @@ pub struct Touch {
 
 /// What a key means.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Key {
     Char(char),
     Enter,
@@ -41,6 +44,7 @@ pub enum Key {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Modifiers {
     pub shift: bool,
     pub ctrl: bool,
@@ -49,12 +53,14 @@ pub struct Modifiers {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum KeyState {
     Pressed,
     Released,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct KeyEvent {
     pub key: Key,
     /// What it types, with shift and accents applied.
@@ -79,6 +85,7 @@ impl KeyEvent {
 /// What a widget taking text wants from a keyboard: the on-screen keyboard
 /// picks its layout from this, and never sees the text itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Purpose {
     Text,
     Number,

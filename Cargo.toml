@@ -20,6 +20,7 @@ hyper = { version = "1", default-features = false, features = ["client", "http1"
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"], optional = true }
 jiff-tzdb = { version = "0.1", optional = true }
 libc = "0.2"
+postcard = { version = "1", default-features = false, features = ["alloc"], optional = true }
 qrcodegen = { version = "1", optional = true }
 russh = { version = "0.65", default-features = false, features = ["ring"] }
 russh-sftp = "3"
@@ -41,7 +42,7 @@ default = ["apps", "persistence", "sleep", "timezones"]
 # host key and authorized_keys.
 persistence = []
 # The apps besides the status page, and the launcher to choose among them.
-apps = ["dep:des", "dep:flate2", "dep:qrcodegen", "dep:serde", "dep:serde_json", "https"]
+apps = ["dep:des", "dep:flate2", "dep:postcard", "dep:qrcodegen", "dep:serde", "dep:serde_json", "dwindle-ui/serde", "https"]
 # Fetching over HTTPS: rustls and webpki's roots, with hyper for HTTP/1.1.
 https = ["dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:tokio-rustls", "dep:webpki-roots"]
 # Suspending, whether asked for or when idle.

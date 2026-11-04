@@ -22,12 +22,18 @@
 //! Everything else talks to the compositor through the functions at the
 //! bottom ([`switch`], [`redraw`], [`apps`], [`dump`]), and the power
 //! controller through [`Screen`], the suspend sequence.
+//!
+//! An app may run in a process of its own ([`App::process`], and [`child`]). Here, that
+//! looks like any other tree. If it ends by itself, its place is taken by what
+//! [`Shell::stopped`] says to show.
 
+#[cfg(feature = "apps")]
+pub mod child;
 pub mod display;
 pub mod touch;
 
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::task::{Wake, Waker};
@@ -66,6 +72,8 @@ pub enum Request {
     PowerOff,
     /// Reboot without arming, which comes up in stock.
     Recovery,
+    /// Start the app in front again, after it stopped by itself.
+    Reopen,
 }
 
 /// What an app shows while the system sleeps.
@@ -103,6 +111,9 @@ pub struct App {
     /// It's used with the device on its side, the screen's top edge on the right. The
     /// system's own layers stay upright, and it gets no on-screen keyboard.
     pub landscape: bool,
+    /// It runs in a process of its own: it can fail without taking anything else along,
+    /// and can't reach anything but what comes through its messages. `root` runs there.
+    pub process: bool,
 }
 
 /// Where a system layer goes.
@@ -129,6 +140,9 @@ pub struct Shell {
     pub sheet: SystemLayer,
     /// What holding the power button opens.
     pub power: SystemLayer,
+    /// What's shown in place of an app in front that stopped by itself, given what it's
+    /// called.
+    pub stopped: fn(&'static str) -> Element<Request>,
 }
 
 /// How long an app gets to paint for sleep.
@@ -419,6 +433,9 @@ enum Msg {
     /// The system is going down, for this reason; answered once that's on the panel.
     GoingDown(&'static str, Sender<()>),
     Resume,
+    /// The process of the app on this layer has ended, and this is how.
+    #[cfg_attr(not(feature = "apps"), allow(dead_code))]
+    Ended(LayerId, String),
 }
 
 static TX: OnceLock<Sender<Msg>> = OnceLock::new();
@@ -446,68 +463,110 @@ enum Input<O: 'static> {
     Phase(Phase),
     /// What a widget asked to paste.
     Pasted(NodeId, String),
+    /// What was last presented has been taken, for an app in a process of its own.
+    #[cfg_attr(not(feature = "apps"), allow(dead_code))]
+    Taken,
 }
 
-/// Runs one tree, an app's or the keyboard's: painted into its layer and
-/// presented to the compositor whenever it changes, with what it
-/// publishes passed on through `output`. It ends when `input` closes. Hidden, it
-/// keeps running but doesn't paint; shown again, or told something the compositor
-/// waits on, it paints and presents even if nothing changed, so the compositor
-/// knows it's ready.
-///
-/// Everything between it and the host is a plain message but the surface, and
-/// [`Input::Root`], which only the system's own layers get.
-#[allow(clippy::too_many_arguments)]
-async fn ui_task<O: Send + 'static>(
+/// What a tree has on the other side of it. Each of these says whether anyone's still
+/// there.
+trait Link<O>: Send {
+    /// Whether what's painted can be presented now, or has to wait for [`Input::Taken`].
+    fn ready(&self) -> bool {
+        true
+    }
+
+    fn taken(&mut self) {}
+
+    /// These parts of `frame` have changed, and this is what its focused widget wants
+    /// from a keyboard.
+    fn present(&mut self, frame: &Surface, damage: Vec<(Rect, Kind)>, purpose: Option<Purpose>) -> bool;
+
+    fn output(&mut self, out: O) -> bool;
+
+    fn clipboard(&mut self, op: ClipboardOp) -> bool;
+}
+
+/// A tree in this process.
+struct Here<O> {
     who: Who,
-    root: Element<O>,
     surface: SharedSurface,
-    mut input: tmpsc::UnboundedReceiver<Input<O>>,
-    mut shown: bool,
     tx: Sender<Msg>,
     output: fn(O) -> Option<Msg>,
-) {
+}
+
+impl<O: Send + 'static> Link<O> for Here<O> {
+    fn present(&mut self, frame: &Surface, damage: Vec<(Rect, Kind)>, purpose: Option<Purpose>) -> bool {
+        if !damage.is_empty() {
+            let mut s = self.surface.lock().unwrap();
+            for (r, _) in &damage {
+                s.copy_from(frame, *r);
+            }
+        }
+        self.tx.send(Msg::Present { who: self.who, damage, purpose }).is_ok()
+    }
+
+    fn output(&mut self, out: O) -> bool {
+        (self.output)(out).is_none_or(|msg| self.tx.send(msg).is_ok())
+    }
+
+    fn clipboard(&mut self, op: ClipboardOp) -> bool {
+        let msg = match op {
+            ClipboardOp::Copy(text) => Msg::Copy(text),
+            ClipboardOp::Paste(node) => Msg::Paste(self.who, node),
+        };
+        self.tx.send(msg).is_ok()
+    }
+}
+
+/// A tree in this process, on a task of its own.
+#[allow(clippy::too_many_arguments)]
+fn run_here<O: Send + 'static>(runtime: &tokio::runtime::Handle, who: Who, root: Element<O>, surface: SharedSurface, input: tmpsc::UnboundedReceiver<Input<O>>, shown: bool, tx: Sender<Msg>, output: fn(O) -> Option<Msg>) {
     let (width, height) = {
         let s = surface.lock().unwrap();
         (s.width, s.height)
     };
+    runtime.spawn(ui_task(root, Here { who, surface, tx, output }, width, height, input, shown));
+}
+
+/// Runs one tree, an app's or the keyboard's, painted and presented whenever it changes,
+/// with what it publishes passed on. It ends when `input` closes. Hidden, it keeps
+/// running but doesn't paint; shown again, or told something the compositor waits on, it
+/// paints and presents even if nothing changed, so the compositor knows it's ready.
+///
+/// Everything between it and the host is a plain message but the pixels, and
+/// [`Input::Root`], which only the system's own layers get.
+async fn ui_task<O: Send + 'static>(root: Element<O>, mut link: impl Link<O>, width: i32, height: i32, mut input: tmpsc::UnboundedReceiver<Input<O>>, mut shown: bool) {
     let mut ui = Ui::new(root, width, height);
     let woken = Arc::new(Woken(Notify::new()));
     ui.set_waker(Waker::from(woken.clone()));
     let mut announce = false;
     let mut purpose = None;
+    // Painted, and not presented yet.
+    let mut owed: Vec<(Rect, Kind)> = Vec::new();
     loop {
         let next = ui.tick(clock::since_boot());
-        for msg in ui.output().into_iter().filter_map(output) {
-            if tx.send(msg).is_err() {
+        for out in ui.output() {
+            if !link.output(out) {
                 return;
             }
         }
         for op in ui.clipboard_ops() {
-            let msg = match op {
-                ClipboardOp::Copy(text) => Msg::Copy(text),
-                ClipboardOp::Paste(node) => Msg::Paste(who, node),
-            };
-            if tx.send(msg).is_err() {
+            if !link.clipboard(op) {
                 return;
             }
         }
         if shown {
             // Painting a frame takes a moment; let the runtime move other
             // tasks off this worker meanwhile.
-            let damage = tokio::task::block_in_place(|| ui.render());
-            if !damage.is_empty() {
-                let mut s = surface.lock().unwrap();
-                for (r, _) in &damage {
-                    s.copy_from(ui.frame(), *r);
-                }
-            }
+            owed.extend(tokio::task::block_in_place(|| ui.render()));
             let wants = ui.purpose();
-            let changed = std::mem::replace(&mut purpose, wants) != wants;
-            if (!damage.is_empty() || changed || std::mem::take(&mut announce))
-                && tx.send(Msg::Present { who, damage, purpose: wants }).is_err()
-            {
-                return;
+            announce |= std::mem::replace(&mut purpose, wants) != wants;
+            if link.ready() && (!owed.is_empty() || announce) {
+                announce = false;
+                if !link.present(ui.frame(), std::mem::take(&mut owed), wants) {
+                    return;
+                }
             }
         }
         let timer = async {
@@ -518,7 +577,7 @@ async fn ui_task<O: Send + 'static>(
         };
         tokio::select! {
             got = input.recv() => match got {
-                Some(i) => announce |= take(&mut ui, i, &mut shown),
+                Some(i) => announce |= take(&mut ui, &mut link, i, &mut shown),
                 None => return,
             },
             () = woken.0.notified() => {}
@@ -526,16 +585,17 @@ async fn ui_task<O: Send + 'static>(
         }
         // Everything else waiting, before painting again.
         while let Ok(i) = input.try_recv() {
-            announce |= take(&mut ui, i, &mut shown);
+            announce |= take(&mut ui, &mut link, i, &mut shown);
         }
     }
 }
 
 /// Hands `input` to the tree; returns whether the compositor waits to
 /// hear back.
-fn take<O: 'static>(ui: &mut Ui<O>, input: Input<O>, shown: &mut bool) -> bool {
+fn take<O: 'static>(ui: &mut Ui<O>, link: &mut impl Link<O>, input: Input<O>, shown: &mut bool) -> bool {
     let now = clock::since_boot();
     match input {
+        Input::Taken => link.taken(),
         Input::Touch(t) => ui.touch(t, now),
         Input::Key(k) => ui.key(k, now),
         Input::Blur => ui.blur(now),
@@ -565,11 +625,16 @@ fn take<O: 'static>(ui: &mut Ui<O>, input: Input<O>, shown: &mut bool) -> bool {
 struct Layer {
     id: LayerId,
     input: tmpsc::UnboundedSender<Input<Request>>,
+    /// The process it's in, while there is one, or 0.
+    #[cfg_attr(not(feature = "apps"), allow(dead_code))]
+    pid: Arc<AtomicU32>,
 }
 
 struct Slot {
     app: App,
     layer: Option<Layer>,
+    /// It stopped by itself: its layer is showing that, and not the app.
+    stopped: bool,
 }
 
 /// An app, as the shell lists it.
@@ -577,6 +642,8 @@ pub struct AppInfo {
     pub name: &'static str,
     pub running: bool,
     pub front: bool,
+    /// The process it's in, if not this one.
+    pub pid: Option<u32>,
 }
 
 struct Keyboard {
@@ -605,7 +672,7 @@ impl Overlay {
         };
         let (id, surface) = c.add_layer(area, 60);
         let (input, rx) = tmpsc::unbounded_channel();
-        runtime.spawn(ui_task(who, (layer.root)(0), surface, rx, false, tx.clone(), |r| Some(Msg::System(r))));
+        run_here(runtime, who, (layer.root)(0), surface, rx, false, tx.clone(), |r| Some(Msg::System(r)));
         Overlay { id, input, root: layer.root, opened: 0 }
     }
 
@@ -634,6 +701,7 @@ struct Host {
     sheet: Overlay,
     power: Overlay,
     edge: TopEdge,
+    stopped: fn(&'static str) -> Element<Request>,
     /// The system is about to sleep, once the app in front has painted for
     /// it, or by this time: who to tell when the panel is ready.
     going_down: Option<(Sender<()>, Duration)>,
@@ -668,15 +736,15 @@ pub fn run(fb_path: &str, touch_path: &'static str, shell: Shell, runtime: tokio
     let area = Rect::new(0, h - keyboard::HEIGHT, w, keyboard::HEIGHT);
     let (id, surface) = c.add_layer(area, 50);
     let (input, keys) = tmpsc::unbounded_channel();
-    runtime.spawn(ui_task(Who::Keyboard, keyboard::keyboard(Purpose::Text), surface, keys, false, tx.clone(), |t| Some(Msg::Typed(t))));
+    run_here(&runtime, Who::Keyboard, keyboard::keyboard(Purpose::Text), surface, keys, false, tx.clone(), |t| Some(Msg::Typed(t)));
     let keyboard = Keyboard { id, area, input, purpose: None };
     let sheet = Overlay::start(&mut c, &runtime, Who::Sheet, shell.sheet, &tx);
     let power = Overlay::start(&mut c, &runtime, Who::Power, shell.power, &tx);
     let screen = c.screen();
     let sleep_screen = c.add_layer(screen, 100);
     let edge = TopEdge::default();
-    let apps = shell.apps.into_iter().map(|app| Slot { app, layer: None }).collect();
-    let mut host = Host { c, runtime, tx, apps, front: 0, sleep_screen, keyboard, sheet, power, edge, going_down: None, showing_asleep: None, covered: false, clipboard: String::new(), fingers: Vec::new() };
+    let apps = shell.apps.into_iter().map(|app| Slot { app, layer: None, stopped: false }).collect();
+    let mut host = Host { c, runtime, tx, apps, front: 0, sleep_screen, keyboard, sheet, power, edge, stopped: shell.stopped, going_down: None, showing_asleep: None, covered: false, clipboard: String::new(), fingers: Vec::new() };
     if !host.apps.is_empty() {
         host.bring_to_front(0, clock::since_boot());
     }
@@ -780,7 +848,12 @@ impl Host {
                 let _ = reply.send(Ok(()));
             }
             Msg::Apps(reply) => {
-                let list = self.apps.iter().enumerate().map(|(i, s)| AppInfo { name: s.app.name, running: s.layer.is_some(), front: i == self.front }).collect();
+                let list = self.apps.iter().enumerate().map(|(i, s)| AppInfo {
+                    name: s.app.name,
+                    running: s.layer.is_some(),
+                    front: i == self.front,
+                    pid: s.layer.as_ref().map(|l| l.pid.load(Ordering::SeqCst)).filter(|pid| *pid != 0),
+                }).collect();
                 let _ = reply.send(Ok(list));
             }
             Msg::Dump(reply) => {
@@ -859,7 +932,35 @@ impl Host {
                 }
                 self.c.release(now);
             }
+            Msg::Ended(id, why) => {
+                // One that was stopped is gone from here already.
+                if let Some(i) = self.apps.iter().position(|s| s.layer.as_ref().is_some_and(|l| l.id == id)) {
+                    log!("ui: {} stopped by itself: {why}", self.apps[i].app.name);
+                    self.apps[i].layer = None;
+                    // It won't be painting whatever was being waited on.
+                    self.c.arrived(id);
+                    self.c.remove_layer(id, Kind::Full);
+                    if i == self.front {
+                        self.hide_keyboard();
+                        self.show_stopped(now);
+                    }
+                }
+            }
         }
+    }
+
+    /// Puts what says the app in front stopped where it was.
+    fn show_stopped(&mut self, now: Duration) {
+        let screen = self.c.screen();
+        let (id, surface) = self.c.add_layer(screen, 0);
+        let (input, rx) = tmpsc::unbounded_channel();
+        let slot = &mut self.apps[self.front];
+        run_here(&self.runtime, Who::App(id), (self.stopped)(slot.app.label), surface, rx, true, self.tx.clone(), |r| Some(Msg::System(r)));
+        slot.layer = Some(Layer { id, input, pid: Arc::default() });
+        slot.stopped = true;
+        self.c.set_visible(id, true, Kind::Full);
+        self.c.wait_for(&[id], now);
+        self.c.focus(Some(id));
     }
 
     fn front_id(&self) -> Option<LayerId> {
@@ -931,6 +1032,11 @@ impl Host {
                 {
                     self.show(i, now);
                 }
+            }
+            Request::Reopen => {
+                let front = self.front;
+                self.stop_showing_stopped(front);
+                self.bring_to_front(front, now);
             }
             Request::PowerMenu => self.open_power(now),
             Request::CancelPower => self.close_power(),
@@ -1005,13 +1111,29 @@ impl Host {
         }
         self.send_to_back(self.front);
         // The keyboard was the other app's.
-        self.keyboard.purpose = None;
-        let _ = self.keyboard.input.send(Input::Phase(Phase::Hidden));
-        self.c.set_visible(self.keyboard.id, false, Kind::Full);
+        self.hide_keyboard();
         self.bring_to_front(i, now);
     }
 
+    /// Puts the keyboard away with the app it was for.
+    fn hide_keyboard(&mut self) {
+        self.keyboard.purpose = None;
+        let _ = self.keyboard.input.send(Input::Phase(Phase::Hidden));
+        self.c.set_visible(self.keyboard.id, false, Kind::Full);
+    }
+
+    /// Takes away what says app `i` stopped, if that's what's there.
+    fn stop_showing_stopped(&mut self, i: usize) {
+        let slot = &mut self.apps[i];
+        if std::mem::take(&mut slot.stopped)
+            && let Some(layer) = slot.layer.take()
+        {
+            self.c.remove_layer(layer.id, Kind::Full);
+        }
+    }
+
     fn send_to_back(&mut self, i: usize) {
+        self.stop_showing_stopped(i);
         let slot = &mut self.apps[i];
         let Some(layer) = &slot.layer else { return };
         let id = layer.id;
@@ -1042,8 +1164,16 @@ impl Host {
             None => {
                 let (id, surface) = if slot.app.landscape { self.c.add_landscape_layer(0) } else { self.c.add_layer(screen, 0) };
                 let (input, rx) = tmpsc::unbounded_channel();
-                self.runtime.spawn(ui_task(Who::App(id), (slot.app.root)(), surface, rx, true, self.tx.clone(), |r| Some(Msg::System(r))));
-                slot.layer = Some(Layer { id, input });
+                let pid = Arc::<AtomicU32>::default();
+                #[cfg(feature = "apps")]
+                if slot.app.process {
+                    self.runtime.spawn(child::relay(Who::App(id), slot.app.name, surface, pid.clone(), rx, self.tx.clone()));
+                } else {
+                    run_here(&self.runtime, Who::App(id), (slot.app.root)(), surface, rx, true, self.tx.clone(), |r| Some(Msg::System(r)));
+                }
+                #[cfg(not(feature = "apps"))]
+                run_here(&self.runtime, Who::App(id), (slot.app.root)(), surface, rx, true, self.tx.clone(), |r| Some(Msg::System(r)));
+                slot.layer = Some(Layer { id, input, pid });
                 log!("ui: {} started", slot.app.name);
                 id
             }

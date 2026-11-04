@@ -107,6 +107,7 @@ pub enum Status {
 /// Where the tree stands with the system: it's told as this changes. Hidden, it
 /// isn't painted, but goes on running. A tree starts out shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Phase {
     Shown,
     Hidden,

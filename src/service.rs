@@ -20,7 +20,7 @@ use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::sync::{oneshot, watch};
 
-use crate::sys::{self, clock, control};
+use crate::sys::{self, clock, control, process};
 use crate::{changes, log, power};
 
 /// How long a failed service waits before running again, at first and at most.
@@ -435,6 +435,7 @@ pub fn shutdown(exit: Exit, why: &str) -> ! {
     if let Some(table) = TABLE.get() {
         table.stop_hooks(exit);
     }
+    process::kill_all();
     match exit {
         Exit::Reboot => control::bail(why),
         Exit::PowerOff => control::power_off(why),

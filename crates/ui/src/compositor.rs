@@ -43,6 +43,7 @@ pub const MAX_WAIT: Duration = Duration::from_secs(1);
 
 /// What kind of change an update is; the compositor picks the waveform.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Kind {
     /// Text and UI changing.
     Content,
