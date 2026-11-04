@@ -40,6 +40,7 @@ pub const POWER: char = '\u{eb0d}';
 pub const PRINTER: char = '\u{eb0e}';
 pub const QRCODE: char = '\u{eb11}';
 pub const REFRESH: char = '\u{eb13}';
+pub const SCREEN_SHARE: char = '\u{ed18}';
 pub const SEARCH: char = '\u{eb1c}';
 pub const SERVER: char = '\u{eb1f}';
 pub const SETTINGS: char = '\u{eb20}';

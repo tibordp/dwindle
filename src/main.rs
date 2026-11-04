@@ -97,6 +97,8 @@ fn services(runtime: tokio::runtime::Handle) -> Vec<Service> {
         Service::keyed("sntp", sntp::server, sntp::keep_time),
         #[cfg(feature = "apps")]
         Service::keyed("print", dwindle::print::state, dwindle::print::serve),
+        #[cfg(feature = "apps")]
+        Service::keyed("vnc", dwindle::vnc::state, dwindle::vnc::serve),
         Service::once("panel", bring_up_panel).after("usb"),
         // A short press sleeps (and wakes from a quiet wake), a long one offers
         // the power menu. Very long, the hardware resets the device, however

@@ -46,6 +46,15 @@ pub const WEATHER_PLACE: Key<Option<super::Place>> = Key::new("/weather/place", 
 #[cfg(feature = "apps")]
 pub const PRINT_ENABLED: Key<bool> = Key::new("/print/enabled", true, "whether it's a printer on the network, showing what's printed to it");
 
+#[cfg(feature = "apps")]
+pub const VNC_ENABLED: Key<bool> = Key::new("/vnc/enabled", false, "whether anything on the network can see and use the screen with VNC, given the password");
+
+#[cfg(feature = "apps")]
+pub const VNC_LOCAL_ONLY: Key<bool> = Key::new("/vnc/local-only", false, "whether VNC only listens on this Kindle itself, to be reached through an SSH tunnel");
+
+#[cfg(feature = "apps")]
+pub const VNC_PASSWORD: Key<Text> = Key::new("/vnc/password", Text(Cow::Borrowed("")), "the password for VNC, of which only the first 8 characters count; without one, none is asked for").secret();
+
 pub const WIFI_ENABLED: Key<bool> = Key::new("/wifi/enabled", true, "whether the Wi-Fi radio is on");
 
 pub(super) static ALL: &[&dyn Entry] = &[
@@ -65,4 +74,10 @@ pub(super) static ALL: &[&dyn Entry] = &[
     &WEATHER_PLACE,
     #[cfg(feature = "apps")]
     &PRINT_ENABLED,
+    #[cfg(feature = "apps")]
+    &VNC_ENABLED,
+    #[cfg(feature = "apps")]
+    &VNC_LOCAL_ONLY,
+    #[cfg(feature = "apps")]
+    &VNC_PASSWORD,
 ];

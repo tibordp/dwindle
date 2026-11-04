@@ -21,6 +21,8 @@ use crate::service::{self, Exit};
 use crate::{log, sys::rng};
 
 const MAX_STDIN: usize = 40 << 20;
+#[cfg(feature = "apps")]
+const TUNNEL_CONNECT_WITHIN: Duration = Duration::from_secs(10);
 
 /// Who the server is and who may log in, as kept on /var/local.
 #[cfg(feature = "persistence")]
@@ -292,6 +294,48 @@ impl russh::server::Handler for Client {
         self.channels.insert(channel.id(), Chan::Idle { pty: false });
         self.unclaimed.insert(channel.id(), channel);
         reply.accept().await;
+        Ok(())
+    }
+
+    /// `ssh -L`: a connection from here to wherever's asked, for someone who could do as
+    /// much with the shell anyway. The channel is only accepted once that's connected, so
+    /// that a client hears it if it can't.
+    #[cfg(feature = "apps")]
+    #[allow(clippy::too_many_arguments)]
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host_to_connect: &str,
+        port_to_connect: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let host = host_to_connect.to_owned();
+        let Ok(port) = u16::try_from(port_to_connect) else {
+            reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
+            return Ok(());
+        };
+        tokio::spawn(async move {
+            let connected = tokio::time::timeout(TUNNEL_CONNECT_WITHIN, tokio::net::TcpStream::connect((host.as_str(), port))).await;
+            let mut target = match connected {
+                Ok(Ok(target)) => target,
+                Ok(Err(e)) => {
+                    log!("ssh: tunnel to {host}:{port}: {e}");
+                    reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
+                    return;
+                }
+                Err(_) => {
+                    log!("ssh: tunnel to {host}:{port}: it took too long");
+                    reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
+                    return;
+                }
+            };
+            reply.accept().await;
+            // It's over when either end is, and that's all there is to say.
+            let _ = tokio::io::copy_bidirectional(&mut channel.into_stream(), &mut target).await;
+        });
         Ok(())
     }
 

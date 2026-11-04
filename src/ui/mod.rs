@@ -27,8 +27,9 @@ pub mod display;
 pub mod touch;
 
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::task::{Wake, Waker};
 use std::time::Duration;
 
@@ -154,6 +155,114 @@ type SharedOutbox = Arc<(Mutex<Outbox>, Condvar)>;
 struct Epdc {
     screen: Surface,
     outbox: SharedOutbox,
+    /// Told what's sent, for as long as anyone wants it.
+    mirror: Weak<Mirror>,
+}
+
+/// A copy of what's on the panel, for what shows it elsewhere, kept up as long as this
+/// lives. It's what's been sent to the panel, so it's what's there to see, and goes quiet
+/// while the system sleeps.
+pub struct Mirror {
+    screen: Mutex<Surface>,
+    watchers: Mutex<Vec<Weak<Watcher>>>,
+    /// What's showing is meant to be seen with the device on its side.
+    landscape: AtomicBool,
+}
+
+/// Someone's view of a [`Mirror`]: what's changed since they last looked.
+pub struct Watcher {
+    damage: Mutex<Vec<Rect>>,
+    pub changed: Notify,
+}
+
+impl Watcher {
+    /// Says this has changed.
+    pub fn mark(&self, rect: Rect) {
+        self.damage.lock().unwrap_or_else(|e| e.into_inner()).push(rect);
+        self.changed.notify_one();
+    }
+
+    /// Whatever has changed, as few rectangles as make sense.
+    pub fn take(&self) -> Vec<Rect> {
+        merge(std::mem::take(&mut *self.damage.lock().unwrap_or_else(|e| e.into_inner())))
+    }
+}
+
+impl Mirror {
+    pub fn new(screen: Surface) -> Mirror {
+        Mirror { screen: Mutex::new(screen), watchers: Mutex::new(Vec::new()), landscape: AtomicBool::new(false) }
+    }
+
+    pub fn size(&self) -> (i32, i32) {
+        let screen = self.screen.lock().unwrap_or_else(|e| e.into_inner());
+        (screen.width, screen.height)
+    }
+
+    /// A new view of it, starting out with all of it to see.
+    pub fn watch(&self) -> Arc<Watcher> {
+        let watcher = Arc::new(Watcher { damage: Mutex::new(Vec::new()), changed: Notify::new() });
+        let (width, height) = self.size();
+        watcher.mark(Rect::new(0, 0, width, height));
+        let mut watchers = self.watchers.lock().unwrap_or_else(|e| e.into_inner());
+        watchers.retain(|w| w.strong_count() > 0);
+        watchers.push(Arc::downgrade(&watcher));
+        watcher
+    }
+
+    /// The pixels of `rect`, which must be on the screen, row after row.
+    pub fn pixels(&self, rect: Rect) -> Vec<u8> {
+        let screen = self.screen.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = Vec::with_capacity((rect.w * rect.h) as usize);
+        for y in rect.y..rect.bottom() {
+            let at = (y * screen.width + rect.x) as usize;
+            out.extend_from_slice(&screen.pixels[at..at + rect.w as usize]);
+        }
+        out
+    }
+
+    /// The pixels of `rect` of the screen on its side, with its top edge on the right, row
+    /// after row. It must be on the screen, turned.
+    pub fn pixels_landscape(&self, rect: Rect) -> Vec<u8> {
+        let screen = self.screen.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = Vec::with_capacity((rect.w * rect.h) as usize);
+        for y in rect.y..rect.bottom() {
+            for x in rect.x..rect.right() {
+                out.push(screen.pixels[((screen.height - 1 - x) * screen.width + y) as usize]);
+            }
+        }
+        out
+    }
+
+    pub fn is_landscape(&self) -> bool {
+        self.landscape.load(Ordering::SeqCst)
+    }
+
+    /// Whether what's showing is meant to be seen on its side. All of it's to be looked at
+    /// again when that changes.
+    pub fn set_landscape(&self, landscape: bool) {
+        if self.landscape.swap(landscape, Ordering::SeqCst) == landscape {
+            return;
+        }
+        let (width, height) = self.size();
+        for watcher in self.watchers.lock().unwrap_or_else(|e| e.into_inner()).iter().filter_map(Weak::upgrade) {
+            watcher.mark(Rect::new(0, 0, width, height));
+        }
+    }
+
+    /// These pixels are now what's in `rect`.
+    pub fn updated(&self, rect: Rect, pixels: &[u8]) {
+        {
+            let mut screen = self.screen.lock().unwrap_or_else(|e| e.into_inner());
+            let width = screen.width;
+            for (row, y) in (rect.y..rect.bottom()).enumerate() {
+                let at = (y * width + rect.x) as usize;
+                screen.pixels[at..at + rect.w as usize].copy_from_slice(&pixels[row * rect.w as usize..][..rect.w as usize]);
+            }
+        }
+        for watcher in self.watchers.lock().unwrap_or_else(|e| e.into_inner()).iter().filter_map(Weak::upgrade) {
+            watcher.mark(rect);
+        }
+    }
 }
 
 impl Panel for Epdc {
@@ -167,6 +276,9 @@ impl Panel for Epdc {
         for y in r.y..r.bottom() {
             let at = (y * self.screen.width + r.x) as usize;
             pixels.extend_from_slice(&self.screen.pixels[at..at + r.w as usize]);
+        }
+        if let Some(mirror) = self.mirror.upgrade() {
+            mirror.updated(r, &pixels);
         }
         let (outbox, ready) = &*self.outbox;
         outbox.lock().unwrap().queued.push(Queued { update: PanelUpdate { rect: r, ..update }, pixels });
@@ -291,6 +403,8 @@ enum Msg {
     Redraw(Reply<()>),
     Apps(Reply<Vec<AppInfo>>),
     Dump(Reply<Vec<u8>>),
+    /// What's on the panel, kept up for as long as the answer's held.
+    Mirror(Reply<Arc<Mirror>>),
     /// A tree copied this.
     Copy(String),
     /// A tree's widget asks to paste.
@@ -550,7 +664,7 @@ pub fn run(fb_path: &str, touch_path: &'static str, shell: Shell, runtime: tokio
     let outbox = SharedOutbox::default();
     let panel = outbox.clone();
     std::thread::Builder::new().name("panel".into()).spawn(move || panel_thread(fb, panel)).expect("spawn panel");
-    let mut c = Compositor::new(Epdc { screen: Surface::new(w, h, 255), outbox });
+    let mut c = Compositor::new(Epdc { screen: Surface::new(w, h, 255), outbox, mirror: Weak::new() });
     let area = Rect::new(0, h - keyboard::HEIGHT, w, keyboard::HEIGHT);
     let (id, surface) = c.add_layer(area, 50);
     let (input, keys) = tmpsc::unbounded_channel();
@@ -598,6 +712,7 @@ impl Host {
             while let Ok(msg) = rx.try_recv() {
                 self.handle(msg, clock::since_boot());
             }
+            self.tell_mirror();
             self.c.commit(clock::since_boot());
         }
     }
@@ -671,6 +786,18 @@ impl Host {
             Msg::Dump(reply) => {
                 self.c.commit(now);
                 let _ = reply.send(Ok(pgm(&self.c.panel().screen)));
+            }
+            Msg::Mirror(reply) => {
+                self.c.commit(now);
+                let panel = self.c.panel();
+                let mirror = panel.mirror.upgrade().unwrap_or_else(|| {
+                    let mut copy = Surface::new(panel.screen.width, panel.screen.height, 255);
+                    copy.pixels.copy_from_slice(&panel.screen.pixels);
+                    let mirror = Arc::new(Mirror::new(copy));
+                    panel.mirror = Arc::downgrade(&mirror);
+                    mirror
+                });
+                let _ = reply.send(Ok(mirror));
             }
             Msg::Suspend(done) => {
                 self.close_sheet();
@@ -776,6 +903,16 @@ impl Host {
         let covered = self.c.is_visible(self.sheet.id) || self.c.is_visible(self.power.id);
         if covered != std::mem::replace(&mut self.covered, covered) {
             self.tell_front(Input::Phase(if covered { Phase::Covered } else { Phase::Uncovered }));
+        }
+    }
+
+    /// Says which way up what's showing is, which is the way the app in front is meant to be
+    /// seen. It's only said once everything waiting has been handled: going home closes the
+    /// sheet and then changes app, and what's in between isn't worth anyone turning for.
+    fn tell_mirror(&mut self) {
+        let landscape = self.apps.get(self.front).is_some_and(|s| s.app.landscape);
+        if let Some(mirror) = self.c.panel().mirror.upgrade() {
+            mirror.set_landscape(landscape);
         }
     }
 
@@ -1111,6 +1248,31 @@ pub fn power_menu() {
 /// Opens the system sheet, or closes it.
 pub async fn toggle_sheet() -> io::Result<()> {
     request(Msg::ToggleSheet).await
+}
+
+/// What's on the panel, kept up for as long as this is held.
+pub async fn mirror() -> io::Result<Arc<Mirror>> {
+    request(Msg::Mirror).await
+}
+
+/// A finger that isn't on the touchscreen, as far as anything can tell, for what's doing
+/// the touching from elsewhere. It's a number the touchscreen's own won't reach.
+const REMOTE_FINGER: usize = 0x7fff_fff0;
+
+/// A touch from elsewhere, as if on the screen.
+pub fn remote_touch(phase: touch::Phase, x: i32, y: i32) {
+    power::activity();
+    if let Err(e) = send(Msg::Touch(vec![touch::Touch { phase, finger: REMOTE_FINGER, x, y }])) {
+        log!("ui: remote touch: {e}");
+    }
+}
+
+/// A key from elsewhere, for the app in front.
+pub fn remote_key(key: KeyEvent) {
+    power::activity();
+    if let Err(e) = send(Msg::Typed(Typed::Key(key))) {
+        log!("ui: remote key: {e}");
+    }
 }
 
 /// What is on the panel, as a PGM image.

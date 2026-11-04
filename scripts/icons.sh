@@ -47,6 +47,7 @@ power
 printer
 qrcode
 refresh
+screen-share
 search
 server
 settings

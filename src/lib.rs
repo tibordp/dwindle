@@ -32,3 +32,5 @@ pub mod store;
 pub mod sys;
 pub mod ui;
 pub mod usb;
+#[cfg(feature = "apps")]
+pub mod vnc;

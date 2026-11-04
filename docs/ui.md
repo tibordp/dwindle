@@ -614,6 +614,17 @@ The look will be judged once it can be seen, and is easy to change.
 - **(open)** The keyboard in a landscape app; for now, landscape apps get no
   on-screen keyboard.
 
+## Remote access
+
+The screen can be seen and used over the network with VNC, if it's turned on in Settings,
+with a password if it's been given one: main build only. It's a copy of what's sent to the panel, kept up
+only while the service is on, so it shows what the panel shows, and a viewer costs the
+panel nothing. Its pointer is one finger, so no pinching, and its keyboard goes to the app
+in front. It keeps the system awake while connected, as an SSH session does. It can listen
+only on the Kindle itself instead, to be reached through an SSH tunnel. A landscape app
+turns the view and the pointer with it, for a client that can take a change of size. The
+system's own layers come sideways over one, as they do on the device held that way.
+
 ## The simulator and tests
 
 - **The simulator** is a Mac window showing the 1072×1448 screen, scaled.

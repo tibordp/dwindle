@@ -14,6 +14,8 @@ aes = "0.9"
 dwindle-ui = { path = "crates/ui" }
 hmac = "0.13"
 http-body-util = { version = "0.1", optional = true }
+des = { version = "0.8", optional = true }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
 hyper = { version = "1", default-features = false, features = ["client", "http1", "server"], optional = true }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"], optional = true }
 jiff-tzdb = { version = "0.1", optional = true }
@@ -39,7 +41,7 @@ default = ["apps", "persistence", "sleep", "timezones"]
 # host key and authorized_keys.
 persistence = []
 # The apps besides the status page, and the launcher to choose among them.
-apps = ["dep:qrcodegen", "dep:serde", "dep:serde_json", "https"]
+apps = ["dep:des", "dep:flate2", "dep:qrcodegen", "dep:serde", "dep:serde_json", "https"]
 # Fetching over HTTPS: rustls and webpki's roots, with hyper for HTTP/1.1.
 https = ["dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:tokio-rustls", "dep:webpki-roots"]
 # Suspending, whether asked for or when idle.

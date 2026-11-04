@@ -52,6 +52,8 @@ impl Timeout {
 enum Field {
     Hostname,
     TimeServer,
+    #[cfg(feature = "apps")]
+    VncPassword,
 }
 
 impl Field {
@@ -59,6 +61,8 @@ impl Field {
         match self {
             Field::Hostname => keys::HOSTNAME.path,
             Field::TimeServer => keys::TIME_SERVER.path,
+            #[cfg(feature = "apps")]
+            Field::VncPassword => keys::VNC_PASSWORD.path,
         }
     }
 
@@ -66,6 +70,8 @@ impl Field {
         match self {
             Field::Hostname => "Device name",
             Field::TimeServer => "Time server",
+            #[cfg(feature = "apps")]
+            Field::VncPassword => "VNC password",
         }
     }
 
@@ -73,6 +79,8 @@ impl Field {
         match self {
             Field::Hostname => "What it's called on the network, as NAME.local.",
             Field::TimeServer => "Where the clock is set from, or off to leave it alone.",
+            #[cfg(feature = "apps")]
+            Field::VncPassword => "What a VNC client has to give, or nothing to not ask. Only its first 8 characters count, as that's all VNC can use.",
         }
     }
 
@@ -80,6 +88,8 @@ impl Field {
         match self {
             Field::Hostname => net::hostname(),
             Field::TimeServer => settings::get(&keys::TIME_SERVER).0.into_owned(),
+            #[cfg(feature = "apps")]
+            Field::VncPassword => settings::get(&keys::VNC_PASSWORD).0.into_owned(),
         }
     }
 }
@@ -101,6 +111,8 @@ enum Page {
     Usb,
     #[cfg(feature = "apps")]
     Printer,
+    #[cfg(feature = "apps")]
+    Vnc,
 }
 
 /// A network in range, as many APs as have its name reduced to the strongest.
@@ -188,6 +200,10 @@ enum Msg {
     SetUsbDone(Result<(), String>),
     #[cfg(feature = "apps")]
     PrintOn(bool),
+    #[cfg(feature = "apps")]
+    VncOn(bool),
+    #[cfg(feature = "apps")]
+    VncLocalOnly(bool),
 }
 
 fn look() -> Task<Msg> {
@@ -324,6 +340,14 @@ impl Component for Settings {
             Msg::PrintOn(on) => {
                 settings::set(&keys::PRINT_ENABLED, on);
             }
+            #[cfg(feature = "apps")]
+            Msg::VncOn(on) => {
+                settings::set(&keys::VNC_ENABLED, on);
+            }
+            #[cfg(feature = "apps")]
+            Msg::VncLocalOnly(on) => {
+                settings::set(&keys::VNC_LOCAL_ONLY, on);
+            }
             Msg::SetUsbDone(result) => {
                 if let Err(e) = result {
                     s.asking = Some(Asking::Problem(format!("Couldn't change USB: {e}")));
@@ -350,6 +374,8 @@ impl Component for Settings {
             Page::Usb => ("USB".to_owned(), usb_page()),
             #[cfg(feature = "apps")]
             Page::Printer => ("Printer".to_owned(), printer_page()),
+            #[cfg(feature = "apps")]
+            Page::Vnc => ("Remote screen".to_owned(), vnc_page()),
         };
         let heading = TextStyle::new(FontClass::Sans, theme::LARGE).bold();
         let header: Element<Msg> = if s.stack.is_empty() {
@@ -391,6 +417,8 @@ fn root_page() -> Element<Msg> {
         entry(Icon::Usb, "USB", usb_title(usb::active()).to_owned(), Page::Usb),
         #[cfg(feature = "apps")]
         entry(Icon::Printer, "Printer", if settings::get(&keys::PRINT_ENABLED) { "on".to_owned() } else { "off".to_owned() }, Page::Printer),
+        #[cfg(feature = "apps")]
+        entry(Icon::ScreenShare, "Remote screen", if crate::vnc::state().is_some() { "on".to_owned() } else { "off".to_owned() }, Page::Vnc),
     ])
 }
 
@@ -439,6 +467,31 @@ fn printer_page() -> Element<Msg> {
         "Nothing can print to it, and it isn't offered to anything on this network.".to_owned()
     };
     column([checkbox("Printer", on).on_toggle(Msg::PrintOn).into(), text(said).into()]).spacing(theme::SPACE_M).into()
+}
+
+#[cfg(feature = "apps")]
+fn vnc_page() -> Element<Msg> {
+    let has_password = !settings::get(&keys::VNC_PASSWORD).0.is_empty();
+    let on = settings::get(&keys::VNC_ENABLED);
+    let local_only = settings::get(&keys::VNC_LOCAL_ONLY);
+    let address = net::address(wifi::IFNAME).map_or_else(|| format!("{}.local", net::hostname()), |ip| ip.to_string());
+    let who = if has_password { "with the password" } else { "with no password" };
+    let said = if local_only {
+        format!("Only through an SSH tunnel, {who}: ssh -L 5900:localhost:5900 root@{address}, then connect to localhost.")
+    } else if on {
+        format!("A VNC client on this network can connect to {address}, {who}, and see and use this screen. VNC isn't encrypted.")
+    } else {
+        format!("A VNC client on this network could see and use this screen, {who}. VNC isn't encrypted.")
+    };
+    let password = list_item("Password").detail(if has_password { "set" } else { "none" }).on_press(Msg::Open(Page::Edit(Field::VncPassword)));
+    column([
+        checkbox("Remote screen", on).on_toggle(Msg::VncOn).into(),
+        checkbox("Only through an SSH tunnel", local_only).on_toggle(Msg::VncLocalOnly).into(),
+        password.into(),
+        text(said).lines(3).into(),
+    ])
+    .spacing(theme::SPACE_M)
+    .into()
 }
 
 fn wifi_page(s: &State) -> Element<Msg> {
@@ -622,5 +675,6 @@ mod tests {
         };
         save("root", State::default());
         save("printer", State { stack: vec![Page::Printer], ..State::default() });
+        save("vnc", State { stack: vec![Page::Vnc], ..State::default() });
     }
 }
