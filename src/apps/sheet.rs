@@ -71,10 +71,7 @@ enum Msg {
 }
 
 fn look() -> Task<Msg> {
-    Task::future(async {
-        later("sheet").await;
-        Msg::Look
-    })
+    later("sheet", Msg::Look)
 }
 
 impl Component for Sheet {
@@ -83,15 +80,17 @@ impl Component for Sheet {
     type Out = Request;
 
     fn mount(&self, page: &mut Page) -> Task<Msg> {
+        let next = look();
         page.read();
-        look()
+        next
     }
 
     fn update(&self, page: &mut Page, msg: Msg) -> Update<Msg, Request> {
         match msg {
             Msg::Look => {
+                let next = look();
                 page.read();
-                Update::task(look())
+                Update::task(next)
             }
             Msg::Light(step) => {
                 page.light = step;

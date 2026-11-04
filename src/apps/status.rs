@@ -85,14 +85,29 @@ pub(super) fn recent_log() -> Vec<String> {
         .collect()
 }
 
-/// The next half minute, or a change, whichever comes first.
-pub(super) async fn later(timer: &'static str) {
-    // Lazy: the page needn't be right while nobody can see it, and
-    // looking again is no reason to stay awake or keep the light up.
-    let into = clock::now().rem_euclid(30) as u64;
-    let half_minute = power::Timer::new(timer).after(Duration::from_secs(30 - into));
+/// `msg`, at the next half minute or after a change, whichever comes first.
+///
+/// Changes count from this call, not from when the task starts, so call it before
+/// reading what's shown: one coming after the read then isn't missed.
+pub(super) fn later<M: Send + 'static>(timer: &'static str, msg: M) -> Task<M> {
+    let change = next_change();
+    Task::future(async move {
+        // Lazy: the page needn't be right while nobody can see it, and
+        // looking again is no reason to stay awake or keep the light up.
+        let into = clock::now().rem_euclid(30) as u64;
+        let half_minute = power::Timer::new(timer).after(Duration::from_secs(30 - into));
+        tokio::select! {
+            _ = half_minute => {}
+            () = change => {}
+        }
+        msg
+    })
+}
+
+/// The first change from this call on, and the rest of its burst.
+fn next_change() -> impl Future<Output = ()> + Send + 'static {
     let mut changes = changes::subscribe();
-    let change = async {
+    async move {
         loop {
             match changes.recv().await {
                 Ok(_) | Err(RecvError::Lagged(_)) => break,
@@ -100,10 +115,6 @@ pub(super) async fn later(timer: &'static str) {
             }
         }
         tokio::time::sleep(SETTLE).await;
-    };
-    tokio::select! {
-        _ = half_minute => {}
-        () = change => {}
     }
 }
 
@@ -114,10 +125,7 @@ enum Msg {
 }
 
 fn look() -> Task<Msg> {
-    Task::future(async {
-        later("status").await;
-        Msg::Look
-    })
+    later("status", Msg::Look)
 }
 
 impl Component for Status {
@@ -126,15 +134,17 @@ impl Component for Status {
     type Out = Request;
 
     fn mount(&self, view: &mut View) -> Task<Msg> {
+        let next = look();
         view.read();
-        look()
+        next
     }
 
     fn update(&self, view: &mut View, msg: Msg) -> Update<Msg, Request> {
         match msg {
             Msg::Look => {
+                let next = look();
                 view.read();
-                Update::task(look())
+                Update::task(next)
             }
             Msg::Tab(tab) => {
                 view.tab = tab;
@@ -340,6 +350,13 @@ mod tests {
     use dwindle_ui::runtime::Ui;
 
     use super::*;
+
+    #[tokio::test]
+    async fn a_change_before_the_wait_starts_still_counts() {
+        let change = next_change();
+        changes::notify(changes::Change::Lid);
+        tokio::time::timeout(Duration::from_secs(5), change).await.expect("the change was missed");
+    }
 
     #[test]
     fn a_service_says_if_it_has_failed() {

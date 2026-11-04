@@ -207,10 +207,7 @@ enum Msg {
 }
 
 fn look() -> Task<Msg> {
-    Task::future(async {
-        later("settings").await;
-        Msg::Look
-    })
+    later("settings", Msg::Look)
 }
 
 fn scan() -> Task<Msg> {

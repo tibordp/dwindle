@@ -249,10 +249,7 @@ fn change(work: impl FnOnce() -> io::Result<()> + Send + 'static) -> Task<Msg> {
 }
 
 fn look() -> Task<Msg> {
-    Task::future(async {
-        later("files").await;
-        Msg::Look
-    })
+    later("files", Msg::Look)
 }
 
 impl State {
@@ -297,7 +294,8 @@ impl Component for Files {
     type Out = Request;
 
     fn mount(&self, s: &mut State) -> Task<Msg> {
-        Task::batch([s.start(), look()])
+        let next = look();
+        Task::batch([s.start(), next])
     }
 
     fn update(&self, s: &mut State, msg: Msg) -> Update<Msg, Request> {

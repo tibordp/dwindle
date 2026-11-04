@@ -98,10 +98,7 @@ enum Msg {
 }
 
 fn look() -> Task<Msg> {
-    Task::future(async {
-        later("recovery").await;
-        Msg::Look
-    })
+    later("recovery", Msg::Look)
 }
 
 impl Component for Recovery {
@@ -110,15 +107,17 @@ impl Component for Recovery {
     type Out = Request;
 
     fn mount(&self, page: &mut Page) -> Task<Msg> {
+        let next = look();
         page.read();
-        look()
+        next
     }
 
     fn update(&self, page: &mut Page, msg: Msg) -> Update<Msg, Request> {
         match msg {
             Msg::Look => {
+                let next = look();
                 page.read();
-                return Update::task(look());
+                return Update::task(next);
             }
             Msg::Ask(what) => page.asking = Some(what),
             Msg::Dismiss => page.asking = None,

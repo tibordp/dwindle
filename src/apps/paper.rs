@@ -120,10 +120,7 @@ fn list() -> Task<Msg> {
 }
 
 fn look() -> Task<Msg> {
-    Task::future(async {
-        later("paper").await;
-        Msg::Look
-    })
+    later("paper", Msg::Look)
 }
 
 /// Where the newest job starts.
@@ -247,6 +244,7 @@ impl Component for Paper {
 
     /// The first picture is ready before anything shows, so that opening is one refresh.
     fn mount(&self, s: &mut State) -> Task<Msg> {
+        let next = look();
         s.there = store::path().is_some();
         s.pages = store::path().map(print::pages).unwrap_or_default();
         s.at = newest_job(&s.pages);
@@ -266,7 +264,7 @@ impl Component for Paper {
                 Err(e) => s.problem = Some(e.to_string()),
             }
         }
-        Task::batch([s.warm_next(), look()])
+        Task::batch([s.warm_next(), next])
     }
 
     fn phase(&self, s: &mut State, phase: Phase) -> Update<Msg, Request> {
@@ -280,8 +278,9 @@ impl Component for Paper {
     fn update(&self, s: &mut State, msg: Msg) -> Update<Msg, Request> {
         match msg {
             Msg::Look => {
+                let next = look();
                 s.there = store::path().is_some();
-                return Update::task(Task::batch([list(), look()]));
+                return Update::task(Task::batch([list(), next]));
             }
             Msg::Listed(pages) => {
                 if pages == s.pages {

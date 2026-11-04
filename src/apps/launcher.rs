@@ -42,10 +42,7 @@ enum Msg {
 }
 
 fn look() -> Task<Msg> {
-    Task::future(async {
-        later("launcher").await;
-        Msg::Look
-    })
+    later("launcher", Msg::Look)
 }
 
 impl Component for Launcher {
@@ -54,8 +51,9 @@ impl Component for Launcher {
     type Out = Request;
 
     fn mount(&self, clock: &mut Clock) -> Task<Msg> {
+        let next = look();
         clock.read();
-        look()
+        next
     }
 
     fn phase(&self, clock: &mut Clock, phase: Phase) -> Update<Msg, Request> {
@@ -68,8 +66,9 @@ impl Component for Launcher {
     fn update(&self, clock: &mut Clock, msg: Msg) -> Update<Msg, Request> {
         match msg {
             Msg::Look => {
+                let next = look();
                 clock.read();
-                Update::task(look())
+                Update::task(next)
             }
             Msg::Open(name) => Update::emit(Request::Open(name)),
         }

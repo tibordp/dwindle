@@ -70,10 +70,7 @@ fn borrow() -> Task<Msg> {
 }
 
 fn look() -> Task<Msg> {
-    Task::future(async {
-        later("trackpad").await;
-        Msg::Look
-    })
+    later("trackpad", Msg::Look)
 }
 
 fn usb_button(button: PadButton) -> usb::Button {
@@ -142,8 +139,9 @@ impl Component for Trackpad {
             }
             Msg::Borrowed(Err(e)) => s.problem = Some(e),
             Msg::Look => {
+                let next = look();
                 s.connected = s.hid.as_ref().is_some_and(|h| h.connected());
-                return Update::task(look());
+                return Update::task(next);
             }
         }
         Update::none()
