@@ -8,6 +8,7 @@ mod icon;
 mod icon_glyphs;
 pub(crate) mod layout;
 mod level;
+mod picture;
 mod select;
 mod sketchpad;
 mod trackpad;
@@ -23,6 +24,7 @@ pub use self::layout::{
     Align, Corner, Expand, Flex, Grid, Page, Panel, Rule, SLOP, Scroll, Space, Track, column, corner, expand, grid, page, panel, reveal, row, rule, scroll, space,
 };
 pub use self::level::{Meter, Slider, meter, slider};
+pub use self::picture::{Picture, PictureGesture, picture};
 pub use self::sketchpad::{Sketchpad, sketchpad};
 pub use self::trackpad::{Gesture, PadButton, Trackpad, trackpad};
 

@@ -95,6 +95,8 @@ fn services(runtime: tokio::runtime::Handle) -> Vec<Service> {
         Service::keyed("mdns-usb", || mdns::state(net::USB_IF), |state| mdns::serve(net::USB_IF, state)),
         Service::keyed("mdns-wifi", || mdns::state(wifi::IFNAME), |state| mdns::serve(wifi::IFNAME, state)),
         Service::keyed("sntp", sntp::server, sntp::keep_time),
+        #[cfg(feature = "apps")]
+        Service::keyed("print", dwindle::print::state, dwindle::print::serve),
         Service::once("panel", bring_up_panel).after("usb"),
         // A short press sleeps (and wakes from a quiet wake), a long one offers
         // the power menu. Very long, the hardware resets the device, however

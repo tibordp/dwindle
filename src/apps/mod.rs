@@ -12,6 +12,8 @@ mod launcher;
 #[cfg(all(feature = "apps", feature = "persistence"))]
 mod notes;
 #[cfg(feature = "apps")]
+mod paper;
+#[cfg(feature = "apps")]
 mod qr;
 #[cfg(not(feature = "persistence"))]
 mod recovery;
@@ -57,6 +59,8 @@ pub fn shell() -> Shell {
         App { name: "weather", label: "Weather", icon: Icon::PartlyCloudy { day: true }, root: Box::new(weather::root), asleep: Asleep::Repaint, hidden: Hidden::Stop, landscape: false },
         #[cfg(feature = "apps")]
         App { name: "files", label: "Files", icon: Icon::Folder, root: Box::new(files::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: false },
+        #[cfg(feature = "apps")]
+        App { name: crate::print::APP, label: "Paper", icon: Icon::Printer, root: Box::new(paper::root), asleep: Asleep::Repaint, hidden: Hidden::Stop, landscape: false },
         #[cfg(feature = "apps")]
         App { name: "trackpad", label: "Trackpad", icon: Icon::Mouse, root: Box::new(trackpad::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: true },
         #[cfg(feature = "apps")]

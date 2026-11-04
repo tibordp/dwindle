@@ -43,6 +43,9 @@ pub const TIME_ZONE: Key<Zone> = Key::new("/time/zone", Zone(Cow::Borrowed("UTC"
 #[cfg(feature = "apps")]
 pub const WEATHER_PLACE: Key<Option<super::Place>> = Key::new("/weather/place", None, "where the weather app shows the weather for: latitude, longitude and a name, or nowhere");
 
+#[cfg(feature = "apps")]
+pub const PRINT_ENABLED: Key<bool> = Key::new("/print/enabled", true, "whether it's a printer on the network, showing what's printed to it");
+
 pub const WIFI_ENABLED: Key<bool> = Key::new("/wifi/enabled", true, "whether the Wi-Fi radio is on");
 
 pub(super) static ALL: &[&dyn Entry] = &[
@@ -60,4 +63,6 @@ pub(super) static ALL: &[&dyn Entry] = &[
     &WIFI_PMK,
     #[cfg(feature = "apps")]
     &WEATHER_PLACE,
+    #[cfg(feature = "apps")]
+    &PRINT_ENABLED,
 ];

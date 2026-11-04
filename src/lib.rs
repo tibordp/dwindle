@@ -24,6 +24,8 @@ pub mod apps;
 pub mod changes;
 pub mod net;
 pub mod power;
+#[cfg(feature = "apps")]
+pub mod print;
 pub mod service;
 pub mod settings;
 pub mod store;

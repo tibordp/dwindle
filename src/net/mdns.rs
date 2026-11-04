@@ -3,15 +3,18 @@
 //! `ssh dwindle.local` works over Wi-Fi and USB alike. There's a responder per
 //! interface, which runs again whenever its [`State`] changes, and says so.
 //!
-//! It only answers for the address. There's no probing for a name someone else
-//! on the network has, and no service records.
+//! It also answers for whatever's [`advertise`]d, as DNS-SD has it (RFC 6763).
+//!
+//! There's no probing for a name someone else on the network has.
 
 use std::net::{Ipv4Addr, SocketAddrV4};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
 
+use crate::changes::{self, Change};
 use crate::log;
 use crate::net;
 
@@ -19,7 +22,10 @@ const PORT: u16 = 5353;
 const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
 
 const TYPE_A: u16 = 1;
+const TYPE_PTR: u16 = 12;
+const TYPE_TXT: u16 = 16;
 const TYPE_AAAA: u16 = 28;
+const TYPE_SRV: u16 = 33;
 const TYPE_NSEC: u16 = 47;
 const TYPE_ANY: u16 = 255;
 const CLASS_IN: u16 = 1;
@@ -33,6 +39,49 @@ const TTL: u32 = 120;
 /// For an asker that isn't mDNS proper, as the RFC asks.
 const LEGACY_TTL: u32 = 10;
 
+/// Where everything's advertised to be found: the list every service gets asked for.
+const SERVICES_NAME: &str = "_services._dns-sd._udp.local";
+
+/// Something on offer, on this host.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Service {
+    /// What it's called, as people see it. A dot in this wouldn't survive.
+    pub instance: String,
+    /// Like `_ipp._tcp`.
+    pub kind: &'static str,
+    /// Others it can be asked for as, like `_universal`.
+    pub subtypes: &'static [&'static str],
+    pub port: u16,
+    /// `key=value` lines.
+    pub txt: Vec<String>,
+}
+
+static SERVICES: Mutex<Vec<Service>> = Mutex::new(Vec::new());
+
+fn services() -> Vec<Service> {
+    SERVICES.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Offers this until what's returned goes away.
+pub fn advertise(service: Service) -> Advertised {
+    SERVICES.lock().unwrap_or_else(|e| e.into_inner()).push(service.clone());
+    changes::notify(Change::Services);
+    Advertised(service)
+}
+
+pub struct Advertised(Service);
+
+impl Drop for Advertised {
+    fn drop(&mut self) {
+        let mut list = SERVICES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = list.iter().position(|s| *s == self.0) {
+            list.remove(at);
+        }
+        drop(list);
+        changes::notify(Change::Services);
+    }
+}
+
 /// What a responder depends on; it starts again when this changes.
 #[derive(Clone, PartialEq)]
 pub struct State {
@@ -41,18 +90,19 @@ pub struct State {
     /// socket knows nothing of.
     interface: u32,
     hostname: String,
+    services: Vec<Service>,
 }
 
 /// What a responder on `ifname` would answer with, if it has an address.
 pub fn state(ifname: &str) -> Option<State> {
-    net::address(ifname).map(|ip| State { ip, interface: net::interface_index(ifname), hostname: net::hostname() })
+    net::address(ifname).map(|ip| State { ip, interface: net::interface_index(ifname), hostname: net::hostname(), services: services() })
 }
 
 /// Answers on `ifname`, for as long as `state` is true of it.
 pub async fn serve(ifname: &'static str, state: State) -> std::io::Result<()> {
     let socket = open(ifname, state.ip)?;
     log!("mdns: {}.local is {} on {ifname}", state.hostname, state.ip);
-    answer(&socket, &state.hostname, state.ip).await
+    answer(&socket, &state).await
 }
 
 fn open(ifname: &str, ip: Ipv4Addr) -> std::io::Result<UdpSocket> {
@@ -68,11 +118,12 @@ fn open(ifname: &str, ip: Ipv4Addr) -> std::io::Result<UdpSocket> {
     UdpSocket::from_std(socket.into())
 }
 
-/// Announces the name, as an address changing or the name itself needs, then
-/// answers questions.
-async fn answer(socket: &UdpSocket, hostname: &str, ip: Ipv4Addr) -> std::io::Result<()> {
+/// Announces the name and what's on offer, as an address changing or the name itself
+/// needs, then answers questions.
+async fn answer(socket: &UdpSocket, state: &State) -> std::io::Result<()> {
     let group = SocketAddrV4::new(GROUP, PORT);
-    let announcement = address_record(hostname, ip);
+    let (hostname, ip) = (state.hostname.as_str(), state.ip);
+    let announcement = announcement(state);
     socket.send_to(&announcement, group).await?;
     let mut again = Box::pin(tokio::time::sleep(Duration::from_secs(1)));
     let mut announced = false;
@@ -86,7 +137,7 @@ async fn answer(socket: &UdpSocket, hostname: &str, ip: Ipv4Addr) -> std::io::Re
             }
             got = socket.recv_from(&mut buf) => got?,
         };
-        if let Some(reply) = respond(&buf[..n], hostname, ip, from.port()) {
+        if let Some(reply) = respond(&buf[..n], hostname, ip, &state.services, from.port()) {
             if reply.unicast {
                 socket.send_to(&reply.packet, from).await?;
             } else {
@@ -158,6 +209,131 @@ fn header(id: u16, questions: u16, answers: u16) -> Vec<u8> {
     out
 }
 
+/// `name` with `.local` already in it, as DNS writes a name.
+fn encode_full_name(labels: &[&str]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for label in labels {
+        out.push(label.len().min(63) as u8);
+        out.extend_from_slice(&label.as_bytes()[..label.len().min(63)]);
+    }
+    out.push(0);
+    out
+}
+
+impl Service {
+    /// The labels of `_ipp._tcp`, with `.local` after them.
+    fn kind_labels(&self) -> Vec<&str> {
+        self.kind.split('.').chain(["local"]).collect()
+    }
+
+    fn kind_name(&self) -> String {
+        format!("{}.local", self.kind)
+    }
+
+    fn instance_name(&self) -> String {
+        format!("{}.{}.local", self.instance.to_ascii_lowercase(), self.kind)
+    }
+
+    fn encoded_instance(&self) -> Vec<u8> {
+        let mut labels = vec![self.instance.as_str()];
+        labels.extend(self.kind_labels());
+        encode_full_name(&labels)
+    }
+
+    fn ptr(&self, out: &mut Vec<u8>, name: &[u8]) {
+        record(out, name, TYPE_PTR, CLASS_IN, TTL, &self.encoded_instance());
+    }
+
+    fn srv(&self, out: &mut Vec<u8>, hostname: &str) {
+        let mut data = vec![0, 0, 0, 0];
+        data.extend_from_slice(&self.port.to_be_bytes());
+        data.extend_from_slice(&encode_name(hostname));
+        record(out, &self.encoded_instance(), TYPE_SRV, CLASS_IN | TOP_BIT, TTL, &data);
+    }
+
+    fn txt(&self, out: &mut Vec<u8>) {
+        let mut data = Vec::new();
+        for line in &self.txt {
+            data.push(line.len().min(255) as u8);
+            data.extend_from_slice(&line.as_bytes()[..line.len().min(255)]);
+        }
+        if data.is_empty() {
+            data.push(0);
+        }
+        record(out, &self.encoded_instance(), TYPE_TXT, CLASS_IN | TOP_BIT, TTL, &data);
+    }
+}
+
+/// A message with these many records in the answers, and these many more after them.
+fn message(answers: u16, additional: u16, records: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(12 + records.len());
+    for field in [0, FLAGS_ANSWER, 0, answers, 0, additional] {
+        out.extend_from_slice(&field.to_be_bytes());
+    }
+    out.extend_from_slice(records);
+    out
+}
+
+/// A message saying all there is to say, unasked.
+fn announcement(state: &State) -> Vec<u8> {
+    let mut records = Vec::new();
+    let mut count = 1;
+    record(&mut records, &encode_name(&state.hostname), TYPE_A, CLASS_IN | TOP_BIT, TTL, &state.ip.octets());
+    for service in &state.services {
+        service.ptr(&mut records, &encode_full_name(&service.kind_labels()));
+        service.srv(&mut records, &state.hostname);
+        service.txt(&mut records);
+        count += 3;
+    }
+    message(count, 0, &records)
+}
+
+/// What a question about `name` gets from what's on offer: answers, and what the asker
+/// will want next, each with how many records.
+#[derive(Default)]
+struct ServiceAnswers {
+    answers: Vec<u8>,
+    answered: u16,
+    extra: Vec<u8>,
+    extras: u16,
+}
+
+impl ServiceAnswers {
+    fn look(&mut self, name: &str, kind: u16, hostname: &str, ip: Ipv4Addr, services: &[Service]) {
+        for service in services {
+            let as_subtype = |subtype: &&str| name == format!("{}._sub.{}", subtype.to_ascii_lowercase(), service.kind_name());
+            if matches!(kind, TYPE_PTR | TYPE_ANY) && name == SERVICES_NAME {
+                let kind_name = encode_full_name(&service.kind_labels());
+                record(&mut self.answers, &encode_full_name(&["_services", "_dns-sd", "_udp", "local"]), TYPE_PTR, CLASS_IN, TTL, &kind_name);
+                self.answered += 1;
+            } else if matches!(kind, TYPE_PTR | TYPE_ANY) && (name == service.kind_name() || service.subtypes.iter().any(|s| as_subtype(&s))) {
+                let mut labels: Vec<&str> = Vec::new();
+                if let Some(subtype) = service.subtypes.iter().find(|s| as_subtype(s)) {
+                    labels.extend([*subtype, "_sub"]);
+                }
+                labels.extend(service.kind_labels());
+                service.ptr(&mut self.answers, &encode_full_name(&labels));
+                self.answered += 1;
+                service.srv(&mut self.extra, hostname);
+                service.txt(&mut self.extra);
+                record(&mut self.extra, &encode_name(hostname), TYPE_A, CLASS_IN | TOP_BIT, TTL, &ip.octets());
+                self.extras += 3;
+            } else if name == service.instance_name() {
+                if matches!(kind, TYPE_SRV | TYPE_ANY) {
+                    service.srv(&mut self.answers, hostname);
+                    self.answered += 1;
+                    record(&mut self.extra, &encode_name(hostname), TYPE_A, CLASS_IN | TOP_BIT, TTL, &ip.octets());
+                    self.extras += 1;
+                }
+                if matches!(kind, TYPE_TXT | TYPE_ANY) {
+                    service.txt(&mut self.answers);
+                    self.answered += 1;
+                }
+            }
+        }
+    }
+}
+
 /// A message saying that this is the name's address.
 fn address_record(hostname: &str, ip: Ipv4Addr) -> Vec<u8> {
     let mut out = header(0, 0, 1);
@@ -180,7 +356,7 @@ fn no_ipv6_record(hostname: &str) -> Vec<u8> {
 /// The answer to a message, if it's a question about this name. `port` is where
 /// it came from: an asker not on the mDNS port is an ordinary DNS client, who
 /// gets its question echoed and is answered directly.
-fn respond(packet: &[u8], hostname: &str, ip: Ipv4Addr, port: u16) -> Option<Reply> {
+fn respond(packet: &[u8], hostname: &str, ip: Ipv4Addr, services: &[Service], port: u16) -> Option<Reply> {
     let word = |at: usize| Some(u16::from_be_bytes([*packet.get(at)?, *packet.get(at + 1)?]));
     let id = word(0)?;
     // A question, of the standard kind.
@@ -188,15 +364,25 @@ fn respond(packet: &[u8], hostname: &str, ip: Ipv4Addr, port: u16) -> Option<Rep
         return None;
     }
     let wanted = format!("{}.local", hostname.to_ascii_lowercase());
+    let legacy = port != PORT;
+    let mut found = ServiceAnswers::default();
+    let mut all_unicast = true;
     let mut at = 12;
     for _ in 0..word(4)? {
         let (name, after) = decode_name(packet, at)?;
         let (kind, class) = (word(after)?, word(after + 2)?);
         at = after + 4;
-        if name != wanted || class & !TOP_BIT != CLASS_IN {
+        if class & !TOP_BIT != CLASS_IN {
             continue;
         }
-        let legacy = port != PORT;
+        // Something on offer, which an ordinary DNS client isn't going to be looking for.
+        if name != wanted {
+            if !legacy {
+                found.look(&name, kind, hostname, ip, services);
+                all_unicast &= class & TOP_BIT != 0;
+            }
+            continue;
+        }
         let unicast = legacy || class & TOP_BIT != 0;
         let packet = match kind {
             TYPE_A | TYPE_ANY if legacy => {
@@ -214,7 +400,10 @@ fn respond(packet: &[u8], hostname: &str, ip: Ipv4Addr, port: u16) -> Option<Rep
         };
         return Some(Reply { packet, unicast });
     }
-    None
+    (found.answered > 0).then(|| Reply {
+        packet: message(found.answered, found.extras, &[found.answers, found.extra].concat()),
+        unicast: all_unicast,
+    })
 }
 
 #[cfg(test)]
@@ -239,7 +428,83 @@ mod tests {
     }
 
     fn ask(packet: &[u8]) -> Option<Reply> {
-        respond(packet, "dwindle", IP, PORT)
+        respond(packet, "dwindle", IP, &[], PORT)
+    }
+
+    fn printer() -> Service {
+        Service { instance: "Dwindle".into(), kind: "_ipp._tcp", subtypes: &["_universal"], port: 631, txt: vec!["rp=ipp/print".into(), "pdl=image/urf".into()] }
+    }
+
+    fn ask_printer(packet: &[u8]) -> Option<Reply> {
+        respond(packet, "dwindle", IP, &[printer()], PORT)
+    }
+
+    fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack.windows(needle.len()).any(|w| w == needle)
+    }
+
+    #[test]
+    fn asked_for_the_kind_of_service_it_says_all_about_it() {
+        for name in ["_ipp._tcp.local", "_universal._sub._ipp._tcp.local", "_IPP._tcp.LOCAL"] {
+            let reply = ask_printer(&query(name, TYPE_PTR, CLASS_IN)).unwrap();
+            let p = reply.packet;
+            assert_eq!(p[6..8], [0, 1], "{name}: an answer");
+            assert_eq!(p[10..12], [0, 3], "{name}: SRV, TXT, A after it");
+            assert!(contains(&p, b"\x07Dwindle\x04_ipp\x04_tcp\x05local\0"), "{name}");
+            assert!(contains(&p, b"\x0crp=ipp/print"), "{name}");
+            assert!(contains(&p, &[0, 0, 0, 0, 2, 0x77]), "{name}: priority, weight, port 631");
+        }
+    }
+
+    #[test]
+    fn asked_by_its_own_name_it_says_where_and_what() {
+        let srv = ask_printer(&query("dwindle._ipp._tcp.local", TYPE_SRV, CLASS_IN)).unwrap().packet;
+        assert_eq!(srv[6..8], [0, 1]);
+        let txt = ask_printer(&query("Dwindle._ipp._tcp.local", TYPE_TXT, CLASS_IN)).unwrap().packet;
+        assert!(contains(&txt, b"\x0dpdl=image/urf"));
+    }
+
+    #[test]
+    fn asked_what_there_is_it_names_the_kinds() {
+        let p = ask_printer(&query(SERVICES_NAME, TYPE_PTR, CLASS_IN)).unwrap().packet;
+        assert!(contains(&p, b"\x04_ipp\x04_tcp\x05local\0"));
+    }
+
+    #[test]
+    fn with_nothing_on_offer_or_not_asked_for_it_stays_quiet() {
+        assert!(ask(&query("_ipp._tcp.local", TYPE_PTR, CLASS_IN)).is_none());
+        assert!(ask_printer(&query("_http._tcp.local", TYPE_PTR, CLASS_IN)).is_none());
+        assert!(respond(&query("_ipp._tcp.local", TYPE_PTR, CLASS_IN), "dwindle", IP, &[printer()], 40000).is_none());
+    }
+
+    #[test]
+    fn several_questions_get_all_their_answers_and_a_unicast_one_only_if_all_are() {
+        let mut p = query("_ipp._tcp.local", TYPE_PTR, CLASS_IN);
+        p[5] = 2;
+        for label in ["_ipp", "_tcp", "local"] {
+            p.push(label.len() as u8);
+            p.extend_from_slice(label.as_bytes());
+        }
+        p.push(0);
+        p.extend_from_slice(&TYPE_PTR.to_be_bytes());
+        p.extend_from_slice(&(CLASS_IN | TOP_BIT).to_be_bytes());
+        let reply = ask_printer(&p).unwrap();
+        assert_eq!(reply.packet[6..8], [0, 2]);
+        assert!(!reply.unicast);
+    }
+
+    #[test]
+    fn nonsense_about_a_service_does_not_upset_it_either() {
+        let good = query("_universal._sub._ipp._tcp.local", TYPE_PTR, CLASS_IN);
+        for n in 0..good.len() {
+            let _ = ask_printer(&good[..n]);
+        }
+    }
+
+    #[test]
+    fn the_announcement_counts_what_it_holds() {
+        let state = State { ip: IP, interface: 1, hostname: "dwindle".into(), services: vec![printer()] };
+        assert_eq!(announcement(&state)[6..8], [0, 4]);
     }
 
     #[test]
@@ -258,7 +523,7 @@ mod tests {
     #[test]
     fn a_name_is_matched_whatever_its_case() {
         assert!(ask(&query("DWINDLE.Local", TYPE_A, CLASS_IN)).is_some());
-        assert!(respond(&query("dwindle.local", TYPE_A, CLASS_IN), "DWINDLE", IP, PORT).is_some());
+        assert!(respond(&query("dwindle.local", TYPE_A, CLASS_IN), "DWINDLE", IP, &[], PORT).is_some());
     }
 
     #[test]
@@ -290,7 +555,7 @@ mod tests {
 
     #[test]
     fn an_ordinary_dns_client_gets_its_question_back_and_a_direct_answer() {
-        let reply = respond(&query("dwindle.local", TYPE_A, CLASS_IN), "dwindle", IP, 40000).unwrap();
+        let reply = respond(&query("dwindle.local", TYPE_A, CLASS_IN), "dwindle", IP, &[], 40000).unwrap();
         assert!(reply.unicast);
         let p = reply.packet;
         assert_eq!(p[..2], [0x12, 0x34], "its id");

@@ -64,6 +64,99 @@ impl Surface {
         }
     }
 
+    /// `rect` of this as a surface `width` by `height`. Going smaller, each pixel is the
+    /// average of those it covers; going bigger, they're blended, which suits text.
+    ///
+    /// This takes a whole page on a CPU with no division instruction, so where things fall
+    /// is worked out once for each row and column, and nothing per pixel divides.
+    pub fn scaled(&self, rect: Rect, width: i32, height: i32) -> Surface {
+        let rect = rect.intersect(&self.bounds());
+        let mut out = Surface::new(width.max(1), height.max(1), 255);
+        if rect.is_empty() {
+            return out;
+        }
+        if rect.w == out.width && rect.h == out.height {
+            out.copy_rect(self, rect, Point::default());
+        } else if rect.w >= out.width && rect.h >= out.height {
+            self.shrink_into(rect, &mut out);
+        } else {
+            self.blend_into(rect, &mut out);
+        }
+        out
+    }
+
+    /// The source row `y` of `rect`.
+    fn row_of(&self, rect: Rect, y: i32) -> &[Grey] {
+        let at = ((y + rect.y) * self.width + rect.x) as usize;
+        &self.pixels[at..at + rect.w as usize]
+    }
+
+    fn shrink_into(&self, rect: Rect, out: &mut Surface) {
+        let spans = |from: i32, to: i32| -> Vec<(usize, usize)> {
+            let (from, to) = (i64::from(from), i64::from(to));
+            (0..to)
+                .map(|i| {
+                    let start = i * from / to;
+                    (start as usize, ((i + 1) * from / to).max(start + 1) as usize)
+                })
+                .collect()
+        };
+        let columns = spans(rect.w, out.width);
+        let rows = spans(rect.h, out.height);
+        let mut sums = vec![0u32; columns.len()];
+        // What to multiply each column's sum by, in 65536ths, for each height a row can
+        // have: there are only ever two of those.
+        let mut scales: Vec<(usize, Vec<u32>)> = Vec::with_capacity(2);
+        let width = out.width as usize;
+        for (y, &(top, bottom)) in rows.iter().enumerate() {
+            sums.fill(0);
+            for row in top..bottom {
+                let line = self.row_of(rect, row as i32);
+                for (sum, &(left, right)) in sums.iter_mut().zip(&columns) {
+                    *sum += line[left..right].iter().map(|p| u32::from(*p)).sum::<u32>();
+                }
+            }
+            let high = bottom - top;
+            let at = scales.iter().position(|(h, _)| *h == high).unwrap_or_else(|| {
+                // Rounded up, or white comes out a shade off.
+                scales.push((high, columns.iter().map(|&(left, right)| 65536u32.div_ceil(((right - left) * high) as u32)).collect()));
+                scales.len() - 1
+            });
+            let target = &mut out.pixels[y * width..(y + 1) * width];
+            for ((pixel, sum), scale) in target.iter_mut().zip(&sums).zip(&scales[at].1) {
+                // A huge area could overflow, which a lower precision copes with.
+                *pixel = ((u64::from(*sum) * u64::from(*scale)) >> 16).min(255) as Grey;
+            }
+        }
+    }
+
+    fn blend_into(&self, rect: Rect, out: &mut Surface) {
+        // Where a pixel's middle falls: the source pixel before it, the one after, and how
+        // far between them in 256ths.
+        let places = |from: i32, to: i32| -> Vec<(usize, usize, u32)> {
+            let (from, to) = (i64::from(from), i64::from(to));
+            (0..to)
+                .map(|i| {
+                    let place = ((2 * i + 1) * from * 128 / to - 128).clamp(0, (from - 1) * 256);
+                    let (before, between) = (place / 256, place % 256);
+                    (before as usize, (before + 1).min(from - 1) as usize, between as u32)
+                })
+                .collect()
+        };
+        let columns = places(rect.w, out.width);
+        let rows = places(rect.h, out.height);
+        let width = out.width as usize;
+        for (y, &(top, bottom, down)) in rows.iter().enumerate() {
+            let (upper, lower) = (self.row_of(rect, top as i32), self.row_of(rect, bottom as i32));
+            let target = &mut out.pixels[y * width..(y + 1) * width];
+            for (pixel, &(left, right, across)) in target.iter_mut().zip(&columns) {
+                let over = u32::from(upper[left]) * (256 - across) + u32::from(upper[right]) * across;
+                let under = u32::from(lower[left]) * (256 - across) + u32::from(lower[right]) * across;
+                *pixel = ((over * (256 - down) + under * down) >> 16) as Grey;
+            }
+        }
+    }
+
     /// Copies `rect` here from `src`, which is this surface turned on its side: as wide
     /// as this is tall, with this one's top edge on its right.
     pub fn copy_landscape(&mut self, src: &Surface, rect: Rect) {
@@ -297,6 +390,65 @@ impl Painter<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scaling_down_averages_what_each_pixel_covers() {
+        let mut big = Surface::new(40, 20, 0);
+        big.painter().fill_rect(Rect::new(20, 0, 20, 20), 200);
+        let small = big.scaled(big.bounds(), 10, 5);
+        assert_eq!((small.width, small.height), (10, 5));
+        assert_eq!((small.get(0, 0), small.get(9, 4)), (0, 200));
+        let half = big.scaled(Rect::new(18, 0, 4, 4), 2, 2);
+        assert_eq!((half.get(0, 0), half.get(1, 0)), (0, 200));
+    }
+
+    #[test]
+    fn scaling_to_the_same_size_is_an_exact_copy_of_that_part() {
+        let mut s = Surface::new(4, 4, 9);
+        s.painter().fill_rect(Rect::new(1, 1, 1, 1), 200);
+        let part = s.scaled(Rect::new(1, 1, 2, 2), 2, 2);
+        assert_eq!(part.pixels, [200, 9, 9, 9]);
+    }
+
+    #[test]
+    fn white_stays_white_and_black_black_at_any_size() {
+        for (w, h) in [(1072, 1448), (1023, 1448), (7, 3), (1, 1), (333, 77)] {
+            let white = Surface::new(2480, 3508, 255).scaled(Rect::new(0, 0, 2480, 3508), w, h);
+            assert!(white.pixels.iter().all(|p| *p == 255), "{w}x{h}");
+            let black = Surface::new(2480, 3508, 0).scaled(Rect::new(0, 0, 2480, 3508), w, h);
+            assert!(black.pixels.iter().all(|p| *p == 0), "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn shrinking_averages_even_when_it_isnt_a_whole_number_of_times() {
+        // Three source pixels to two: 0 and 30 become 0 and 15, or thereabouts.
+        let mut s = Surface::new(3, 1, 0);
+        s.pixels.copy_from_slice(&[0, 0, 30]);
+        let out = s.scaled(s.bounds(), 2, 1);
+        assert_eq!(out.pixels[0], 0);
+        assert!(out.pixels[1] >= 14 && out.pixels[1] <= 16, "{}", out.pixels[1]);
+    }
+
+    #[test]
+    fn scaling_up_blends_and_stays_in_range() {
+        let mut two = Surface::new(2, 1, 0);
+        two.pixels[1] = 200;
+        let big = two.scaled(two.bounds(), 8, 4);
+        assert_eq!((big.width, big.height), (8, 4));
+        assert_eq!(big.get(0, 0), 0);
+        assert_eq!(big.get(7, 3), 200);
+        assert!(big.get(3, 0) > 0 && big.get(3, 0) < 200);
+        let flat = Surface::new(3, 3, 77).scaled(Rect::new(1, 1, 1, 1), 5, 5);
+        assert_eq!(flat.get(4, 4), 77);
+    }
+
+    #[test]
+    fn scaling_outside_the_surface_is_only_paper() {
+        let s = Surface::new(3, 3, 0);
+        assert_eq!(s.scaled(Rect::new(50, 50, 5, 5), 2, 2).get(0, 0), 255);
+        assert_eq!((s.scaled(s.bounds(), 0, 0).width, s.scaled(s.bounds(), 0, 0).height), (1, 1));
+    }
 
     #[test]
     fn rectangles_stay_inside_the_clip() {

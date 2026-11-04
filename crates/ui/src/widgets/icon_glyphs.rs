@@ -37,6 +37,7 @@ pub const PENCIL: char = '\u{eb04}';
 pub const PLAYER_PLAY: char = '\u{ed46}';
 pub const PLUS: char = '\u{eb0b}';
 pub const POWER: char = '\u{eb0d}';
+pub const PRINTER: char = '\u{eb0e}';
 pub const QRCODE: char = '\u{eb11}';
 pub const REFRESH: char = '\u{eb13}';
 pub const SEARCH: char = '\u{eb1c}';

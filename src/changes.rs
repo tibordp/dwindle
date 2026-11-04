@@ -18,6 +18,10 @@ pub enum Change {
     Usb,
     /// The user store came or went.
     Store,
+    /// What's offered on the network changed.
+    Services,
+    /// A printed page arrived.
+    Printed,
     /// Wi-Fi's status.
     Wifi,
     /// What the device is called.

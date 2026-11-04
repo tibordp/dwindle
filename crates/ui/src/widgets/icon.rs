@@ -40,6 +40,7 @@ pub enum Icon {
     File,
     Clipboard,
     Eye,
+    Printer,
     Tag,
     Battery,
     Usb,
@@ -105,6 +106,7 @@ impl Icon {
             Icon::File => glyphs::FILE,
             Icon::Clipboard => glyphs::CLIPBOARD,
             Icon::Eye => glyphs::EYE,
+            Icon::Printer => glyphs::PRINTER,
             Icon::Tag => glyphs::TAG,
             Icon::Battery => glyphs::BATTERY_2,
             Icon::Usb => glyphs::USB,
@@ -327,15 +329,24 @@ pub struct IconButton<M> {
     small: bool,
     enabled: bool,
     height: Option<i32>,
+    instant: bool,
 }
 
 pub fn icon_button<M: Clone + Send + 'static>(icon: Icon) -> IconButton<M> {
-    IconButton { icon, on_press: None, lit: false, small: false, enabled: true, height: None }
+    IconButton { icon, on_press: None, lit: false, small: false, enabled: true, height: None, instant: false }
 }
 
 impl<M: Clone + Send + 'static> IconButton<M> {
     pub fn on_press(mut self, msg: M) -> Self {
         self.on_press = Some(msg);
+        self
+    }
+
+    /// Being pressed doesn't show: for one whose press replaces the screen right after. A
+    /// full refresh has to wait for what's on its way to the panel, and showing a press and
+    /// then showing it let go would be most of the wait.
+    pub fn instant(mut self) -> Self {
+        self.instant = true;
         self
     }
 
@@ -383,7 +394,7 @@ impl<M: Clone + Send + 'static> Widget<M> for IconButton<M> {
     fn paint(&self, tree: &Tree, cx: &mut PaintCx, p: &mut Painter) {
         let press: &Press = tree.state();
         let r = Rect::new(0, 0, tree.size.w, tree.size.h);
-        let (fill, ink) = colours(press.shown, self.lit && self.live());
+        let (fill, ink) = colours(press.shown && !self.instant, self.lit && self.live());
         let (border, ink) = if self.live() { (theme::INK, ink) } else { (theme::MID, theme::MID) };
         p.fill_rounded(r, theme::RADIUS, fill);
         p.stroke_rounded(r, theme::RADIUS, if cx.shows_focus(tree.id) { theme::FOCUS } else { theme::BORDER }, border);
@@ -400,5 +411,32 @@ impl<M: Clone + Send + 'static> Widget<M> for IconButton<M> {
             cx.publish(msg.clone());
         }
         status
+    }
+}
+
+#[cfg(test)]
+mod press_tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::input::{Touch, TouchPhase};
+    use crate::runtime::Ui;
+
+    /// What goes to the panel for a press, and whether it did what it's for.
+    fn pressed(button: IconButton<u8>) -> (usize, Vec<u8>) {
+        let mut ui = Ui::new(button.on_press(7).into(), 100, 100);
+        ui.render();
+        let mut updates = 0;
+        for (phase, at) in [(TouchPhase::Down, 10), (TouchPhase::Up, 20)] {
+            ui.touch(Touch { finger: 1, at: Point::new(5, 5), phase }, Duration::from_millis(at));
+            updates += ui.render().len();
+        }
+        (updates, ui.output())
+    }
+
+    #[test]
+    fn a_press_shows_unless_its_instant() {
+        assert_eq!(pressed(icon_button(Icon::Back)), (2, vec![7]));
+        assert_eq!(pressed(icon_button(Icon::Back).instant()), (0, vec![7]));
     }
 }

@@ -44,6 +44,7 @@ pencil
 player-play
 plus
 power
+printer
 qrcode
 refresh
 search

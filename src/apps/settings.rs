@@ -99,6 +99,8 @@ enum Page {
     Edit(Field),
     Device,
     Usb,
+    #[cfg(feature = "apps")]
+    Printer,
 }
 
 /// A network in range, as many APs as have its name reduced to the strongest.
@@ -184,6 +186,8 @@ enum Msg {
     SetUsb(usb::Mode),
     AskedUsb(usb::Mode),
     SetUsbDone(Result<(), String>),
+    #[cfg(feature = "apps")]
+    PrintOn(bool),
 }
 
 fn look() -> Task<Msg> {
@@ -316,6 +320,10 @@ impl Component for Settings {
                     })
                 }));
             }
+            #[cfg(feature = "apps")]
+            Msg::PrintOn(on) => {
+                settings::set(&keys::PRINT_ENABLED, on);
+            }
             Msg::SetUsbDone(result) => {
                 if let Err(e) = result {
                     s.asking = Some(Asking::Problem(format!("Couldn't change USB: {e}")));
@@ -340,6 +348,8 @@ impl Component for Settings {
             Page::Edit(field) => (field.title().to_owned(), edit_page(s, *field)),
             Page::Device => ("Device".to_owned(), device_page()),
             Page::Usb => ("USB".to_owned(), usb_page()),
+            #[cfg(feature = "apps")]
+            Page::Printer => ("Printer".to_owned(), printer_page()),
         };
         let heading = TextStyle::new(FontClass::Sans, theme::LARGE).bold();
         let header: Element<Msg> = if s.stack.is_empty() {
@@ -379,6 +389,8 @@ fn root_page() -> Element<Msg> {
         entry(Icon::Clock, "Time", clock::format_local(clock::now()), Page::Time),
         entry(Icon::Tablet, "Device", net::hostname(), Page::Device),
         entry(Icon::Usb, "USB", usb_title(usb::active()).to_owned(), Page::Usb),
+        #[cfg(feature = "apps")]
+        entry(Icon::Printer, "Printer", if settings::get(&keys::PRINT_ENABLED) { "on".to_owned() } else { "off".to_owned() }, Page::Printer),
     ])
 }
 
@@ -416,6 +428,17 @@ fn usb_page() -> Element<Msg> {
         choice(usb::Mode::Serial, "the shell, over a serial port"),
         choice(usb::Mode::Charge, "nothing for a computer to see"),
     ]))
+}
+
+#[cfg(feature = "apps")]
+fn printer_page() -> Element<Msg> {
+    let on = settings::get(&keys::PRINT_ENABLED);
+    let said = if on {
+        format!("Anything on this network can print to {} while it's awake. Pages show up in Paper.", net::hostname())
+    } else {
+        "Nothing can print to it, and it isn't offered to anything on this network.".to_owned()
+    };
+    column([checkbox("Printer", on).on_toggle(Msg::PrintOn).into(), text(said).into()]).spacing(theme::SPACE_M).into()
 }
 
 fn wifi_page(s: &State) -> Element<Msg> {
@@ -573,4 +596,31 @@ pub fn root() -> Element<Request> {
 #[cfg(not(feature = "persistence"))]
 pub fn wifi_root() -> Element<Request> {
     component(Settings { start: Some(Page::Wifi) })
+}
+
+#[cfg(all(test, feature = "apps"))]
+mod tests {
+    use dwindle_ui::runtime::Ui;
+
+    use super::*;
+
+    /// Writes how the printer's page looks as PGM files where `SETTINGS_SCREENS` says, to
+    /// look at: `cargo test --lib -- --ignored settings_screens`.
+    #[test]
+    #[ignore]
+    fn settings_screens() {
+        let dir = std::env::var("SETTINGS_SCREENS").unwrap();
+        let save = |name: &str, s: State| {
+            let mut ui = Ui::new(Settings { start: None }.view(&s), 1072, 1448);
+            ui.render();
+            let frame = ui.frame();
+            let mut out = format!("P5\n{} {}\n255\n", frame.width, frame.height).into_bytes();
+            for y in 0..frame.height {
+                out.extend((0..frame.width).map(|x| frame.get(x, y)));
+            }
+            std::fs::write(format!("{dir}/{name}.pgm"), out).unwrap();
+        };
+        save("root", State::default());
+        save("printer", State { stack: vec![Page::Printer], ..State::default() });
+    }
 }
