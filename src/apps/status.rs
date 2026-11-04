@@ -1,18 +1,22 @@
-//! The status page: time, battery, USB, Wi-Fi, frontlight and CPU, then
-//! the tail of the log. Looks again every half minute, and as soon as what
-//! it shows changes.
+//! The status page: what the device, its battery, its network and its services are up to,
+//! and the tail of the log, a tab each. Only the tab showing is looked at: every half
+//! minute, and as soon as what it shows changes.
 
+use std::path::Path;
 use std::time::Duration;
 
 use dwindle_ui::component::{Component, Task, Update, component};
 use dwindle_ui::text::{FontClass, TextStyle};
 use dwindle_ui::theme;
 use dwindle_ui::widget::Element;
-use dwindle_ui::widgets::{column, expand, rule, tail, text};
+use dwindle_ui::widgets::{chart, column, expand, facts, page, rule, scroll, tabs, tail, text};
 use tokio::sync::broadcast::error::RecvError;
 
+use super::size_text;
+use crate::power::history::{self, Slept};
+use crate::service::{self, State};
 use crate::ui::Request;
-use crate::{changes, net::{self, wifi}, power::{self, backlight}, sys::clock, usb};
+use crate::{changes, net::{self, wifi}, power::{self, backlight}, store, sys::{self, clock}, usb};
 
 /// Changes tend to come in bursts (USB coming up is a link, an address
 /// and a charger change); wait this long for the rest before looking.
@@ -23,18 +27,49 @@ const LOG_LINES: usize = 60;
 /// Which binary this is, to be told from across the room.
 const TITLE: &str = if cfg!(feature = "persistence") { "dwindle" } else { "RECOVERY" };
 
+const TABS: [&str; 5] = ["Device", "Power", "Network", "Services", "Log"];
+const DEVICE: usize = 0;
+const POWER: usize = 1;
+const NETWORK: usize = 2;
+const SERVICES: usize = 3;
+const LOG: usize = 4;
+
+/// The battery chart: half an hour a step, two days in all.
+const CHART_STEP: i64 = 1800;
+const CHART_STEPS: usize = (history::KEPT / CHART_STEP) as usize;
+const CHART_HEIGHT: i32 = 300;
+/// How much of the battery the chart's height stands for at the least, so that a flat
+/// day looks flat.
+const CHART_LEAST: f32 = 20.0;
+/// Shorter sleeps aren't worth working out a current for: the fuel gauge moves in jumps.
+const SLEEP_WORTH_MEASURING: Duration = Duration::from_secs(3600);
+
 struct Status;
 
 #[derive(Default)]
-struct Page {
-    lines: Vec<String>,
+struct View {
+    tab: usize,
+    facts: Vec<(&'static str, String)>,
+    /// What's gone wrong, of any length, under the rest.
+    notes: Vec<String>,
+    battery: Vec<history::Step>,
     log: Vec<String>,
 }
 
-impl Page {
+impl View {
     fn read(&mut self) {
-        self.lines = lines();
-        self.log = recent_log();
+        let tab = self.tab;
+        *self = View { tab, ..View::default() };
+        match tab {
+            DEVICE => self.facts = device(),
+            POWER => {
+                self.battery = battery_chart();
+                self.facts = power_facts();
+            }
+            NETWORK => self.facts = network(),
+            SERVICES => (self.facts, self.notes) = services(),
+            _ => self.log = recent_log(),
+        }
     }
 }
 
@@ -72,71 +107,351 @@ pub(super) async fn later(timer: &'static str) {
     }
 }
 
+#[derive(Clone)]
+enum Msg {
+    Look,
+    Tab(usize),
+}
+
+fn look() -> Task<Msg> {
+    Task::future(async {
+        later("status").await;
+        Msg::Look
+    })
+}
+
 impl Component for Status {
-    type State = Page;
-    type Msg = ();
+    type State = View;
+    type Msg = Msg;
     type Out = Request;
 
-    fn mount(&self, page: &mut Page) -> Task<()> {
-        page.read();
-        Task::future(later("status"))
+    fn mount(&self, view: &mut View) -> Task<Msg> {
+        view.read();
+        look()
     }
 
-    fn update(&self, page: &mut Page, _: ()) -> Update<(), Request> {
-        page.read();
-        Update::task(Task::future(later("status")))
+    fn update(&self, view: &mut View, msg: Msg) -> Update<Msg, Request> {
+        match msg {
+            Msg::Look => {
+                view.read();
+                Update::task(look())
+            }
+            Msg::Tab(tab) => {
+                view.tab = tab;
+                view.read();
+                Update::none()
+            }
+        }
     }
 
-    fn view(&self, page: &Page) -> Element<()> {
-        let log = TextStyle { grey: theme::DARK, ..TextStyle::new(FontClass::Mono, 26.0) };
-        column(
-            [text(TITLE).style(theme::title()).into()]
-                .into_iter()
-                .chain(page.lines.iter().map(|l| text(l.clone()).lines(1).selectable().into()))
-                .chain([rule().strong().into(), expand(tail(page.log.clone(), log).selectable()).into()]),
-        )
-        .spacing(theme::SPACE_XS)
+    fn view(&self, view: &View) -> Element<Msg> {
+        column([
+            text(TITLE).style(theme::title()).into(),
+            expand(page(view.tab as u64, body(view))).into(),
+            tabs(TABS, view.tab).on_select(Msg::Tab).into(),
+        ])
+        .spacing(theme::SPACE_M)
         .padding(theme::SPACE_L)
         .into()
     }
+}
+
+fn body(view: &View) -> Element<Msg> {
+    match view.tab {
+        LOG => tail(view.log.clone(), TextStyle { grey: theme::DARK, ..TextStyle::new(FontClass::Mono, 26.0) }).selectable().into(),
+        POWER => column([battery_chart_view(&view.battery), facts(view.facts.clone()).into()]).spacing(theme::SPACE_M).into(),
+        _ => {
+            let notes = view.notes.iter().map(|n| text(n.clone()).style(theme::small()).selectable().into());
+            let rows = std::iter::once(facts(view.facts.clone()).into());
+            let under = (!view.notes.is_empty()).then(|| rule().strong().into());
+            scroll(column(rows.chain(under).chain(notes)).spacing(theme::SPACE_S)).into()
+        }
+    }
+}
+
+fn battery_chart_view(steps: &[history::Step]) -> Element<Msg> {
+    let last = steps.len().saturating_sub(1);
+    let mut plot = chart(CHART_HEIGHT)
+        .line(steps.iter().map(|s| s.percent), CHART_LEAST)
+        .bars(steps.iter().map(|s| s.charger.then_some(1.0)), 1.0)
+        .label(0, "2 days ago")
+        .label(steps.len() / 2, "1 day ago")
+        .label(last, "now");
+    let shown = |i: &usize| steps[*i].percent.is_some();
+    let (first, latest) = ((0..steps.len()).find(|i| shown(i)), (0..steps.len()).rev().find(|i| shown(i)));
+    for at in first.into_iter().chain(latest.filter(|l| Some(*l) != first)) {
+        plot = plot.mark(at, format!("{:.0}%", steps[at].percent.unwrap_or(0.0)));
+    }
+    plot.into()
 }
 
 pub fn root() -> Element<Request> {
     component(Status)
 }
 
-fn lines() -> Vec<String> {
-    let mut lines = Vec::new();
-    #[cfg(not(feature = "persistence"))]
-    lines.push(format!("ssh root@{}, password {}", net::KINDLE_IP, crate::admin::ssh::password()));
+/// A length of time, as closely as anyone wants to know it.
+fn span(d: Duration) -> String {
+    match d.as_secs() {
+        s @ 0..60 => format!("{s}s"),
+        s @ 60..3600 => format!("{}m", s / 60),
+        s @ 3600..172_800 => format!("{}h {:02}m", s / 3600, s / 60 % 60),
+        s => format!("{}d {}h", s / 86400, s / 3600 % 24),
+    }
+}
+
+fn room(space: sys::Space) -> String {
+    format!("{} free of {}", size_text(space.free), size_text(space.total))
+}
+
+fn device() -> Vec<(&'static str, String)> {
     let now = clock::local(clock::now());
-    lines.push(format!(
-        "{:04}-{:02}-{:02} {:02}:{:02} {}",
-        now.civil.year, now.civil.month, now.civil.day, now.civil.hour, now.civil.minute, now.zone
-    ));
-    lines.push(match power::battery() {
-        Ok(b) => format!("battery {}% {} {:.2} V", b.capacity, b.status.to_lowercase(), b.voltage_mv as f32 / 1000.0),
-        Err(e) => format!("battery: {e}"),
-    });
-    lines.push(match usb::active() {
-        usb::Mode::Network => format!("usb {} {}", net::KINDLE_IP, if net::usb_connected() { "connected" } else { "not connected" }),
-        usb::Mode::Drive => "usb drive".to_owned(),
-        usb::Mode::Serial => "usb serial console".to_owned(),
-        usb::Mode::Charge => "usb charge only".to_owned(),
-        usb::Mode::Hid => "usb HID".to_owned(),
-    });
-    lines.push(format!("wifi {}", wifi::status()));
-    if let Ok(usb) = power::usb_power() {
-        lines.push(if usb { "on usb power".into() } else { "on battery".into() });
+    let time = format!("{:04}-{:02}-{:02} {:02}:{:02} {}", now.civil.year, now.civil.month, now.civil.day, now.civil.hour, now.civil.minute, now.zone);
+    let up = clock::since_boot();
+    let asleep = up.saturating_sub(Duration::from_secs_f64(sys::log::uptime().max(0.0)));
+    let mut rows = vec![
+        ("Time", time),
+        ("Version", env!("CARGO_PKG_VERSION").to_owned()),
+        ("Up for", format!("{}, {} of it asleep", span(up), span(asleep))),
+        ("CPU", power::cpufreq().map_or("unknown".to_owned(), |c| format!("{}, {} MHz", c.governor, c.current_khz / 1000))),
+        ("Memory", sys::memory().map_or("unknown".to_owned(), |m| format!("{} of {} in use", size_text(m.used), size_text(m.total)))),
+    ];
+    if cfg!(feature = "persistence") {
+        rows.push(("Internal", sys::space(Path::new("/var/local")).map_or("unknown".to_owned(), room)));
     }
-    lines.push(format!("power {}", power::report().summary()));
-    if let (Ok(level), Ok(max)) = (backlight::get(), backlight::max()) {
-        lines.push(if level == 0 { "light off".into() } else { format!("light {level} / {max}") });
+    if cfg!(feature = "apps") {
+        let shared = store::path().and_then(sys::space).map(room);
+        rows.push(("Store", shared.unwrap_or_else(|| if usb::active() == usb::Mode::Drive { "offered over USB".to_owned() } else { "not mounted".to_owned() })));
     }
-    if let Ok(cpu) = power::cpufreq() {
-        lines.push(format!("cpu {} {} MHz", cpu.governor, cpu.current_khz / 1000));
+    rows.push(("Lid", power::lid_closed().map_or("unknown", |closed| if closed { "closed" } else { "open" }).to_owned()));
+    rows
+}
+
+fn battery_chart() -> Vec<history::Step> {
+    let mut samples = history::samples();
+    samples.extend(history::now());
+    history::steps(&samples, clock::now(), CHART_STEP, CHART_STEPS)
+}
+
+fn power_facts() -> Vec<(&'static str, String)> {
+    let battery = power::battery().ok();
+    let gauge = power::gauge().ok();
+    let report = power::report();
+    let held: Vec<&str> = report.holds.iter().filter(|(_, n, _)| *n != power::Needs::NOTHING).map(|(name, _, _)| name.as_str()).collect();
+    let wake = report.timers.iter().filter(|(_, _, wakes)| *wakes).min_by_key(|(_, due, _)| *due);
+    vec![
+        ("Battery", battery.as_ref().map_or("unknown".to_owned(), |b| format!("{}%, {}", b.capacity, b.status.to_lowercase()))),
+        ("Now", battery.as_ref().map_or("unknown".to_owned(), |b| format!("{} mA, {:.2} V, {} °C", b.current_ma, b.voltage_mv as f32 / 1000.0, b.celsius()))),
+        ("Charge", gauge.map_or("unknown".to_owned(), |g| format!("{} of {} mAh", g.charge_mah, g.full_mah))),
+        ("Cycles", battery.map_or("unknown".to_owned(), |b| b.cycle_count.to_string())),
+        ("Charger", power::charger().map_or("unknown".to_owned(), |c| if c.online { c.kind } else { "none".to_owned() })),
+        ("Last sleep", history::last_sleep().map_or("none yet".to_owned(), slept)),
+        ("Light", match (backlight::get(), backlight::max()) {
+            (Ok(0), _) => "off".to_owned(),
+            (Ok(level), Ok(max)) => format!("{level} of {max}"),
+            _ => "unknown".to_owned(),
+        }),
+        ("State", report.state.clone()),
+        ("Held by", if held.is_empty() { "nothing".to_owned() } else { held.join(", ") }),
+        ("Next wake", wake.map_or("none".to_owned(), |(name, due, _)| format!("{name}, in {}", span(*due)))),
+    ]
+}
+
+/// How long, and the current it worked out at if there's any telling.
+fn slept(sleep: Slept) -> String {
+    let took = span(sleep.took);
+    match sleep.used_mah {
+        Some(used) if used > 0 && sleep.took >= SLEEP_WORTH_MEASURING => format!("{took}, about {:.0} mA", used as f32 / (sleep.took.as_secs_f32() / 3600.0)),
+        _ => took,
     }
-    let up = clock::since_boot().as_secs();
-    lines.push(format!("up {}h {:02}m", up / 3600, up / 60 % 60));
-    lines
+}
+
+fn network() -> Vec<(&'static str, String)> {
+    let mut rows = Vec::new();
+    #[cfg(not(feature = "persistence"))]
+    rows.push(("SSH", format!("root@{}, password {}", net::KINDLE_IP, crate::admin::ssh::password())));
+    let status = wifi::status();
+    let (state, ssid, signal) = match &status {
+        wifi::Status::Connected { ssid, signal_dbm, .. } => ("connected".to_owned(), ssid.clone(), signal_dbm.map_or("unknown".to_owned(), |d| format!("{d} dBm"))),
+        wifi::Status::Searching(ssid) | wifi::Status::Connecting(ssid) => (status.to_string(), ssid.clone(), "none".to_owned()),
+        other => (other.to_string(), "none".to_owned(), "none".to_owned()),
+    };
+    let address = |name| net::address(name).map_or("none".to_owned(), |ip| ip.to_string());
+    let mode = usb::active();
+    rows.extend([
+        ("Name", net::hostname()),
+        ("Wi-Fi", state),
+        ("Network", ssid),
+        ("Signal", signal),
+        ("Address", address(wifi::IFNAME)),
+        ("Last failure", wifi::last_failure().unwrap_or_else(|| "none".to_owned())),
+        ("USB", match mode {
+            usb::Mode::Network => "network",
+            usb::Mode::Drive => "drive",
+            usb::Mode::Serial => "serial console",
+            usb::Mode::Charge => "charge only",
+            usb::Mode::Hid => "HID",
+        }
+        .to_owned()),
+        ("USB address", address(net::USB_IF)),
+        ("USB link", if net::usb_connected() { "up" } else { "down" }.to_owned()),
+    ]);
+    rows
+}
+
+fn services() -> (Vec<(&'static str, String)>, Vec<String>) {
+    let mut rows = Vec::new();
+    #[cfg(feature = "apps")]
+    {
+        let pages = store::path().map(|root| crate::print::pages(root).len());
+        rows.push(("Printer", match (crate::print::state(), pages) {
+            (None, _) => "off".to_owned(),
+            (Some(_), Some(pages)) => format!("on, {pages} pages kept"),
+            (Some(_), None) => "on".to_owned(),
+        }));
+        rows.push(("VNC", crate::vnc::state().map_or("off".to_owned(), |(_, _, local_only)| {
+            let clients = crate::vnc::clients();
+            format!("on, {}, {clients} connected", if local_only { "this Kindle only" } else { "all interfaces" })
+        })));
+    }
+    let reports = service::reports();
+    rows.extend(reports.iter().map(|r| (r.name, service_state(&r.state, r.lasted(), r.failures))));
+    let notes = reports
+        .iter()
+        .filter_map(|r| Some(format!("{}: {} failures, last: {}", r.name, r.failures, r.last_error.as_ref()?)))
+        .collect();
+    (rows, notes)
+}
+
+/// On one line with the service: what it's doing, and whether to look further down.
+fn service_state(state: &State, lasted: Duration, failures: u32) -> String {
+    let doing = match state {
+        State::Failed(_) => state.to_string(),
+        _ => format!("{state} for {}", span(lasted)),
+    };
+    match failures {
+        0 => doing,
+        1 => format!("{doing}, 1 failure"),
+        n => format!("{doing}, {n} failures"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dwindle_ui::runtime::Ui;
+
+    use super::*;
+
+    #[test]
+    fn a_service_says_if_it_has_failed() {
+        let lasted = Duration::from_secs(125);
+        assert_eq!(service_state(&State::Running, lasted, 0), "running for 2m");
+        assert_eq!(service_state(&State::Running, lasted, 1), "running for 2m, 1 failure");
+        assert_eq!(service_state(&State::Failed(None), lasted, 3), "failed, 3 failures");
+    }
+
+    #[test]
+    fn spans_read_in_the_units_that_suit_them() {
+        assert_eq!(span(Duration::from_secs(12)), "12s");
+        assert_eq!(span(Duration::from_secs(125)), "2m");
+        assert_eq!(span(Duration::from_secs(6300)), "1h 45m");
+        assert_eq!(span(Duration::from_secs(200_000)), "2d 7h");
+    }
+
+    #[test]
+    fn a_long_sleep_says_what_it_drew_and_a_short_one_doesnt() {
+        assert_eq!(slept(Slept { took: Duration::from_secs(43593), used_mah: Some(35) }), "12h 06m, about 3 mA");
+        assert_eq!(slept(Slept { took: Duration::from_secs(600), used_mah: Some(15) }), "10m");
+        assert_eq!(slept(Slept { took: Duration::from_secs(43593), used_mah: Some(-20) }), "12h 06m");
+        assert_eq!(slept(Slept { took: Duration::from_secs(43593), used_mah: None }), "12h 06m");
+    }
+
+    /// Writes how the tabs look as PGM files where `STATUS_SCREENS` says, to look at:
+    /// `cargo test --lib -- --ignored status_screens`.
+    #[test]
+    #[ignore]
+    fn status_screens() {
+        let dir = std::env::var("STATUS_SCREENS").unwrap();
+        let rows = |pairs: &[(&'static str, &str)]| pairs.iter().map(|(l, v)| (*l, (*v).to_owned())).collect::<Vec<_>>();
+        let save = |name: &str, view: View| {
+            let mut ui = Ui::new(Status.view(&view), 1072, 1448);
+            ui.render();
+            let frame = ui.frame();
+            let mut out = format!("P5\n{} {}\n255\n", frame.width, frame.height).into_bytes();
+            for y in 0..frame.height {
+                out.extend((0..frame.width).map(|x| frame.get(x, y)));
+            }
+            std::fs::write(format!("{dir}/{name}.pgm"), out).unwrap();
+        };
+        save(
+            "device",
+            View {
+                tab: DEVICE,
+                facts: rows(&[
+                    ("Time", "2026-11-04 19:39 CET"),
+                    ("Version", "0.1.0"),
+                    ("Up for", "1h 45m, 34m of it asleep"),
+                    ("CPU", "ondemand, 396 MHz"),
+                    ("Memory", "43.2 MB of 527 MB in use"),
+                    ("Internal", "41.0 MB free of 62.0 MB"),
+                    ("Store", "1.12 GB free of 1.30 GB"),
+                    ("Lid", "open"),
+                ]),
+                ..View::default()
+            },
+        );
+        let samples: Vec<history::Sample> = (0..190)
+            .map(|i| {
+                let charger = (120..135).contains(&i);
+                let percent = if i < 120 { 95 - i * 3 / 10 } else if i < 135 { 59 + (i - 120) * 2 } else { 89 - (i - 135) / 5 };
+                history::Sample { at: i as i64 * 900, percent: percent as u8, charger }
+            })
+            .filter(|s| !(40 * 900..75 * 900).contains(&s.at))
+            .collect();
+        save(
+            "power",
+            View {
+                tab: POWER,
+                battery: history::steps(&samples, 190 * 900, CHART_STEP, CHART_STEPS),
+                facts: rows(&[
+                    ("Battery", "78%, discharging"),
+                    ("Now", "-118 mA, 4.02 V, 24 °C"),
+                    ("Charge", "1098 of 1408 mAh"),
+                    ("Cycles", "41"),
+                    ("Charger", "none"),
+                    ("Last sleep", "12h 06m, about 3 mA"),
+                    ("Light", "12 of 24"),
+                    ("State", "awake, light on"),
+                    ("Held by", "wifi, ui"),
+                    ("Next wake", "wifi-leases, in 3h 12m"),
+                ]),
+                ..View::default()
+            },
+        );
+        save(
+            "network",
+            View {
+                tab: NETWORK,
+                facts: rows(&[
+                    ("Name", "dwindle"),
+                    ("Wi-Fi", "connected"),
+                    ("Network", "Home"),
+                    ("Signal", "-58 dBm"),
+                    ("Address", "192.168.0.64"),
+                    ("Last failure", "none"),
+                    ("USB", "network"),
+                    ("USB address", "192.168.15.244"),
+                    ("USB link", "down"),
+                ]),
+                ..View::default()
+            },
+        );
+        let names = ["reaper", "links", "usb", "usb-mode", "console", "dhcp", "ssh", "wifi", "wifi-leases", "mdns-usb", "mdns-wifi", "sntp", "print", "vnc", "panel", "powerbutton", "battery", "ui"];
+        let mut lines = vec![("Printer", "on, 12 pages kept".to_owned()), ("VNC", "on, all interfaces, 1 connected".to_owned())];
+        lines.extend(names.iter().map(|n| (*n, "running for 1h 45m".to_owned())));
+        save(
+            "services",
+            View { tab: SERVICES, facts: lines, notes: vec!["wifi: 2 failures, last: the radio's firmware did not answer".to_owned()], ..View::default() },
+        );
+        save("log", View { tab: LOG, log: (0..60).map(|i| format!("{i}.123 power: woke after 12.3s (not the alarm)")).collect(), ..View::default() });
+    }
 }

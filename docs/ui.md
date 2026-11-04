@@ -405,7 +405,7 @@ fn scan(state: &mut State) -> Task<Msg> {
 ### Widgets for the MVP
 
 Text (rich), button, icon button, app tile, checkbox, text field (single line), list
-item (with an icon, if wanted), icon, text area, slider, meter, chart (a line over bars), tail, page, row, column, grid, corner, expand, space, rule, scroll container
+item (with an icon, if wanted), a list of facts (labels and values, closer together), tabs, icon, text area, slider, meter, chart (a line over bars), tail, page, row, column, grid, corner, expand, space, rule, scroll container
 (paged), modal dialogs, a sketchpad (fingers drawing), a trackpad (fingers
 moving a pointer on something else, which paints nothing as they do), and a picture. **(planned)** A general canvas (raw touches
 and drawing).
@@ -461,6 +461,13 @@ modal(content, asking).into()
 another id starts it afresh, its scroll positions and fields too, and shows it
 with one full refresh of the screen. It's for going somewhere, as in the settings
 app; changes within a page stay partial.
+
+`tabs(labels, selected)` is a row of labels to go between pages that are all at
+the same level. The app keeps which one is chosen and puts what goes with it in a
+`page`, leaving the tabs outside so that they stay where they are. It acts as the
+finger comes down and shows no press first: the full refresh that follows would
+have to wait for that to reach the panel. It goes at the bottom of the screen, as
+presses in the top 80 px are held back in case they're the system sheet's swipe.
 
 ### Frames and damage
 

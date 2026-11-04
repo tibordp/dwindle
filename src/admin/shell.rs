@@ -466,6 +466,9 @@ fn status() -> String {
     if let Ok(b) = power::battery() {
         let _ = writeln!(out, "battery {}% {}", b.capacity, b.status.to_lowercase());
     }
+    if let Ok(closed) = power::lid_closed() {
+        let _ = writeln!(out, "lid {}", if closed { "closed" } else { "open" });
+    }
     let _ = match control::deadman_remaining() {
         Some(d) => writeln!(out, "dead-man timer: reboot in {}s (stay to disarm)", d.as_secs()),
         None => writeln!(out, "dead-man timer: off"),
@@ -658,9 +661,8 @@ fn answered(result: Result<(), String>) -> Output {
 
 fn services() -> String {
     let mut out = String::new();
-    let now = clock::since_boot();
     for r in service::reports() {
-        let _ = write!(out, "{:<14} {} for {}s", r.name, r.state, now.saturating_sub(r.since).as_secs());
+        let _ = write!(out, "{:<14} {} for {}s", r.name, r.state, r.lasted().as_secs());
         if let Some(e) = r.last_error {
             let _ = write!(out, " ({} failures, last: {e})", r.failures);
         }

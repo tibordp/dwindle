@@ -38,6 +38,16 @@ use crate::ui::{App, Asleep, Hidden, Place, Shell, SystemLayer};
 /// What the system sheet's gear opens.
 const SETTINGS: &str = "settings";
 
+/// A number of bytes, in the units that suit it.
+pub(crate) fn size_text(bytes: u64) -> String {
+    match bytes {
+        0..1_000 => format!("{bytes} B"),
+        1_000..1_000_000 => format!("{:.0} KB", bytes as f64 / 1e3),
+        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
+        _ => format!("{:.2} GB", bytes as f64 / 1e9),
+    }
+}
+
 /// What's on screen. Most apps start afresh on opening. Sketch's drawing, a note being
 /// written and a game under way are worth keeping.
 pub fn shell() -> Shell {

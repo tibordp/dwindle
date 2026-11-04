@@ -4,6 +4,7 @@ mod chart;
 mod context_menu;
 mod controls;
 mod dialog;
+mod facts;
 mod icon;
 mod icon_glyphs;
 pub(crate) mod layout;
@@ -11,6 +12,7 @@ mod level;
 mod picture;
 mod select;
 mod sketchpad;
+mod tabs;
 mod trackpad;
 
 pub use self::chart::{Chart, chart};
@@ -19,6 +21,7 @@ pub use self::controls::{
     Button, Checkbox, FitText, ListItem, PRESS_DELAY, Tail, Text, TextArea, TextInput, button, checkbox, fit_text, list_item, rich, tail, text, text_area, text_input,
 };
 pub use self::dialog::{Dialog, Modal, dialog, modal};
+pub use self::facts::{Facts, facts};
 pub use self::icon::{AppTile, Icon, IconButton, IconView, app_tile, icon, icon_button};
 pub use self::layout::{
     Align, Corner, Expand, Flex, Grid, Page, Panel, Rule, SLOP, Scroll, Space, Track, column, corner, expand, grid, page, panel, reveal, row, rule, scroll, space,
@@ -26,6 +29,7 @@ pub use self::layout::{
 pub use self::level::{Meter, Slider, meter, slider};
 pub use self::picture::{Picture, PictureGesture, picture};
 pub use self::sketchpad::{Sketchpad, sketchpad};
+pub use self::tabs::{Tabs, tabs};
 pub use self::trackpad::{Gesture, PadButton, Trackpad, trackpad};
 
 use crate::widget::Element;
@@ -44,9 +48,9 @@ macro_rules! into_element {
 pub trait Any {}
 impl<T> Any for T {}
 
-into_element!(Any: Text, FitText, Space, Rule, Sketchpad, Chart, IconView, Checkbox<M>, Flex<M>, Expand<M>, Grid<M>, Scroll<M>, Modal<M>, Meter, Corner<M>, Panel<M>, Trackpad<M>, Tail);
+into_element!(Any: Text, FitText, Space, Rule, Sketchpad, Chart, IconView, Checkbox<M>, Flex<M>, Expand<M>, Grid<M>, Scroll<M>, Modal<M>, Meter, Corner<M>, Panel<M>, Trackpad<M>, Tail, Facts<M>);
 /// What a widget holding a message to send needs of it.
 pub trait Message: Clone + Send {}
 impl<T: Clone + Send> Message for T {}
 
-into_element!(Message: ContextMenu<M>, Button<M>, ListItem<M>, TextInput<M>, TextArea<M>, IconButton<M>, AppTile<M>, Slider<M>);
+into_element!(Message: ContextMenu<M>, Button<M>, ListItem<M>, TextInput<M>, TextArea<M>, IconButton<M>, AppTile<M>, Slider<M>, Tabs<M>);

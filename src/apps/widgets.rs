@@ -8,7 +8,7 @@ use dwindle_ui::input::Purpose;
 use dwindle_ui::text::Span;
 use dwindle_ui::theme;
 use dwindle_ui::widget::{Element, Keyed};
-use dwindle_ui::widgets::{Align, Dialog, Track, button, checkbox, column, context_menu, dialog, expand, grid, list_item, modal, rich, row, rule, scroll, text, text_input};
+use dwindle_ui::widgets::{Align, Dialog, Track, button, checkbox, column, context_menu, dialog, expand, facts, grid, list_item, modal, rich, row, rule, scroll, tabs, text, text_input};
 
 use crate::ui::Request;
 
@@ -17,6 +17,7 @@ struct Widgets;
 #[derive(Default)]
 struct State {
     presses: u32,
+    tab: usize,
     ticked: bool,
     note: String,
     email: String,
@@ -59,6 +60,7 @@ enum Msg {
     Forget,
     Press,
     Reset,
+    Tab(usize),
     Tick(bool),
     Note(String),
     Email(String),
@@ -85,6 +87,7 @@ impl Component for Widgets {
             }
             Msg::Press => s.presses += 1,
             Msg::Reset => s.presses = 0,
+            Msg::Tab(tab) => s.tab = tab,
             Msg::Tick(t) => s.ticked = t,
             Msg::Note(n) => s.note = n,
             Msg::Email(e) => s.email = e,
@@ -134,7 +137,8 @@ impl Component for Widgets {
             ])
             .spacing(theme::SPACE_M)
             .into(),
-            text(format!("Pressed {} times", s.presses)).into(),
+            tabs(["First", "Second", "Third"], s.tab).on_select(Msg::Tab).into(),
+            facts([("Tab", format!("{}", s.tab + 1)), ("Pressed", format!("{} times", s.presses))]).into(),
             checkbox("A checkbox", s.ticked).on_toggle(Msg::Tick).into(),
             text_input(&s.note).placeholder("A text field").on_change(Msg::Note).into(),
             grid(

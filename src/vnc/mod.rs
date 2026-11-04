@@ -12,7 +12,7 @@ mod rfb;
 
 use std::io;
 use std::net::Ipv4Addr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, mpsc};
 
 use self::rfb::{Encoding, PixelFormat};
+use crate::changes::{self, Change};
 use crate::net::mdns::{self, Service};
 use crate::power::{self, Hold};
 use crate::settings::{self, keys};
@@ -48,6 +49,31 @@ const SECURITY_NONE: u8 = 1;
 const SECURITY_VNC: u8 = 2;
 const RESULT_OK: u32 = 0;
 const RESULT_FAILED: u32 = 1;
+
+/// How many are connected.
+static CLIENTS: AtomicUsize = AtomicUsize::new(0);
+
+pub fn clients() -> usize {
+    CLIENTS.load(Ordering::Relaxed)
+}
+
+/// Counts as connected until it's dropped.
+struct Connected;
+
+impl Connected {
+    fn new() -> Connected {
+        CLIENTS.fetch_add(1, Ordering::Relaxed);
+        changes::notify(Change::Services);
+        Connected
+    }
+}
+
+impl Drop for Connected {
+    fn drop(&mut self) {
+        CLIENTS.fetch_sub(1, Ordering::Relaxed);
+        changes::notify(Change::Services);
+    }
+}
 
 /// What it depends on: being on, with this password if there is one, under this name, and
 /// whether it's only for here.
@@ -81,6 +107,7 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>, input: &'static Inpu
         let shared = shared.clone();
         connections.spawn(async move {
             let _slot = slot;
+            let _connected = Connected::new();
             match connection(stream, &shared, input, from).await {
                 Ok(Some(())) => log!("vnc: {from} left"),
                 // It got no further than knocking: a client looking around does that many

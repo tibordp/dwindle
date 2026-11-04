@@ -10,6 +10,8 @@ use super::core::Led;
 
 const BATTERY: &str = "/sys/class/power_supply/max77696-battery";
 const CHARGER: &str = "/sys/class/power_supply/max77696-charger";
+const GAUGE: &str = "/sys/devices/system/wario_battery/wario_battery0";
+const HALL: &str = "/sys/devices/system/wario_hall/wario_hall0/hall_detect";
 const LEDS: &str = "/sys/devices/platform/imx-i2c.0/i2c-0/0-003c";
 const CPUFREQ: &str = "/sys/devices/system/cpu/cpu0/cpufreq";
 const WAKEALARM: &str = "/sys/class/rtc/rtc0/wakealarm";
@@ -31,9 +33,8 @@ pub struct Battery {
     pub voltage_mv: u32,
     /// Positive while charging.
     pub current_ma: i32,
-    /// As the Lab126 driver reports it; reads 75 at room temperature, so
-    /// most likely degrees Fahrenheit rather than the documented tenths
-    /// of a degree Celsius.
+    /// Degrees Fahrenheit: that's what the driver keeps, though the kernel's
+    /// documentation says tenths of a degree Celsius.
     pub temperature: i32,
     pub cycle_count: u32,
 }
@@ -47,6 +48,29 @@ pub fn battery() -> io::Result<Battery> {
         temperature: number(format!("{BATTERY}/temp"))?,
         cycle_count: number(format!("{BATTERY}/cycle_count"))?,
     })
+}
+
+impl Battery {
+    pub fn celsius(&self) -> i32 {
+        (self.temperature - 32) * 5 / 9
+    }
+}
+
+/// What the fuel gauge makes of the battery.
+#[derive(Clone, Copy, Debug)]
+pub struct Gauge {
+    pub charge_mah: u32,
+    /// What it holds when full, as far as the gauge has learned.
+    pub full_mah: u32,
+}
+
+pub fn gauge() -> io::Result<Gauge> {
+    Ok(Gauge { charge_mah: number(format!("{GAUGE}/battery_mAH"))?, full_mah: number(format!("{GAUGE}/battery_lmd_mAH"))? })
+}
+
+/// Whether the magnet in a cover is over the hall sensor in the bezel.
+pub fn lid_closed() -> io::Result<bool> {
+    Ok(read(HALL.into())? == "1")
 }
 
 #[derive(Clone, Debug)]

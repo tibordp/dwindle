@@ -20,6 +20,7 @@
 pub mod backlight;
 mod controller;
 mod core;
+pub mod history;
 mod hw;
 
 use std::future::Future;

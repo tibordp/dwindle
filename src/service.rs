@@ -214,9 +214,17 @@ impl fmt::Display for State {
 pub struct Report {
     pub name: &'static str,
     pub state: State,
+    /// When it got there, in time since boot.
     pub since: Duration,
     pub failures: u32,
     pub last_error: Option<String>,
+}
+
+impl Report {
+    /// How long it's been in that state.
+    pub fn lasted(&self) -> Duration {
+        clock::since_boot().saturating_sub(self.since)
+    }
 }
 
 #[derive(Debug)]
@@ -497,6 +505,13 @@ mod tests {
         let table = Table::start(vec![Service::task("short", || async { Ok(()) })], &Handle::current());
         until(|| state(&table, "short") == State::Finished).await;
         assert_eq!(table.reports()[0].failures, 0);
+    }
+
+    #[test]
+    fn how_long_a_state_has_lasted_is_counted_from_when_it_began() {
+        let since = clock::since_boot().saturating_sub(Duration::from_secs(5));
+        let report = Report { name: "test", state: State::Running, since, failures: 0, last_error: None };
+        assert!((Duration::from_secs(5)..Duration::from_secs(60)).contains(&report.lasted()));
     }
 
     #[tokio::test(flavor = "multi_thread")]

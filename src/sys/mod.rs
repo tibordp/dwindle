@@ -23,6 +23,43 @@ fn check(ret: libc::c_int) -> io::Result<()> {
     if ret == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
+/// How much room a filesystem has, in bytes.
+#[derive(Clone, Copy, Debug)]
+pub struct Space {
+    pub free: u64,
+    pub total: u64,
+}
+
+/// Of the filesystem that `dir` is on.
+pub fn space(dir: &Path) -> Option<Space> {
+    let path = std::ffi::CString::new(dir.to_str()?).ok()?;
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    (unsafe { libc::statvfs(path.as_ptr(), &mut stat) } == 0)
+        .then(|| Space { free: stat.f_bavail as u64 * stat.f_frsize as u64, total: stat.f_blocks as u64 * stat.f_frsize as u64 })
+}
+
+/// Bytes of memory.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Memory {
+    pub used: u64,
+    pub total: u64,
+}
+
+pub fn memory() -> io::Result<Memory> {
+    parse_meminfo(&std::fs::read_to_string("/proc/meminfo")?).ok_or_else(|| io::Error::other("unexpected /proc/meminfo"))
+}
+
+/// What can't be had back on asking counts as used: not the page cache.
+fn parse_meminfo(text: &str) -> Option<Memory> {
+    let field = |name: &str| -> Option<u64> {
+        let line = text.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(':'))?;
+        Some(line.split_whitespace().next()?.parse::<u64>().ok()? * 1024)
+    };
+    let total = field("MemTotal")?;
+    let spare = field("MemFree")? + field("Buffers")? + field("Cached")?;
+    Some(Memory { used: total.saturating_sub(spare), total })
+}
+
 /// Replaces `path` with `data` so that after a crash it holds the old
 /// contents or the new, never a mix or nothing: a file beside it, synced,
 /// renamed over it, and the directory synced.
@@ -187,5 +224,17 @@ fn leave(how: libc::c_int) -> ! {
     // hardware reset are all that's left.
     loop {
         std::thread::park();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_in_use_leaves_out_the_page_cache() {
+        let text = "MemTotal:         1000 kB\nMemFree:           500 kB\nBuffers:            10 kB\nCached:             90 kB\nSwapCached:          5 kB\n";
+        assert_eq!(parse_meminfo(text), Some(Memory { used: 400 * 1024, total: 1000 * 1024 }));
+        assert_eq!(parse_meminfo("MemTotal: 1000 kB\n"), None);
     }
 }

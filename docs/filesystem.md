@@ -97,6 +97,7 @@ missing), plus stock's waveforms.
 | `dmesg.log` | before dwindle reboots or powers off | the kernel log, for the post-mortem |
 | `notes/<time>.txt` (+ `.new`) | safe save, a moment after typing | the notes app's notes |
 | `weather.json` (+ `.new`) | safe save, after each fetch | the weather app's last forecast, to show with no network |
+| `battery-history` (+ `.new`) | safe save, hourly while awake and before each sleep or shutdown | the battery's level over the last two days, for the status app |
 | `modules/gadgetfs-replies.ko` | never (put there by hand) | what the trackpad app needs, built from Amazon's source and patched (`modules/README.md`); stock doesn't have it |
 | `random-seed` (+ `.new`) | safe save at boot | entropy credited at the next boot |
 | `ssh_host_ed25519_key` (+ `.new`) | safe save, once, if missing or unreadable | the SSH host key |

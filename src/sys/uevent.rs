@@ -119,6 +119,11 @@ fn handle(msg: &[u8]) {
         changes::notify(Change::Supply);
     }
 
+    if let Some(lid) = env.get("HALLSENSOR") {
+        log!("lid {lid}");
+        changes::notify(Change::Lid);
+    }
+
     if subsystem == "firmware" && action == "add" {
         let name = env.get("FIRMWARE").copied().unwrap_or("");
         serve_firmware(devpath, name);

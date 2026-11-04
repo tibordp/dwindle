@@ -13,7 +13,7 @@ use dwindle_ui::theme;
 use dwindle_ui::widget::{Element, Keyed};
 use dwindle_ui::widgets::{Icon, button, column, context_menu, dialog, expand, icon_button, list_item, modal, page, row, scroll, text, text_input};
 
-use super::SETTINGS;
+use super::{SETTINGS, size_text};
 use super::status::later;
 use crate::sys::clock;
 use crate::ui::Request;
@@ -139,21 +139,6 @@ fn read_text(path: &Path) -> io::Result<Option<(String, bool)>> {
         return Ok(None);
     }
     Ok(Some((String::from_utf8_lossy(&bytes).replace("\r\n", "\n"), whole)))
-}
-
-fn free_space(dir: &Path) -> Option<u64> {
-    let path = std::ffi::CString::new(dir.to_str()?).ok()?;
-    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-    (unsafe { libc::statvfs(path.as_ptr(), &mut stat) } == 0).then(|| stat.f_bavail as u64 * stat.f_frsize as u64)
-}
-
-fn size_text(bytes: u64) -> String {
-    match bytes {
-        0..1_000 => format!("{bytes} B"),
-        1_000..1_000_000 => format!("{:.0} KB", bytes as f64 / 1e3),
-        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
-        _ => format!("{:.2} GB", bytes as f64 / 1e9),
-    }
 }
 
 fn date_text(seconds: i64) -> String {
@@ -282,7 +267,7 @@ impl State {
         let (turn, dir, hidden) = (self.listing, root.join(&self.dir), self.hidden);
         job(
             move || {
-                let free = free_space(&dir);
+                let free = crate::sys::space(&dir).map(|s| s.free);
                 list(&dir, hidden).map(|entries| (entries, free))
             },
             move |result| Msg::Listed(turn, result),

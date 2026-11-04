@@ -1252,6 +1252,10 @@ pub async fn toggle_sheet() -> io::Result<()> {
 
 /// What's on the panel, kept up for as long as this is held.
 pub async fn mirror() -> io::Result<Arc<Mirror>> {
+    // The panel takes its time coming up, and until it has there's nothing to mirror.
+    while TX.get().is_none() {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
     request(Msg::Mirror).await
 }
 

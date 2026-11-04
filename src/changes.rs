@@ -10,6 +10,8 @@ use tokio::sync::broadcast;
 pub enum Change {
     /// The battery, the charger or USB power (a `power_supply` uevent).
     Supply,
+    /// A cover closed or opened over the hall sensor.
+    Lid,
     /// The frontlight level.
     Light,
     /// A network interface's link went up or down, or its address changed.
