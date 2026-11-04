@@ -6,6 +6,8 @@ mod calculator;
 #[cfg(feature = "apps")]
 mod calendar;
 #[cfg(feature = "apps")]
+mod files;
+#[cfg(feature = "apps")]
 mod launcher;
 #[cfg(all(feature = "apps", feature = "persistence"))]
 mod notes;
@@ -53,6 +55,8 @@ pub fn shell() -> Shell {
         App { name: "notes", label: "Notes", icon: Icon::Notes, root: Box::new(notes::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false },
         #[cfg(all(feature = "apps", feature = "persistence"))]
         App { name: "weather", label: "Weather", icon: Icon::PartlyCloudy { day: true }, root: Box::new(weather::root), asleep: Asleep::Repaint, hidden: Hidden::Stop, landscape: false },
+        #[cfg(feature = "apps")]
+        App { name: "files", label: "Files", icon: Icon::Folder, root: Box::new(files::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: false },
         #[cfg(feature = "apps")]
         App { name: "trackpad", label: "Trackpad", icon: Icon::Mouse, root: Box::new(trackpad::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: true },
         #[cfg(feature = "apps")]

@@ -16,6 +16,8 @@ pub enum Change {
     Link,
     /// What the USB port is, or its modules came or went.
     Usb,
+    /// The user store came or went.
+    Store,
     /// Wi-Fi's status.
     Wifi,
     /// What the device is called.

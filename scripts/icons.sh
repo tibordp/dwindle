@@ -14,6 +14,7 @@ calculator
 calendar
 chevron-left
 chevron-right
+clipboard
 clock
 cloud
 cloud-fog
@@ -26,6 +27,10 @@ divide
 droplet
 equal
 eraser
+eye
+file
+folder
+folder-plus
 haze
 haze-moon
 home

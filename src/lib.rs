@@ -26,6 +26,7 @@ pub mod net;
 pub mod power;
 pub mod service;
 pub mod settings;
+pub mod store;
 pub mod sys;
 pub mod ui;
 pub mod usb;

@@ -49,6 +49,14 @@ pub fn mount(src: &str, target: &str, fstype: &str, flags: libc::c_ulong, data: 
     })
 }
 
+/// Goes once nothing has files open on it. Not being mounted is fine.
+pub fn unmount(target: &str) -> io::Result<()> {
+    match check(unsafe { libc::umount(cstr(target).as_ptr()) }) {
+        Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOENT)) => Ok(()),
+        r => r,
+    }
+}
+
 pub fn mknod(path: &str, block: bool, major: u32, minor: u32) -> io::Result<()> {
     let kind = if block { libc::S_IFBLK } else { libc::S_IFCHR };
     match check(unsafe { libc::mknod(cstr(path).as_ptr(), kind | 0o660, libc::makedev(major, minor)) }) {

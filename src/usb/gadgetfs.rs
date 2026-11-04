@@ -42,16 +42,9 @@ pub fn mount() -> io::Result<()> {
     sys::mount("gadgetfs", MOUNT, "gadgetfs", 0, None)
 }
 
-/// Goes once nothing has its files open. Not being mounted is fine.
+/// Goes once nothing has its files open.
 pub fn unmount() -> io::Result<()> {
-    let path = std::ffi::CString::new(MOUNT).map_err(io::Error::other)?;
-    if unsafe { libc::umount(path.as_ptr()) } != 0 {
-        let e = io::Error::last_os_error();
-        if !matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOENT)) {
-            return Err(e);
-        }
-    }
-    Ok(())
+    sys::unmount(MOUNT)
 }
 
 /// A control request, as `struct usb_ctrlrequest` has it.

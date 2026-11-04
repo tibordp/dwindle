@@ -63,7 +63,9 @@ commands:
                       cable goes in: a network; a drive showing the user store; a
                       serial port with this shell on it; or nothing but charging. A
                       drive that's been ejected comes back when the cable's pulled, or
-                      by choosing it again. (A session over USB ends.) While an app
+                      by choosing it again, and the user store is mounted at
+                      /var/run/store except while a computer is offered it. (A
+                      session over USB ends.) While an app
                       has borrowed it as a HID device, what's chosen waits until
                       that's over.
   suspend [SECS]      sleep until the power button, or SECS seconds

@@ -18,7 +18,7 @@ The recovery build doesn't use any of what's on `/var/local`: see
 | `mmcblk0p1` | 450 MiB | root filesystem, ext3, shared with stock | mounted by the kernel (`root=/dev/mmcblk0p1 ro`); remounted rw only to write the files marked *rw* below |
 | `mmcblk0p2` | 64 MiB | the diags partition by name, but stock mounts it at `/usr/share/nh`, for what isn't known; ext3, with almost nothing on it | untouched |
 | `mmcblk0p3` | 64 MiB | `/var/local`, ext3 | mounted at `/var/local` (`MS_NOATIME`); all of dwindle's state |
-| `mmcblk0p4` | 3.0 GiB | stock's user store (books, documents) | not mounted; offered raw to a computer when USB is set to be a drive, with `g_file_storage` |
+| `mmcblk0p4` | 3.0 GiB | stock's user store (books, documents), FAT | its FAT32 filesystem starts 8 KiB in, in a partition of its own; mounted at `/var/run/store` through `/dev/loop0` ([`store`](../src/store.rs)), except while offered raw to a computer when USB is set to be a drive, with `g_file_storage`; a computer ejecting it brings it back. Recovery doesn't mount it |
 
 Before p1, in the raw area dwindle never touches:
 

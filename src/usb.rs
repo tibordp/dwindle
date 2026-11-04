@@ -3,7 +3,9 @@
 //! drive, a serial console or nothing at all, and changing means unloading one and
 //! loading another. To the computer that looks like the cable being pulled and plugged
 //! back in. What it is is a setting, kept for every time the cable goes in. A drive the
-//! computer has ejected stays gone until the cable's pulled, then it's offered again.
+//! computer has ejected stays gone until the cable next goes in, then it's offered again.
+//! The kernel has the [user store](crate::store) mounted whenever a computer isn't being
+//! offered it.
 //!
 //! An app can also borrow the port as an input device, with [`borrow_hid`]. That's not a
 //! setting: the port goes back to what's chosen once the app lets go, and a reboot
@@ -28,7 +30,7 @@ use std::time::Duration;
 use crate::changes::{self, Change};
 use crate::power::{self, Hold};
 use crate::settings::{self, keys};
-use crate::{log, net, sys};
+use crate::{log, net, store, sys};
 
 /// Modules (file, name) in load order, as stock loads them, under whichever gadget.
 /// `fsl_otg_arc` handles cable detection; without `ehci_hcd` registered first the UDC
@@ -39,8 +41,8 @@ const STACK: &[(&str, &str)] = &[
     ("kernel/drivers/usb/gadget/arcotg_udc.ko", "arcotg_udc"),
 ];
 
-/// What a computer gets as a drive: stock's user store, which holds a FAT filesystem.
-const DRIVE: &str = "/dev/mmcblk0p4";
+/// What a computer gets as a drive.
+const DRIVE: &str = store::DEVICE;
 /// As stock loads it. A Mac's eject doesn't reach the driver without these ids.
 const DRIVE_PARAMS: &str = "removable=1 vendor=0x1949 product=0x0004 release=0x0100";
 const SERIAL_PARAMS: &str = "use_acm=1 iProduct=dwindle";
@@ -78,6 +80,8 @@ impl Mode {
     fn gadget(self) -> Option<(&'static str, &'static str, String)> {
         match self {
             Mode::Network => Some(("kernel/drivers/usb/gadget/g_ether.ko", "g_ether", net::gadget_params())),
+            // With the store mounted here, it's a drive with nothing in it: an ejected one.
+            Mode::Drive if store::path().is_some() => Some(("kernel/drivers/usb/gadget/g_file_storage.ko", "g_file_storage", DRIVE_PARAMS.to_owned())),
             Mode::Drive => Some(("kernel/drivers/usb/gadget/g_file_storage.ko", "g_file_storage", format!("file={DRIVE} {DRIVE_PARAMS}"))),
             Mode::Serial => Some(("kernel/drivers/usb/gadget/g_serial.ko", "g_serial", SERIAL_PARAMS.to_owned())),
             Mode::Charge => None,
@@ -123,6 +127,8 @@ impl settings::Type for Mode {
 static LOADED: AtomicU8 = AtomicU8::new(Mode::Network as u8);
 /// An app has the port as HID, whatever's chosen. Written with [`PORT`] held.
 static BORROWED: AtomicBool = AtomicBool::new(false);
+/// The cable's been out since the computer ejected the drive.
+static PULLED_SINCE_EJECT: AtomicBool = AtomicBool::new(false);
 /// `g_serial` is there for the console to use.
 static SERIAL_UP: AtomicBool = AtomicBool::new(false);
 
@@ -229,7 +235,7 @@ fn mounted(mounts: &str, device: &str) -> bool {
 
 /// Both the kernel and the computer writing to a filesystem would wreck it.
 fn check(want: Mode) -> io::Result<()> {
-    if want == Mode::Drive && mounted(&fs::read_to_string("/proc/mounts")?, DRIVE) {
+    if want == Mode::Drive && (store::path().is_some() || mounted(&fs::read_to_string("/proc/mounts")?, DRIVE)) {
         return Err(io::Error::other(format!("{DRIVE} is mounted")));
     }
     Ok(())
@@ -247,6 +253,16 @@ pub fn start() {
                 log!("usb: {e}");
             }
         }
+    }
+    if loaded() != Mode::Drive {
+        mount_store();
+    }
+}
+
+/// The store is there if it can be, and it says so if it can't.
+fn mount_store() {
+    if let Err(e) = store::mount() {
+        log!("store: {e}");
     }
 }
 
@@ -351,14 +367,31 @@ pub fn drive_in_use() -> bool {
     loaded() == Mode::Drive && !ejected() && power::usb_power().unwrap_or(true)
 }
 
-/// Loads the drive afresh, the only way to have it back once it's been ejected.
+/// Loads the drive afresh, the only way to have it back once it's been ejected. Not if
+/// something here is using the store, which it says.
 fn reoffer() -> io::Result<()> {
     let port = port();
     if !port.asleep {
-        unload(Mode::Drive)?;
-        load(Mode::Drive)?;
+        store::unmount()?;
+        PULLED_SINCE_EJECT.store(false, Ordering::SeqCst);
+        if let Err(e) = unload(Mode::Drive).and_then(|()| load(Mode::Drive)) {
+            mount_store();
+            return Err(e);
+        }
     }
     Ok(())
+}
+
+/// What the computer wrote before ejecting the drive is there to see, and the store is
+/// back here.
+fn after_eject() {
+    let _port = port();
+    if ejected() {
+        if let Err(e) = flush() {
+            log!("usb: flushing {DRIVE}: {e}");
+        }
+        mount_store();
+    }
 }
 
 /// What [`follow`] goes by: whether the cable's in, what it should be, and whether it's
@@ -393,9 +426,14 @@ fn stay_awake(mode: Mode, wanted: bool) {
 /// in a computer it watches for the eject, since nothing says when that happens.
 pub async fn follow((plugged, mode, was_ejected): (bool, Mode, bool)) -> io::Result<()> {
     settle().await?;
-    if was_ejected && !plugged {
-        tokio::task::spawn_blocking(reoffer).await.map_err(io::Error::other)??;
-        return Ok(());
+    if was_ejected {
+        tokio::task::spawn_blocking(after_eject).await.map_err(io::Error::other)?;
+        if !plugged {
+            PULLED_SINCE_EJECT.store(true, Ordering::SeqCst);
+        } else if PULLED_SINCE_EJECT.load(Ordering::SeqCst) {
+            tokio::task::spawn_blocking(reoffer).await.map_err(io::Error::other)??;
+            return Ok(());
+        }
     }
     stay_awake(mode, plugged && mode.stays_awake() && !was_ejected);
     if plugged && mode == Mode::Drive && !was_ejected {
@@ -412,13 +450,34 @@ fn set(want: Mode) -> io::Result<()> {
     change(&port(), want)
 }
 
-/// Makes the port this. On failure it goes back to what it was.
+/// Makes the port this, with the store going to a computer or coming back from one. On
+/// failure it goes back to what it was. Something here using the store is a failure.
 fn change(port: &Port, want: Mode) -> io::Result<()> {
     let was = loaded();
     if was == want {
         return Ok(());
     }
-    check(want)?;
+    if want == Mode::Drive {
+        store::unmount()?;
+    }
+    if let Err(e) = check(want).and_then(|()| swap(port, was, want)) {
+        if want == Mode::Drive {
+            mount_store();
+        }
+        return Err(e);
+    }
+    if was == Mode::Drive {
+        mount_store();
+    }
+    log!("usb: now {want}");
+    LOADED.store(want as u8, Ordering::SeqCst);
+    changes::notify(Change::Usb);
+    Ok(())
+}
+
+/// Unloads what's there and loads what's wanted, unless the port is asleep, or puts back
+/// what was there if that won't load.
+fn swap(port: &Port, was: Mode, want: Mode) -> io::Result<()> {
     if !port.asleep {
         unload(was)?;
         if let Err(e) = load(want) {
@@ -429,9 +488,6 @@ fn change(port: &Port, want: Mode) -> io::Result<()> {
             return Err(e);
         }
     }
-    log!("usb: now {want}");
-    LOADED.store(want as u8, Ordering::SeqCst);
-    changes::notify(Change::Usb);
     Ok(())
 }
 
