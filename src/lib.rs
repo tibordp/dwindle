@@ -8,17 +8,21 @@
 //!   ways out (dead-man timer, power button, reaping), and a look inside
 //!   the USB controller.
 //! - `net`: interfaces and routes, USB networking and its DHCP server,
-//!   generic netlink, Wi-Fi, and fetching over HTTPS.
+//!   generic netlink, Wi-Fi, mDNS, SNTP and name lookups.
+//! - `usb`, `store`: what the USB port is, and the user store.
 //! - `power`: the controller that decides sleep, the light and Wi-Fi
 //!   power saving from what everything else holds, the timers that wake
 //!   the system, and the hardware: battery, charger, CPU, frontlight.
 //! - `settings`: what is kept across boots.
 //! - `ui`: the E Ink panel, fonts, the touchscreen, and the framework
-//!   screen apps run in; `apps`: the apps, as tasks. `changes` tells them
-//!   when what they show changed.
+//!   screen apps run in; `apps`: the table of apps, and those in PID 1. `changes` tells
+//!   them when what they show changed.
 //! - `api`: PID 1's side of `dwindle-api`, what apps ask of the system.
 //! - `service`: the table of what runs in the background, and the way down.
 //! - `admin`: the shell, carried by SSH (with SFTP).
+//! - `print`, `vnc`: a printer on the network, and the screen over VNC.
+//!
+//! `docs/architecture.md` has how it all fits together.
 
 pub mod admin;
 #[cfg(feature = "apps")]

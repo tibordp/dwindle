@@ -42,8 +42,8 @@ feature, new or existing. If so, it has to manage without whatever's left out.
 
 | Feature | Without it |
 |---|---|
-| `persistence` | `/var/local` isn't mounted. Settings live in memory, at their defaults. The log is memory and the kernel's. No entropy seed, and no `authorized_keys`. |
-| `apps` | Only its home page, the status page and settings. No launcher, Sketch, showcase, calculator, calendar, notes, QR codes or Snake. |
+| `persistence` | `/var/local` isn't mounted. Settings live in memory, at their defaults. The log is memory and the kernel's. No entropy seed, no `authorized_keys`, and no `clean`. |
+| `apps` | Only its home page, the status page, settings and Wi-Fi, all in PID 1. No launcher or other apps, no processes or system API, no `dwindle_buffer` module, no user store, printing, VNC or HTTPS. |
 | `sleep` | It never suspends. |
 | `timezones` | Everything's UTC, and the tz database isn't in the binary. |
 
@@ -76,8 +76,7 @@ chosen through `/proc/bootmode`:
   us. Recovery has shown this working with `/var/local` not mounted.
 - It checks the partition table on every boot, and has code to rewrite it and
   format the userstore (`check_and_create_partitions`, "Reinitializing partition
-  table", "Formatting userstore"). When it does that hasn't been tested, so
-  repartitioning has to find out first.
+  table", "Formatting userstore"). When it does that hasn't been tested.
 - It looks for `update*.bin` on p4 and checks its signature.
 - It has a recovery menu on the serial console, a diags mode, and can export p4
   over USB mass storage with its own `g_file_storage.ko`.
@@ -124,7 +123,3 @@ is a network; the main build keeps it in the `/usb/mode` setting.
 Wi-Fi is there, but knows no networks; the settings app joins one until the next
 boot. mDNS is there too, under the default name, so it's `dwindle.local`
 on the cable without having to remember an address.
-
-## Open
-
-- **Smaller fonts**, by font class, as the design has planned.

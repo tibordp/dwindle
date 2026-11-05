@@ -1093,7 +1093,7 @@ impl Host {
 
     /// Says what's happening on the whole screen, which stays up through
     /// whatever comes next, and does it. `arm` boots dwindle next time; if
-    /// that fails, it stays put rather than coming back up in stock.
+    /// that fails, it stays put rather than coming back up in recovery.
     fn leave(&mut self, exit: Exit, arm: bool, why: &'static str) {
         if arm
             && let Err(e) = sys::arm(sys::MAIN_SLOT)
@@ -1431,6 +1431,9 @@ fn spawn_touch(path: &'static str, width: u32, height: u32, tx: Sender<Msg>) {
     let read = move || -> io::Result<()> {
         let device = Device::open_waiting(path, Duration::from_secs(30))?;
         let mut touchscreen = Touchscreen::open(device, width, height)?;
+        if let Err(e) = touch::stop_grip_suppression() {
+            log!("ui: touch: grip suppression: {e}");
+        }
         let m = touchscreen.mapping;
         log!(
             "ui: touch x {}..{} y {}..{}{}",

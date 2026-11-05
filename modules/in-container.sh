@@ -24,11 +24,23 @@ make -j"$JOBS" modules_prepare > /tmp/prepare.log 2>&1 || { tail -20 /tmp/prepar
 # With no vmlinux here, modpost can't tell what the kernel exports: loading it will.
 make -j"$JOBS" M=drivers/usb/gadget KBUILD_MODPOST_WARN=1 modules > /tmp/modules.log 2>&1 || { tail -20 /tmp/modules.log; exit 1; }
 
-BUILT=drivers/usb/gadget/gadgetfs.ko
-arm-linux-gnueabi-readelf -p .modinfo "$BUILT" | grep -q "vermagic=$VERMAGIC" || {
-    echo "$BUILT doesn't have the running kernel's vermagic:" >&2
-    arm-linux-gnueabi-readelf -p .modinfo "$BUILT" >&2
-    exit 1
+# Ours, which isn't a change to anything.
+BUFFER=/k/dwindle_buffer
+rm -rf "$BUFFER"
+mkdir "$BUFFER"
+cp /in/dwindle_buffer.c "$BUFFER"
+echo 'obj-m := dwindle_buffer.o' > "$BUFFER/Kbuild"
+make M="$BUFFER" KBUILD_MODPOST_WARN=1 modules > /tmp/buffer.log 2>&1 || { tail -20 /tmp/buffer.log; exit 1; }
+
+# What's built, and what it's called in kernel/out.
+deliver() {
+    arm-linux-gnueabi-readelf -p .modinfo "$1" | grep -q "vermagic=$VERMAGIC" || {
+        echo "$1 doesn't have the running kernel's vermagic:" >&2
+        arm-linux-gnueabi-readelf -p .modinfo "$1" >&2
+        exit 1
+    }
+    arm-linux-gnueabi-strip --strip-debug -o "/out/$2" "$1"
+    echo "built kernel/out/$2: vermagic $VERMAGIC"
 }
-cp "$BUILT" /out/gadgetfs-replies.ko
-echo "built kernel/out/gadgetfs-replies.ko: vermagic $VERMAGIC"
+deliver drivers/usb/gadget/gadgetfs.ko gadgetfs-replies.ko
+deliver "$BUFFER/dwindle_buffer.ko" dwindle_buffer.ko

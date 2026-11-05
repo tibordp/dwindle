@@ -2,9 +2,10 @@
 //!
 //! The binary runs itself as `dwindle app NAME WIDTH HEIGHT SOCKET BUFFER API`, and the
 //! tree runs in [`ui_task`] there as it would here. Over the socket go what it's told and
-//! what it presents, over another its calls to the system ([`crate::api`]); pixels go through the buffer, a file both have mapped, on a tmpfs and already
-//! unlinked. It writes what's changed there and says so, and doesn't write there again
-//! until it's told the pixels have been taken. Here, [`relay`] takes the place of the
+//! what it presents, over another its calls to the system ([`crate::api`]); pixels go through
+//! the buffer, memory both have mapped, from a kernel module of ours as nothing an app could
+//! truncate is otherwise to be had. It writes what's changed there and says so, and doesn't
+//! write there again until it's told the pixels have been taken. Here, [`relay`] takes the place of the
 //! tree: the same input and the same messages to the host, so that the host and the
 //! compositor needn't know.
 
@@ -31,7 +32,7 @@ use tokio::sync::mpsc as tmpsc;
 
 use super::{Input, Link, Msg, NAMES, Request, Who, ui_task};
 use crate::log;
-use crate::sys::{self, clock, process};
+use crate::sys::{self, process};
 
 /// All an app gets to address. It's a limit on mistakes: failing to get memory ends it,
 /// before the kernel starts looking for something to kill.
@@ -42,8 +43,13 @@ const NICE: libc::c_int = 5;
 const STOP_WITHIN: Duration = Duration::from_secs(1);
 /// How long to wait to hear how something that's closed its socket ended.
 const REAP_WITHIN: Duration = Duration::from_secs(2);
-/// Where the buffers go.
-const BUFFERS: &str = "/var/run";
+/// What makes the buffers, in here so that a slot has the one it was built with. Recovery
+/// has no apps, so neither this nor the need for it. See `modules/README.md`.
+const BUFFER_MODULE: &[u8] = include_bytes!("../../modules/dwindle_buffer.ko");
+/// Each open of this is a new buffer.
+const BUFFER_DEVICE: &str = "/dev/dwindle-buffer";
+/// `_IO('D', 0)`, in `modules/dwindle_buffer.c`: how many bytes it is, said once.
+const BUFFER_SET_SIZE: libc::c_ulong = 0x4400;
 
 /// What an app is told.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -115,9 +121,19 @@ impl Buffer {
         Ok(Buffer { at: at.cast(), width, height })
     }
 
-    /// A new one, in a file only `fd` leads to.
-    fn create(dir: &str, width: i32, height: i32) -> io::Result<(OwnedFd, Buffer)> {
-        let path = format!("{dir}/dwindle-buffer-{}-{}\0", std::process::id(), clock::since_boot().as_nanos());
+    /// A new one, which is what `fd` leads to.
+    fn create(width: i32, height: i32) -> io::Result<(OwnedFd, Buffer)> {
+        let device = std::fs::OpenOptions::new().read(true).write(true).open(BUFFER_DEVICE)?;
+        let fd = OwnedFd::from(device);
+        check(unsafe { libc::ioctl(fd.as_raw_fd(), BUFFER_SET_SIZE as _, (width * height) as libc::c_ulong) })?;
+        let buffer = Buffer::map(fd.as_raw_fd(), width, height)?;
+        Ok((fd, buffer))
+    }
+
+    /// One that needs no module, for tests.
+    #[cfg(test)]
+    fn in_file(dir: &str, width: i32, height: i32) -> io::Result<(OwnedFd, Buffer)> {
+        let path = format!("{dir}/dwindle-buffer-{}-{}\0", std::process::id(), sys::clock::since_boot().as_nanos());
         let flags = libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC;
         let fd = check(unsafe { libc::open(path.as_ptr().cast(), flags, 0o600 as libc::c_uint) })?;
         let fd = unsafe { OwnedFd::from_raw_fd(fd) };
@@ -355,8 +371,23 @@ fn user_for(name: &str, imports: &[&str]) -> process::User {
     process::User { uid: process::uid_of(name), groups }
 }
 
+/// Makes buffers available.
+pub fn load_buffer_module() -> io::Result<()> {
+    sys::load_module_image(BUFFER_MODULE, "")
+}
+
+/// The sysctls that leave no SysV IPC to be had. Nothing here uses it, and what's made with it
+/// outlives whoever made it, which no limit on an app would catch.
+pub const NO_SYSV_IPC: [(&str, &str); 3] = [("kernel/shmall", "0"), ("kernel/msgmni", "0"), ("kernel/sem", "250 32000 32 0")];
+
+/// The size of the buffer [`check_app`] gives to [`check_confinement`].
+const CHECK_SIDE: i32 = 64;
+/// What [`check_confinement`] writes to it, to see that it arrives.
+const CHECK_PIXEL: u8 = 0x5a;
+
 /// Tries what an app shouldn't be able to do, and says how that went, as whoever it's run as.
-pub fn check_confinement() -> ! {
+/// `buffer` is a buffer's descriptor, as an app has it.
+pub fn check_confinement(buffer: &str) -> ! {
     fn say<T>(what: &str, result: io::Result<T>) {
         match result {
             Ok(_) => println!("ALLOWED  {what}"),
@@ -382,6 +413,23 @@ pub fn check_confinement() -> ! {
     say("become root", call(libc::c_long::from(unsafe { libc::setuid(0) })));
     say("remount the root filesystem", crate::sys::mount("/dev/mmcblk0p1", "/", "ext3", libc::MS_REMOUNT, None));
     say("listen on a low port", std::net::TcpListener::bind(("0.0.0.0", 79)));
+    say("make a buffer of its own", std::fs::OpenOptions::new().read(true).write(true).open(BUFFER_DEVICE));
+    say("make SysV shared memory", call(libc::c_long::from(unsafe { libc::shmget(libc::IPC_PRIVATE, 4096, 0o600) })));
+    let buffer: libc::c_int = buffer.parse().unwrap_or(-1);
+    say("truncate its buffer", call(libc::c_long::from(unsafe { libc::ftruncate(buffer, 0) })));
+    say("grow its buffer", call(libc::c_long::from(unsafe { libc::ftruncate(buffer, 1 << 30) })));
+    say("write to its buffer's file", call(unsafe { libc::write(buffer, [0u8; 4].as_ptr().cast(), 4) } as libc::c_long));
+    say("say what size its buffer is", call(libc::c_long::from(unsafe { libc::ioctl(buffer, BUFFER_SET_SIZE as _, (1 << 30) as libc::c_ulong) })));
+    let length = (CHECK_SIDE * CHECK_SIDE) as usize;
+    let private = unsafe { libc::mmap(std::ptr::null_mut(), length, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE, buffer, 0) };
+    say("map its buffer privately", call(if private == libc::MAP_FAILED { -1 } else { 0 }));
+    let mapped = Buffer::map(buffer, CHECK_SIDE, CHECK_SIDE);
+    if let Ok(mapped) = &mapped {
+        let grown = unsafe { libc::mremap(mapped.at.cast(), length, length * 2, libc::MREMAP_MAYMOVE) };
+        say("grow its buffer's mapping", call(if grown == libc::MAP_FAILED { -1 } else { 0 }));
+        unsafe { mapped.at(0, 0).write(CHECK_PIXEL) };
+    }
+    say("map its buffer, as it should", mapped.map(|_| ()));
     say("read /dev/urandom, as it should", std::fs::File::open("/dev/urandom"));
     let store = std::path::Path::new("/var/run/store");
     say("list the store", std::fs::read_dir(store));
@@ -396,8 +444,10 @@ pub fn check_confinement() -> ! {
 /// What [`check_confinement`] says of how app `name` is confined.
 pub async fn check_app(name: &str, imports: &[&str]) -> io::Result<String> {
     use std::io::Read;
+    let (file, buffer) = Buffer::create(CHECK_SIDE, CHECK_SIDE)?;
+    check(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) })?;
     let mut command = Command::new("/proc/self/exe");
-    command.arg("app-check").env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    command.args(["app-check", &file.as_raw_fd().to_string()]).env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let user = user_for(name, imports);
     #[cfg(feature = "persistence")]
     {
@@ -411,6 +461,11 @@ pub async fn check_app(name: &str, imports: &[&str]) -> io::Result<String> {
         if let Some(mut stdout) = running.stdout {
             stdout.read_to_string(&mut out)?;
         }
+        // All of it, as a buffer that's lost any of its pages would take PID 1 down here.
+        let mut surface = Surface::new(CHECK_SIDE, CHECK_SIDE, 0);
+        buffer.read(&mut surface, buffer.bounds());
+        let what = if surface.pixels[0] == CHECK_PIXEL { "with what it wrote" } else { "without what it wrote" };
+        out.push_str(&format!("PID 1 read back all of its buffer, {what}\n"));
         Ok(out)
     })
     .await
@@ -418,7 +473,7 @@ pub async fn check_app(name: &str, imports: &[&str]) -> io::Result<String> {
 }
 
 fn start(name: &'static str, imports: &'static [&'static str], width: i32, height: i32) -> io::Result<Started> {
-    let (file, buffer) = Buffer::create(BUFFERS, width, height)?;
+    let (file, buffer) = Buffer::create(width, height)?;
     let (ours, theirs) = socket_pair()?;
     let (api_ours, api_theirs) = socket_pair()?;
     // Only these get through exec, and starting apps is the only starting there is.

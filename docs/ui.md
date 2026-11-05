@@ -1,7 +1,6 @@
 # The UI: compositor and toolkit
 
-A living design document. It describes what we're building and why; it
-changes as decisions are made. Items marked **(open)** aren't decided yet.
+How the UI is built, and why. What isn't built yet is in [TODO.md](../TODO.md).
 
 ## Goals
 
@@ -12,14 +11,13 @@ changes as decisions are made. Items marked **(open)** aren't decided yet.
   system UI only.
 - **Standard widgets** (button, checkbox, text field, list) with focus and
   event routing, and key presses as a first-class concept, whatever
-  produces them: the on-screen keyboard now, a USB keyboard or VNC later.
+  produces them: the on-screen keyboard or VNC.
 - **Layout** built on rows, columns, grids and scroll containers.
 - **A flat, simple, consistent look.**
 - **Self-contained components**: React's encapsulation of state and
   behaviour, in a form that suits Rust.
 
-Not goals: CJK text (for now), images (after the MVP), dark mode, a
-system-wide landscape mode, autocorrect or suggestions.
+Not goals: dark mode, a system-wide landscape mode, autocorrect or suggestions.
 
 ## Architecture
 
@@ -85,9 +83,10 @@ system-wide landscape mode, autocorrect or suggestions.
 | Crate | Contents | Runs on |
 |---|---|---|
 | `dwindle-ui` | drawing, text, layout, widgets, the component runtime, and the compositor's core (layers, damage, refresh policy, ghosting, input routing) behind a `Panel` trait | Mac and Kindle |
-| `dwindle-apps` | the system UI and the apps, reaching device services only through a narrow `Services` trait (Wi-Fi, power, light, settings) | Mac and Kindle |
-| `dwindle` | PID 1 and the Linux services; implements `Panel` for the EPDC and touchscreen, and `Services` for real | Kindle |
-| `dwindle-sim` | a Mac window; implements `Panel` and a fake `Services` | Mac |
+| `dwindle-api` | what an app can ask of the system, on either side of a process boundary | Kindle |
+| `dwindle-apps` | the apps in processes of their own, reaching the system only through `dwindle-api` | Kindle |
+| `dwindle` | PID 1 and the Linux services; the system UI and the apps that stay in PID 1; implements `Panel` for the EPDC and touchscreen | Kindle |
+| `dwindle-sim` | a Mac window; implements `Panel`, with a demo app | Mac |
 
 The compositor core and its `Panel` backend are split the way the power
 controller's `Core` and `Backend` are: the decisions are pure and testable,
@@ -125,8 +124,7 @@ the hardware is behind a trait.
   `Phase::Hidden`, and `Hidden::Stop` is gone, with its memory and whatever it was
   doing, and starts afresh next time. Either way, opening one asks it to paint,
   and the commit waits for it, so it's one full refresh.
-- **Landscape is per app**, opted into by the app (the trackpad, signage and
-  the like), with the screen's top edge on the right as it's held. Its buffer
+- **Landscape is per app**, opted into by the app (the trackpad), with the screen's top edge on the right as it's held. Its buffer
   is 1448×1072; the compositor rotates damaged rectangles as it copies them,
   and rotates touches back. The shell and every system overlay are portrait
   only, and the system sheet's swipe stays where it is, which for a landscape
@@ -189,17 +187,14 @@ what they painted to stay up, through suspend too.
     it on and off, filled while on, with all its waves when connected),
     **settings** (a gear, which opens the settings app) and **power**.
 - Power offers its choices in a dialog: reboot (arm, then reboot), power off
-  (arm, then power off) and reboot to recovery (reboot without arming, which
-  comes up in stock). It's a layer of its own, as the sheet is too short to
+  (arm, then power off) and reboot to recovery (reboot without arming). It's a layer of its own, as the sheet is too short to
   hold it, and while it's up nothing else answers.
 - Before leaving, the whole screen says what's happening and the panel is
   allowed to finish, since e-ink keeps its last picture with no power. If
-  arming fails, it stays up rather than coming back in stock.
+  arming fails, it stays up rather than coming back in recovery.
 - **Apps are switched in the launcher**, a full-screen app that's in front at
   boot and lists the others; the sheet's home button comes back to it, as one
   refresh of the whole screen once the launcher has painted.
-- **A kiosk app can claim the top edge too.** The way out is then SSH,
-  which fits the shell being the admin interface.
 - The power button always suspends immediately, whatever is on screen;
   holding it for a second offers the power menu, over whatever is on screen.
   Held for very long, the hardware resets the device, however stuck it is.
@@ -226,7 +221,7 @@ step, with the app in front told `Phase::Sleeping` as it starts:
 Quiet wakes for timers leave the panel alone, unless the app in front has something
 new to show and asks with `ui::show_asleep`, holding on to its timer's `Wake` until
 that returns. That goes on with a full refresh, as it may be hours since the last.
-The calendar does this at midnight and the weather app hourly, and signage could on any schedule. A full wake hides the sleep screen and shows
+The calendar does this at midnight and the weather app hourly. A full wake hides the sleep screen and shows
 everything with one full refresh, which also clears whatever the panel
 went through while asleep. The app in front is told `Phase::Waking` as it starts,
 and that refresh waits for it, so a clock is right and an app that repainted is
@@ -314,8 +309,8 @@ pub enum Key {
 - Every source produces this one type. Key events go to the focused layer
   (the app, unless the sheet is open), there to the focused widget first,
   then up through its ancestors (Escape closes a dialog, apps have
-  shortcuts). A widget can consume everything, as a terminal does, so Tab
-  and Escape never escape it.
+  shortcuts). A widget can consume everything, so Tab and Escape never
+  escape it.
 - **The keyboard is coupled to fields only by a purpose hint**: text,
   number, email, URL, password, PIN or terminal. It chooses the layout and
   never sees the text.
@@ -332,7 +327,6 @@ pub enum Key {
   `:focus-visible`; with touch, a text field shows only its cursor.
 - An open dialog keeps focus inside: a widget it opens over loses focus (so
   the keyboard goes) and gets it back when the dialog closes.
-- **(planned)** An `.autofocus()` prop.
 
 ## Components
 
@@ -404,7 +398,7 @@ impl<M: 'static> Component for NetworkPicker<M> {
 
 fn scan(state: &mut State) -> Task<Msg> {
     state.scanning = true;
-    Task::future(async { Msg::Scanned(services().wifi().scan().await) })
+    Task::future(async { Msg::Scanned(wifi::scan().await) })
 }
 ```
 
@@ -413,8 +407,8 @@ fn scan(state: &mut State) -> Task<Msg> {
   `view`; its `State` persists.
 - **Identity** is the position in the tree, plus `.key(…)` in lists.
 - **Lifecycle:** state is created and `mount` runs when the component first
-  appears. When it leaves the tree, its state is dropped and its tasks and
-  subscriptions are cancelled.
+  appears. When it leaves the tree, its state is dropped and its tasks are
+  cancelled.
 - **Outputs** go to the parent through callbacks (`on_pick` above);
   everything else stays inside. What an app's root outputs goes to the system as
   a `Request`: to open another app, say, or for the power menu.
@@ -422,29 +416,26 @@ fn scan(state: &mut State) -> Task<Msg> {
   `Sleeping`, `Waking`, `Covered` or `Uncovered` (the sheet or the power menu has
   opened over it), all the way down. A tree starts out shown.
 - **Local re-render:** when a component's state changes, only its `view`
-  runs again. **(planned)** Props that are `PartialEq` and unchanged skip
-  `view` altogether; for now a parent's render renders its components too.
+  runs again. A parent's render renders its components too.
 - **Views are elements:** `view` returns an `Element<Msg>`, and every widget
   turns into one with `.into()` (or `.key(…)` in lists). Under the hood the
   runtime reconciles each new element tree against the retained one, by
   widget type and position or key, as React does with fibers.
-- **External events** (Wi-Fi status, a followed setting) arrive through
-  subscriptions, so `update` stays the only place state changes.
+- **External events** (Wi-Fi status, a followed setting) arrive as messages
+  from a task waiting on `changes`, so `update` stays the only place state
+  changes.
 - **Widgets keep their own interaction state** (cursor, selection, scroll
   offset, pressed). A text field is controlled for its value only.
 - **The app is the root component**, with nothing to emit.
 - Callbacks are `fn` pointers in this sketch, which a message constructor
-  like `Msg::Picked` fits. They may be generalized to closures; props then
-  need an explicit comparison.
-- A JSX-like macro may come later, purely as syntax over the builders.
+  like `Msg::Picked` fits.
 
-### Widgets for the MVP
+### Widgets
 
 Text (rich), button, icon button, app tile, checkbox, text field (single line), list
 item (with an icon, if wanted), a list of facts (labels and values, closer together), tabs, icon, text area, slider, meter, chart (a line over bars), tail, page, row, column, grid, corner, expand, space, rule, scroll container
 (paged), modal dialogs, a sketchpad (fingers drawing), a trackpad (fingers
-moving a pointer on something else, which paints nothing as they do), and a picture. **(planned)** A general canvas (raw touches
-and drawing).
+moving a pointer on something else, which paints nothing as they do), and a picture.
 
 ### Dialogs
 
@@ -555,18 +546,13 @@ presses in the top 80 px are held back in case they're the system sheet's swipe.
   pipeline: Tabler's, cut down by `scripts/icons.sh` to the icons actually used, so
   the rest never enters the repo or the binary. To add one, name it there and run
   it again. The pens' stroke widths in the sketch app are the one thing still drawn.
-- **Images after the MVP:** decoding (`png`, `zune-jpeg`) and dithering to
-  16 greys once, at decode time (Floyd–Steinberg for photos, ordered for
-  anything partly redrawn).
 
 ## Typography
 
-- **Scripts:** Latin, Greek and Cyrillic. CJK may be revisited.
-- **Font classes, not fonts.** Apps choose a class (sans for the UI, serif
-  for reading, monospace, icons) with a weight, a style and a size from the
-  theme. Rich-text spans name classes too. That keeps the look consistent,
-  and lets a reduced build (a recovery variant) embed subsets with only the
-  characters it needs.
+- **Scripts:** Latin, Greek and Cyrillic.
+- **Font classes, not fonts.** Apps choose a class (sans for the UI,
+  monospace, icons) with a weight, a style and a size from the theme.
+  Rich-text spans name classes too. That keeps the look consistent.
 - **Rich text** (styled spans within a paragraph) from the start.
 - **The pipeline:** font selection and fallback, shaping, bidirectional
   text, Unicode line breaking, wrapping with ellipsis and line limits,
@@ -591,12 +577,8 @@ presses in the top 80 px are held back in case they're the system sheet's swipe.
   antialiased text looks thin and grey there.
 - **Layouts are cached** per text widget and redone only when the text, its
   style or the width changes.
-- **Fonts are embedded**, all OFL-licensed: candidates are Noto Sans, Inter
-  or Atkinson Hyperlegible for the UI, and Literata for reading.
-  **(open)** which, judged on the panel. Until then the classes use
-  placeholders already in the build: Ubuntu Light for sans, Hack for
-  monospace, with bold and italic synthesized.
-- Hyphenation, justification and paging are left for a reader app.
+- **Fonts are embedded:** Ubuntu Light for sans and Hack for monospace, with
+  bold and italic synthesized.
 
 ## Theme
 
@@ -622,8 +604,6 @@ Widgets:
 - **List item:** a full-width row at least 8 mm tall with a light
   separator; pressed inverted.
 
-The look will be judged once it can be seen, and is easy to change.
-
 ## The on-screen keyboard
 
 - Full width, five rows of 96 px with 8 px gaps (528 px). QWERTY under a
@@ -632,14 +612,8 @@ The look will be judged once it can be seen, and is easy to change.
   lock. `?123` switches to a page with every other ASCII symbol.
 - **Layouts follow the purpose hint:** a keypad four keys wide for numbers
   (with `-`, `.` and `,`) and for PINs (digits only); `@` beside the space
-  bar for email, `/` for URLs; passwords never capitalize.
-  **(planned)** A **terminal** variant adds Ctrl, Alt, Esc, Tab, arrows,
-  PgUp/PgDn, Home/End and F-keys, with latching modifiers (a double tap
-  locks them); normal fields never get it. For now a terminal gets the
-  text layout.
-- **(planned)** **Long-press for accents:** variants appear over the
-  neighbouring keys, inside the keyboard's own area; slide onto one and
-  release.
+  bar for email, `/` for URLs; passwords never capitalize. A terminal gets
+  the text layout.
 - Keys invert with a Feedback update while held and send on release, so
   sliding off cancels. The gaps between keys count toward the nearest key.
   Backspace repeats while held: after 500 ms, then every 80 ms.
@@ -649,13 +623,11 @@ The look will be judged once it can be seen, and is easy to change.
   key's rectangle and nothing else, and the keyboard tracks each finger.
   It runs in a `Ui` whose root publishes what was typed, and gets a new
   root when the purpose changes.
-- It appears when a widget with a purpose hint gets focus and no hardware
-  keyboard is attached. **(planned)** Telling whether one is; on the device
-  there's never one yet.
+- It appears when a widget with a purpose hint gets focus. Only the simulator
+  can say that a hardware keyboard is attached, which keeps it away.
 - Typed characters show in the field with a Feedback update, like every
   change the field marks, and are cleaned up once typing pauses.
-- **(open)** The keyboard in a landscape app; for now, landscape apps get no
-  on-screen keyboard.
+- Landscape apps get no on-screen keyboard.
 
 ## Remote access
 
@@ -680,32 +652,5 @@ system's own layers come sideways over one, as they do on the device held that w
   - a visible flash for full refreshes;
   - fast updates shown in black and white until their cleanup.
 - **A debug overlay outlines each update** with its kind.
-- The fake `Services` behaves plausibly (a scan returns a few networks after
-  two seconds).
-- **Tests run natively on the Mac** for `dwindle-ui` and `dwindle-apps`:
-  - snapshot tests that render trees headlessly and compare them to
-    reference images in the repository, with a command to accept intended
-    changes;
-  - damage assertions ("toggling this checkbox damages only its rectangle").
-- **The reduced build** picks a character set per font class with feature
-  flags. Subset fonts are generated with a script (fonttools through `uv`)
-  and committed, so the build needs no extra tools.
-
-## Order of work
-
-1. ~~Spike cosmic-text against parley~~: parley.
-2. ~~Workspace and `dwindle-ui`'s foundations: surfaces, the rasterizer,
-   text, the compositor core with the update kinds, fast-then-clean and
-   ghosting, input routing. The simulator.~~
-3. ~~The component runtime, layout, the MVP widgets and the theme.~~ Not
-   yet: subscriptions, skipping unchanged props. The canvas is a
-   sketchpad for now.
-4. ~~The compositor on the device: the EPDC backend, layers, the suspend
-   sequence. The existing status and sketch apps ported onto it.~~
-5. ~~The on-screen keyboard and the app shift.~~ Not yet: long-press
-   accents, the terminal variant, telling whether a hardware keyboard is
-   attached.
-6. ~~The launcher and the system sheet.~~ Not yet: a kiosk app claiming the top
-   edge.
-7. ~~The first real app: settings, with Wi-Fi (list networks, enter a passphrase
-   on the on-screen keyboard, join), the light, power, time and the device.~~
+- **Tests run natively on the Mac** for `dwindle-ui`, with assertions on damage
+  ("toggling this checkbox damages only its rectangle").

@@ -18,6 +18,15 @@ use crate::sys::input::{self, AbsInfo, Device};
 
 /// The controller tracks up to ten fingers.
 const SLOTS: usize = 10;
+/// What its firmware calls grip suppression, which is on whenever it starts and which Amazon's
+/// driver leaves alone. With it on, a moving finger is reported far less often, so a line drawn
+/// with it comes out in long straight pieces.
+const GRIP_SUPPRESSION: &str = "/sys/devices/platform/imx-i2c.1/i2c-1/1-0024/main_ttsp_core.cyttsp4_i2c_adapter/enable_grip_suppression";
+
+/// Turns grip suppression off until the controller next starts.
+pub fn stop_grip_suppression() -> io::Result<()> {
+    std::fs::write(GRIP_SUPPRESSION, "0")
+}
 /// A new contact this close (in screen pixels) to a finger already down is
 /// that finger: two real fingertips are never this close.
 const SAME_FINGER: i32 = 40;

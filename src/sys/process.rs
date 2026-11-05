@@ -43,7 +43,7 @@ const FIRST_UID: u32 = 10_000;
 const UIDS: u32 = 50_000;
 
 /// A number for what's called `name`, the same every time, as what it owns stays across
-/// boots. FNV-1a: a test sees to it that the apps there are don't collide.
+/// boots. FNV-1a.
 pub fn uid_of(name: &str) -> u32 {
     let hash = name.bytes().fold(0x811c_9dc5_u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193));
     FIRST_UID + hash % UIDS

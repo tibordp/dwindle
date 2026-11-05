@@ -1,10 +1,9 @@
 # What dwindle touches on the filesystem
 
 Every path dwindle reads, writes, mounts or hands to the kernel, grouped by
-where it lives. This is the inventory for repartitioning (the idea, still
-undecided, is to merge p3 and p4 into one ext partition), so it matters
-most which partition each thing is on and who writes it. Keep it up to
-date with every change that adds, moves or drops a path.
+where it lives. What matters most is which partition each thing is on and
+who writes it. Keep it up to date with every change that adds, moves or drops
+a path.
 
 The recovery build doesn't use any of what's on `/var/local`: see
 [recovery.md](recovery.md).
@@ -15,10 +14,10 @@ The recovery build doesn't use any of what's on `/var/local`: see
 |---|---|---|---|
 | `mmcblk0boot0` | 2 MiB | eMMC boot area: U-Boot, built 2023 | untouched |
 | `mmcblk0boot1` | 2 MiB | eMMC boot area, empty | untouched |
-| `mmcblk0p1` | 450 MiB | root filesystem, ext3, shared with stock | mounted by the kernel (`root=/dev/mmcblk0p1 ro`); remounted rw only to write the files marked *rw* below |
+| `mmcblk0p1` | 450 MiB | root filesystem, ext3, stock's until `clean` | mounted by the kernel (`root=/dev/mmcblk0p1 ro`); remounted rw only to write the files marked *rw* below |
 | `mmcblk0p2` | 64 MiB | the diags partition by name, but stock mounts it at `/usr/share/nh`, for what isn't known; ext3, with almost nothing on it | untouched |
 | `mmcblk0p3` | 64 MiB | `/var/local`, ext3 | mounted at `/var/local` (`MS_NOATIME`); all of dwindle's state |
-| `mmcblk0p4` | 3.0 GiB | stock's user store (books, documents), FAT | its FAT32 filesystem starts 8 KiB in, in a partition of its own; mounted at `/var/run/store` through `/dev/loop0` ([`store`](../src/store.rs)), except while offered raw to a computer when USB is set to be a drive, with `g_file_storage`; a computer ejecting it brings it back. Recovery doesn't mount it. What's printed to the Kindle is kept on it in `Printed/<time>-<job>/<page>.page` (grey, run-length packed, see [`raster`](../src/print/raster.rs)), with `name.txt` for what the job called itself, written for each job (with `.spool-<job>` beside them while one's arriving) |
+| `mmcblk0p4` | 3.0 GiB | stock's user store (books, documents), FAT | its FAT32 filesystem starts 8 KiB in, in a partition of its own; mounted at `/var/run/store` through `/dev/loop0` ([`store`](../src/store.rs)), except while offered raw to a computer when USB is set to be a drive, with `g_file_storage`; a computer ejecting it brings it back. Recovery doesn't mount it. What's printed to the Kindle is kept on it in `Printed/<time>-<job>/<page>.page` (grey, run-length packed, see [`raster`](../crates/api/src/raster.rs)), with `name.txt` for what the job called itself, written for each job (with `.spool-<job>` beside them while one's arriving) |
 
 Before p1, in the raw area dwindle never touches:
 
@@ -36,14 +35,15 @@ anything, including how to fix it.
 
 The initramfs runs first and its `/init` is Amazon's `bin/recovery-util`: see
 [recovery.md](recovery.md). It checks the partition table on every boot and can
-rewrite it, so repartitioning has to reckon with it.
+rewrite it.
 
 Mounted at boot besides: `proc` on `/proc`, `sysfs` on `/sys`, a `tmpfs`
 on `/dev` (mode 755), populated by dwindle (there is no devtmpfs), and a `tmpfs`
-on `/var/run`.
+on `/var/run`. While the trackpad app has the USB port, `gadgetfs` is mounted on
+`/dev/gadget`.
 
-An app in a process of its own has a screenful of pixels in a file on `/var/run`,
-unlinked as soon as it's made, so it isn't there to see.
+An app in a process of its own has a screenful of pixels from `/dev/dwindle-buffer`,
+which is memory and has no file.
 
 `/var/run/resolv.conf` is written there from the Wi-Fi lease or
 `/net/nameservers`, and `/etc/resolv.conf` on the root is a symlink to it, which
@@ -57,13 +57,16 @@ Read-only except where marked; *rw* means written inside
 | Path | Use |
 |---|---|
 | `/sbin/init` | the boot shim (`crates/shim` in this repo): boots a slot once if one is armed, else recovery |
-| `/sbin/init.orig` | stock's init script, as it was found, for `scripts/kindle.sh uninstall` |
+| `/sbin/init.orig` | stock's init script, as it was found, for `scripts/kindle.sh uninstall`, until `clean` |
 | `/sbin/dwindle.main` | the main build; *rw*: `install` writes `.new` beside it and renames it over |
 | `/sbin/dwindle.recovery` | the recovery build; *rw*: `install recovery` |
 | `/sbin/dwindle.NAME` | any other slot, by name |
 | `/sbin/dwindle.main.prev` | *rw*: hard link to the binary that was running before an `install`, and so on for each path installed to |
 | `/etc/dwindle.slot` | *rw*: names the slot for the next boot; `arm` and the system sheet's reboot and power off write it; the shim deletes it before booting that |
-| `/etc/dwindle.arm` | *rw*: also written by `arm`, for the init script the shim replaces, until that's gone from the device |
+| `/dev/console`, `/dev/null` | device nodes for the first process, before its own `/dev` is mounted over them |
+| `/etc/hosts`, `/etc/services`, `/etc/resolv.conf` | what musl reads; the last is a symlink into `/var/run` |
+| `/etc/version.txt` | not ours: Amazon's initramfs looks at it, for updates it seems |
+| `/PRE_GM_DEBUGGING_FEATURES_ENABLED__REMOVE_AT_GMC` | not ours: an empty, immutable file, from the jailbreak going by its date. With it there, Amazon's initramfs skips its downgrade checks on an update from p4 |
 | `/lib/modules/<release>/…` | kernel modules (`init_module` from memory); see below |
 | `/lib/firmware/<name>` | firmware served to the kernel on request |
 | `/lib/firmware/dwindle/epdc.wrf.gz` | the E Ink waveform, preferred for EPDC requests |
@@ -86,6 +89,9 @@ Kernel modules loaded, relative to `/lib/modules/<release>`:
   (with `board_data_file=` pointing into `/opt/ar6k`).
 - The shell's `insmod PATH` takes any path under it.
 
+The main build also loads `dwindle_buffer`, from inside its own binary rather than from the
+disk, at boot: see [`modules/README.md`](../modules/README.md). Recovery doesn't.
+
 ## `/var/local` (p3)
 
 All of dwindle's state is in `/var/local/dwindle` (created at boot if
@@ -105,7 +111,8 @@ user of its own (see [ui.md](ui.md)), and has `/var/local/apps/NAME`, mode 0700,
 | `ssh_host_ed25519_key` (+ `.new`) | safe save, once, if missing or unreadable | the SSH host key |
 | `authorized_keys` | never (put there by hand) | SSH public keys, read on every login |
 | `udc-stall.txt` | by the stall watcher, which is off unless started | USB controller dumps |
-| `light`, `power`, `wifi` | never | left over from before the settings file; nothing reads them |
+| `light`, `power`, `wifi` | never | left over from before the settings file, on a device that had them; nothing reads them, and `clean` removes them |
+| `notes/`, `weather.json` | never | left over from before apps had folders of their own, on a device that had them; nothing reads them, and `clean` removes them |
 | `/var/local/eink/waveforms/*.wrf.gz` | never (stock's) | waveform fallback, first by name |
 | `/var/local/apps/notes/<time>.txt` (+ `.new`) | safe save, a moment after typing | the notes app's notes |
 | `/var/local/apps/weather/weather.json` (+ `.new`) | safe save, after each fetch | the weather app's last forecast, to show with no network |
@@ -121,20 +128,30 @@ Nodes are made from `/sys/dev/{block,char}` at boot and from uevents later
 `/dev/rtc0`, `/dev/urandom`, `/dev/kmsg` (log), `/dev/mem` (the `udc`
 command and the stall watcher: USB controller registers, which they read
 and, to clear the NAK bits, write), `/dev/mmcblk0p3` (mounted),
-`/dev/root` (remounted).
+`/dev/root` (remounted), `/dev/mmcblk0p4` and `/dev/loop0` (the user store),
+`/dev/ttyGS0` (the serial console), `/dev/gadget/fsl-usb2-udc` and its endpoints
+(the trackpad app), `/dev/dwindle-buffer` (an app's pixels).
 
 ## Kernel interfaces (`/proc`, `/sys`)
 
 Not storage, but what dwindle hands to and reads from the kernel:
 
 - sysctls under `/proc/sys`: `kernel/panic` (10), `kernel/panic_on_oops`
-  (1), `kernel/hotplug` (empty), `kernel/hostname` (from `/system/hostname`), read `kernel/random/entropy_avail`.
-- `/proc/meminfo`, `/proc/<pid>/comm`, `/proc/self/exe`, `/proc/iomem`,
-  `/proc/interrupts`, `/proc/net/tcp`, `/proc/eink/waveform/{source,human_version}`.
+  (1), `kernel/hotplug` (empty), `kernel/modprobe` (empty), `kernel/hostname` (from `/system/hostname`), read `kernel/random/entropy_avail`.
+  With apps, to leave no SysV IPC: `kernel/shmall` (0), `kernel/msgmni` (0), `kernel/sem` (no arrays).
+- `/proc/meminfo`, `/proc/mounts`, `/proc/<pid>/comm`, `/proc/<pid>/fd` (who has
+  a file open on the store), `/proc/self/exe`, `/proc/self/oom_score_adj`,
+  `/proc/iomem`, `/proc/interrupts`, `/proc/net/tcp`,
+  `/proc/eink/waveform/{source,human_version}`.
+- Touch: `/sys/devices/platform/imx-i2c.1/i2c-1/1-0024/main_ttsp_core.cyttsp4_i2c_adapter/enable_grip_suppression`,
+  written 0 once the touchscreen is open, as the controller otherwise reports a moving finger far
+  less often.
 - Power: `/sys/power/state`, `/sys/power/wakeup_count`,
   `/sys/class/rtc/rtc0/wakealarm`,
   `/sys/class/power_supply/max77696-{battery,charger}`,
   `/sys/class/power_supply/max77696-uic/present`,
+  `/sys/devices/system/wario_battery/wario_battery0` (the fuel gauge),
+  `/sys/devices/system/wario_hall/wario_hall0/hall_detect` (the lid),
   `/sys/devices/system/cpu/cpu0/cpufreq` (the governor; `scaling_min_freq`
   raised to `cpuinfo_max_freq` for two seconds after a touch),
   `/sys/class/backlight/max77696-bl`,
@@ -143,6 +160,8 @@ Not storage, but what dwindle hands to and reads from the kernel:
   (the power light: 0 is green, 1 is amber).
 - Networking: `/sys/class/net/<if>` (`address`, `carrier`,
   `statistics/*`), netlink sockets (route, generic/nl80211, uevents).
+- USB: `/sys/devices/platform/fsl-usb2-udc/gadget/gadget-lun0/file` (what the
+  drive is backed by).
 - Firmware loading: `/sys<devpath>/{loading,data}`.
 
 ## Writes from the shell
@@ -151,3 +170,16 @@ Not storage, but what dwindle hands to and reads from the kernel:
 writes a PGM wherever it's told (without `PATH` it goes to stdout, for the other
 end of an SSH connection). These aren't fixed paths, but they are
 how files like `screen.pgm` end up on `/var/local`.
+
+## Removing the rest
+
+`clean` lists everything on the root and `/var/local` that isn't in this document,
+and `clean --delete` removes it, stock and the jailbreak included, clearing the
+immutable flag the jailbreak puts on its files. It looks at the root through a bind
+mount on `/var/run/clean`, so that it sees what's under `/dev`, `/proc`, `/sys`,
+`/var/run` and `/var/local`: of that, only `/dev/console` and `/dev/null` stay, and the
+list shows the rest under those same names. It also makes `/var/local` root's,
+mode 0755. It leaves stock unable to boot, so it refuses unless `/sbin/init` and
+`/sbin/dwindle.recovery` are binaries. What it keeps is
+[`KEEP`](../src/admin/clean.rs), which has to follow this document. The main build has it;
+recovery doesn't.

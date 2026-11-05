@@ -59,7 +59,7 @@ fn main() {
         let args: Vec<String> = std::env::args().skip(1).collect();
         match args.split_first().map(|(first, rest)| (first.as_str(), rest)) {
             Some(("app", rest)) => ui::child::main(rest),
-            Some(("app-check", [])) => ui::child::check_confinement(),
+            Some(("app-check", [buffer])) => ui::child::check_confinement(buffer),
             _ => {}
         }
     }
@@ -187,6 +187,19 @@ fn boot() {
     for (name, value) in [("kernel/panic", "10"), ("kernel/panic_on_oops", "1"), ("kernel/hotplug", ""), ("kernel/modprobe", "")] {
         if let Err(e) = sys::sysctl(name, value) {
             log!("sysctl {name}: {e}");
+        }
+    }
+
+    // Before the coldplug, which makes its device node.
+    #[cfg(feature = "apps")]
+    {
+        if let Err(e) = ui::child::load_buffer_module() {
+            log!("the buffer module: {e}");
+        }
+        for (name, value) in ui::child::NO_SYSV_IPC {
+            if let Err(e) = sys::sysctl(name, value) {
+                log!("sysctl {name}: {e}");
+            }
         }
     }
 

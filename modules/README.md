@@ -3,7 +3,8 @@
 Modules for the Kindle's own kernel, which stays as it is: Amazon publishes its source,
 and a module built from that with the running kernel's config and a like compiler loads
 into it. Stock has no GadgetFS, the filesystem that lets a USB device be written in
-userspace, so `src/usb/gadgetfs.rs` needs one from here.
+userspace, so `src/usb/gadgetfs.rs` needs one from here. And nothing on this kernel gives
+memory an app can map but not truncate, so `src/ui/child.rs` needs `dwindle_buffer`.
 
 | File | |
 |---|---|
@@ -11,6 +12,8 @@ userspace, so `src/usb/gadgetfs.rs` needs one from here.
 | `Dockerfile` | the toolchain: Ubuntu 16.04's GCC 4.9, as stock used 4.9.1 |
 | `config-3.0.35-lab126` | the running kernel's config, from `/proc/config.gz` |
 | `gadgetfs-replies.patch` | our change to GadgetFS |
+| `dwindle_buffer.c` | memory for an app and PID 1 to share |
+| `dwindle_buffer.ko` | that, built, and committed: it's in the main binary, and building that shouldn't take Amazon's source |
 
 Amazon's source isn't in this repository: it's 331 MB. `kernel/` is ignored by git, and
 holds it and what's built.
@@ -37,8 +40,9 @@ modules/build.sh
 ```
 
 The first run unpacks the kernel into the Docker volume `dwindle-kernel` and takes under a
-minute, even under emulation on an ARM Mac. It leaves `kernel/out/gadgetfs-replies.ko`, having
-checked that its vermagic is what the kernel asks for:
+minute, even under emulation on an ARM Mac. It leaves `kernel/out/gadgetfs-replies.ko` and
+`kernel/out/dwindle_buffer.ko`, with a copy of the last in `modules/`, having checked that their
+vermagic is what the kernel asks for:
 `3.0.35-lab126 preempt mod_unload ARMv7 p2v8`. That's the only check the kernel does:
 this config has neither `MODVERSIONS` nor module signing, so a module whose structures
 don't match would load and misbehave. Hence the same config and a like compiler.
@@ -47,7 +51,10 @@ symbols of those on the device.
 
 ## Installing
 
-Modules live on `/var/local`, which isn't replaced by installing dwindle:
+`dwindle_buffer` needs no installing: `include_bytes!` puts it in the main binary, which
+loads it at boot. Recovery has no apps, so it doesn't have or load it.
+
+GadgetFS lives on `/var/local`, which isn't replaced by installing dwindle:
 
 ```sh
 scp kernel/out/gadgetfs-replies.ko root@192.168.0.64:/var/local/dwindle/modules/
@@ -55,6 +62,26 @@ scp kernel/out/gadgetfs-replies.ko root@192.168.0.64:/var/local/dwindle/modules/
 
 `scp` exits with 1 from dwindle's SFTP server even when it worked, so read the file back
 to be sure.
+
+## `dwindle_buffer`
+
+An app and PID 1 share a screenful of pixels. On a tmpfs file, the app needs a writable
+descriptor to map it, and with that it can `ftruncate` it, or grow it until the tmpfs is full. PID 1
+reading a page that's gone is a SIGBUS, and PID 1 dying reboots the device. Newer kernels have
+sealed `memfd`s for this.
+
+Here, each open of `/dev/dwindle-buffer` is a new buffer. `do_sys_ftruncate` refuses anything
+that isn't a regular file, and there's no `read` or `write`. An open needs `CAP_SYS_ADMIN` as
+well as the node being root's, as it holds memory. The `SET_SIZE` ioctl works once, and it's
+done before an app gets the descriptor. It allocates the pages, zeroed, and `mmap` inserts them
+all with `vm_insert_page`, so there's no fault handler to get wrong. `VM_DONTEXPAND` stops
+`mremap` asking for more. A mapping holds the file open, so the pages stay until the last
+descriptor and mapping have gone.
+
+Only a shared mapping of the start of it works.
+
+`app check NAME` tries all of this from an app's user. The tests in Docker can't load it, so they
+use a file through `Buffer::in_file`.
 
 ## The patch
 

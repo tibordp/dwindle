@@ -1,6 +1,6 @@
 //! Files: what's on the user store, and only that. Hold a file or folder to rename, copy,
-//! move or delete it. Text can be read; nothing else can be opened yet. Whenever a computer
-//! has the store, there's nothing here but saying so.
+//! move or delete it. A file goes to whichever app takes its kind, and failing that, text can
+//! be read here. Whenever a computer has the store, there's nothing here but saying so.
 
 use std::io;
 use std::path::{Path, PathBuf};

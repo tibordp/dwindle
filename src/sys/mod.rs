@@ -82,7 +82,11 @@ pub fn sysctl(name: &str, value: &str) -> io::Result<()> {
 /// Loads a kernel module from a file. `init_module` takes the image from
 /// memory; `finit_module` only appeared in Linux 3.8.
 pub fn load_module(path: &Path, params: &str) -> io::Result<()> {
-    let image = std::fs::read(path)?;
+    load_module_image(&std::fs::read(path)?, params)
+}
+
+/// Loads a kernel module from what's in memory. It being there already is fine.
+pub fn load_module_image(image: &[u8], params: &str) -> io::Result<()> {
     let params = cstr(params);
     let ret = unsafe { libc::syscall(libc::SYS_init_module, image.as_ptr(), image.len(), params.as_ptr()) };
     if ret == 0 {
@@ -146,8 +150,6 @@ pub fn kernel_log() -> io::Result<String> {
 
 /// Names what the next boot runs, once: see `crates/shim`.
 const SLOT_FILE: &str = "/etc/dwindle.slot";
-/// What the init script before the shim looks for, while it's still the one installed.
-const OLD_ARM_FILE: &str = "/etc/dwindle.arm";
 /// What's in the main slot.
 pub const MAIN_SLOT: &str = "main";
 
@@ -165,10 +167,7 @@ pub fn slot_path(slot: &str) -> String {
 
 /// Boots this slot once on the next boot; without this, the next boot is recovery.
 pub fn arm(slot: &str) -> io::Result<()> {
-    with_writable_root(|| {
-        std::fs::write(SLOT_FILE, slot)?;
-        std::fs::write(OLD_ARM_FILE, "")
-    })
+    with_writable_root(|| std::fs::write(SLOT_FILE, slot))
 }
 
 /// Whether the next boot would be anything but recovery.

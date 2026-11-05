@@ -29,7 +29,7 @@ pub enum After {
 }
 
 pub struct Output {
-    /// What goes to stdout: text, but for an image.
+    /// What goes to stdout: text, but for an image or a file being read.
     pub bytes: Vec<u8>,
     pub status: u32,
     pub after: After,
@@ -111,7 +111,8 @@ commands:
   insmod PATH [ARG..] load a module; PATH is relative to /lib/modules/<release>
   rmmod NAME          unload a module
   ls [PATH]           list a directory
-  cat PATH            print a file
+  cat PATH            print a file, whatever its size (ssh kindle cat PATH > file);
+                      at a prompt, the first MiB of it
   ps                  processes
   install [SLOT|PATH] put the binary on stdin in a slot, main unless told
                       otherwise, or at a path: /sbin/init is what chooses what boots
@@ -122,16 +123,32 @@ commands:
   poweroff            turn off; the power button starts it again (into recovery
                       unless armed)
   help                this text
+";
 
+#[cfg(feature = "persistence")]
+const HELP_CLEAN: &str = "  clean [--delete]    what stock and the jailbreak left on the disk, and nothing here
+                      uses; removes it if told to
+";
+#[cfg(not(feature = "persistence"))]
+const HELP_CLEAN: &str = "";
+
+const HELP_WORDS: &str = "
 Words are split at spaces; quote one that has them, as 'My Network' or
 \"My Network\" (from your machine: ssh kindle 'wifi join \"My Network\"').
 At the prompt, Tab completes, Up and Down go through the history (a line
 starting with a space stays out of it), and the usual Ctrl keys edit.
 ";
 
-/// Every command, for completion; as in [`HELP`].
+fn help() -> String {
+    format!("{HELP}{HELP_CLEAN}{HELP_WORDS}")
+}
+
+/// Every command, for completion; as in [`help`].
 const COMMANDS: &[&str] = &[
-    "app", "arm", "battery", "cat", "clipboard", "cpu", "date", "dmesg", "fetch", "help", "insmod", "install", "light", "log", "ls", "power",
+    "app", "arm", "battery", "cat",
+    #[cfg(feature = "persistence")]
+    "clean",
+    "clipboard", "cpu", "date", "dmesg", "fetch", "help", "insmod", "install", "light", "log", "ls", "power",
     "poweroff", "ps", "reboot", "rmmod", "screen", "services", "settings", "status", "stay", "suspend", "udc", "usb", "wifi", "write",
 ];
 
@@ -181,6 +198,8 @@ pub(super) fn complete(words: &[String], partial: &str) -> Vec<String> {
         ["services"] => vec!["stop".into(), "start".into()],
         ["services", "stop" | "start"] => service::reports().iter().map(|r| r.name.to_string()).collect(),
         ["cat" | "ls" | "write"] | ["screen", "dump"] => return files(partial, Path::new("/")),
+        #[cfg(feature = "persistence")]
+        ["clean"] => words(&["--delete"]),
         ["cpu"] => power::cpufreq().map(|f| f.governors).unwrap_or_default(),
         ["insmod"] => return files(partial, &Path::new("/lib/modules").join(sys::uname_release())),
         ["light"] => words(&["off"]),
@@ -294,6 +313,29 @@ pub fn wants_stdin(line: &str) -> bool {
     matches!(w.as_slice(), ["install"] | ["install", _] | ["wifi", "join", _] | ["clipboard", "-"])
 }
 
+/// The file a command wants sent as it's read, which the transport does if it can.
+pub fn file_to_send(line: &str) -> Option<String> {
+    match <[String; 2]>::try_from(words(line).ok()?) {
+        Ok([cat, path]) if cat == "cat" => Some(path),
+        _ => None,
+    }
+}
+
+/// How much of a file `cat` shows where it can't be sent as it's read.
+const CAT_AT_PROMPT: u64 = 1024 * 1024;
+
+/// What `cat` shows at a prompt: the file, or with a note, as much as fits there.
+async fn start_of_file(path: &str) -> std::io::Result<Vec<u8>> {
+    let file = tokio::fs::File::open(path).await?;
+    let mut bytes = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut tokio::io::AsyncReadExt::take(file, CAT_AT_PROMPT + 1), &mut bytes).await?;
+    if bytes.len() as u64 > CAT_AT_PROMPT {
+        bytes.truncate(CAT_AT_PROMPT as usize);
+        bytes.extend_from_slice(format!("\n[that's the first MiB: ssh kindle cat {path} has all of it]\n").as_bytes());
+    }
+    Ok(bytes)
+}
+
 /// Whether a command's output is an image, which is for a file or a pipe and not
 /// for a terminal.
 pub fn wants_raw_stdout(line: &str) -> bool {
@@ -320,7 +362,7 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
     let args: Vec<&str> = words[1..].iter().map(String::as_str).collect();
     log!("shell: {}", loggable(line, &words));
     let result = match cmd {
-        "help" | "?" => Ok(Output::ok(HELP.to_owned())),
+        "help" | "?" => Ok(Output::ok(help())),
         "status" => Ok(Output::ok(status())),
         "battery" => battery().map(Output::ok),
         "date" => date(args.first().copied()),
@@ -425,9 +467,15 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
             let path = args.first().copied().unwrap_or("/").to_owned();
             blocking(move || ls(&path)).await
         }
-        "cat" => match args.first() {
-            Some(path) => tokio::fs::read(path).await.map(|b| Output::ok(String::from_utf8_lossy(&b).into_owned())),
-            None => Ok(Output::err("usage: cat PATH\n".into())),
+        "cat" => match args.as_slice() {
+            [path] => start_of_file(path).await.map(|bytes| Output { bytes, status: 0, after: After::Nothing }),
+            _ => Ok(Output::err("usage: cat PATH\n".into())),
+        },
+        #[cfg(feature = "persistence")]
+        "clean" => match args.as_slice() {
+            [] => blocking(|| super::clean::run(false)).await.map(Output::ok),
+            ["--delete"] => blocking(|| super::clean::run(true)).await.map(Output::ok),
+            _ => Ok(Output::err("usage: clean [--delete]\n".into())),
         },
         "ps" => Ok(Output::ok(ps())),
         "services" => match args.as_slice() {
@@ -833,6 +881,37 @@ mod tests {
         assert!(!wants_raw_stdout("screen \"unfinished"));
     }
 
+    #[tokio::test]
+    async fn cat_gives_back_a_file_byte_for_byte() {
+        let bytes = [0x7f, b'E', 0xff, 0x00, 0xc3, 0x28, b'\r', b'\n'];
+        let path = std::env::temp_dir().join(format!("dwindle-cat-{}", std::process::id()));
+        fs::write(&path, bytes).unwrap();
+        let out = run(&format!("cat {}", path.display()), &[]).await;
+        fs::remove_file(&path).unwrap();
+        assert_eq!((out.bytes.as_slice(), out.status), (bytes.as_slice(), 0));
+    }
+
+    #[tokio::test]
+    async fn cat_at_a_prompt_stops_at_a_mib() {
+        let path = std::env::temp_dir().join(format!("dwindle-cat-big-{}", std::process::id()));
+        fs::write(&path, vec![b'x'; CAT_AT_PROMPT as usize + 1]).unwrap();
+        let out = run(&format!("cat {}", path.display()), &[]).await;
+        fs::remove_file(&path).unwrap();
+        let (start, note) = out.bytes.split_at(CAT_AT_PROMPT as usize);
+        assert!(start.iter().all(|&b| b == b'x'));
+        assert!(String::from_utf8_lossy(note).contains("first MiB"), "{note:?}");
+    }
+
+    #[test]
+    fn only_cat_with_one_path_is_sent_as_its_read() {
+        assert_eq!(file_to_send("cat /etc/hosts").as_deref(), Some("/etc/hosts"));
+        assert_eq!(file_to_send("cat 'a b'").as_deref(), Some("a b"));
+        assert_eq!(file_to_send("cat"), None);
+        assert_eq!(file_to_send("cat a b"), None);
+        assert_eq!(file_to_send("ls /etc"), None);
+        assert_eq!(file_to_send("cat 'a"), None);
+    }
+
     #[test]
     fn words_split_at_spaces_unless_quoted() {
         assert_eq!(words("  wifi join  Home  ").unwrap(), ["wifi", "join", "Home"]);
@@ -852,7 +931,8 @@ mod tests {
 
     #[test]
     fn every_command_completes_and_is_documented() {
-        let documented: Vec<&str> = HELP
+        let text = help();
+        let documented: Vec<&str> = text
             .lines()
             .filter_map(|l| l.strip_prefix("  ").filter(|l| l.starts_with(|c: char| c.is_ascii_lowercase())))
             .filter_map(|l| l.split_whitespace().next())

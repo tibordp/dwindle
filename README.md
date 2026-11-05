@@ -1,9 +1,11 @@
 # dwindle
 
 A userland for the Kindle Paperwhite 3, written in Rust: one binary that
-runs as PID 1 instead of Amazon's software. It never forks or execs.
+runs as PID 1 instead of Amazon's software. It never runs anything but
+itself: most apps are the same binary in a process of their own.
 Everything it does, it does itself: bringing the system up, networking,
 SSH and a shell, the E Ink screen and its apps, and power management.
+[`docs/architecture.md`](docs/architecture.md) is how it all fits together.
 
 ## What it does
 
@@ -16,11 +18,16 @@ SSH and a shell, the E Ink screen and its apps, and power management.
 - **SSH:** public-key logins, a built-in shell (dwindle's own commands,
   not a Unix shell), and SFTP for the whole filesystem.
 - **Screen:** a small UI framework for the E Ink panel and touchscreen;
-  apps are async tasks.
+  apps are confined to processes of their own and ask the system for
+  what they need through a typed API.
 - **Power:** one controller decides when to dim, when to sleep and when
   Wi-Fi saves power, from what everything else says it needs. Timers can
   wake the system from suspend.
 - **Settings:** kept in one file, checked against a schema.
+- **Files:** stock's user store, for apps to use and to offer a computer
+  as a USB drive.
+- **For the network:** a printer that anything can print to, and the
+  screen over VNC.
 
 ## How it boots, for now
 
@@ -34,7 +41,7 @@ that won't run, it runs recovery, the build in
 Whatever goes wrong, getting back to recovery takes a reboot:
 
 - a panic in dwindle, or in the kernel, reboots;
-- holding the power button for 3 seconds reboots;
+- holding the power button for very long resets the hardware;
 - an optional dead-man timer reboots unless told to stay.
 
 ## Requirements
@@ -81,7 +88,7 @@ This puts the two builds at `/sbin/dwindle.main` and
 and installs the shim, copies the panel's waveform where
 dwindle looks for it, and puts your public key in
 `/var/local/dwindle/authorized_keys`. `scripts/kindle.sh uninstall` puts
-stock's init back.
+stock's init back, until dwindle's `clean` has removed stock from the disk.
 
 Once dwindle is running, it updates itself: `install` takes a new binary
 on stdin for the main slot, or for the one it's told (keeping the running
@@ -109,21 +116,29 @@ everything else has gone wrong. Both builds are built and tested every time.
 
 ## Layout
 
+- `src/main.rs`, `src/service.rs`: booting, and the table of what runs.
 - `src/sys`: the kernel and the boot plumbing.
 - `src/net`: interfaces, USB networking, Wi-Fi.
+- `src/usb.rs`, `src/store.rs`: what the USB port is, and the user store.
 - `src/power`: the power controller and the hardware it drives.
 - `src/settings`: settings and their schema.
-- `src/ui`, `src/apps`: the screen, and the apps on it.
+- `src/ui`, `src/apps`: the screen, and the apps that stay in PID 1.
+- `src/api.rs`: PID 1's side of what apps ask of the system.
 - `src/admin`: the shell, SSH and SFTP.
+- `src/print`, `src/vnc`: the printer, and the screen over VNC.
 - `crates/ui`: the UI, independent of the device: drawing, text, and the
   compositor's core ([`docs/ui.md`](docs/ui.md) has the design).
+- `crates/api`: what an app can ask of the system.
+- `crates/apps`: the apps that run in processes of their own.
 - `crates/sim`: the simulator.
 - `crates/shim`: `/sbin/init`, which chooses what boots.
   `scripts/test-shim.sh` and `scripts/test-shim-qemu.sh` run it through its cases.
 - `shim/`: the init script it replaces.
+- `modules/`: building kernel modules for Amazon's kernel.
 - `scripts/`: building, testing, installing.
 - [`docs/filesystem.md`](docs/filesystem.md): every path dwindle touches,
   partition by partition.
+- [`TODO.md`](TODO.md): what isn't built yet.
 
 Amazon's files (the panel waveform, the Wi-Fi firmware) stay on the
 device and aren't in this repository.

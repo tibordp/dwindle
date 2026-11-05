@@ -19,3 +19,5 @@ docker run --rm \
     -v "$PWD/kernel/out":/out \
     dwindle-kernel-build \
     sh /in/in-container.sh
+# Part of the main build, which shouldn't need Amazon's source to build.
+cp kernel/out/dwindle_buffer.ko modules/

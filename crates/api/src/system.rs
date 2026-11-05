@@ -27,7 +27,7 @@ pub enum Request {
     Reboot,
     /// Arm, and turn off: the next boot, by the power button, is dwindle's.
     PowerOff,
-    /// Reboot without arming, which comes up in stock.
+    /// Reboot without arming, which comes up in recovery.
     Recovery,
     /// Start the app in front again, after it stopped by itself.
     Reopen,

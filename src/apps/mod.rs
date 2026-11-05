@@ -1,4 +1,5 @@
-//! The screen apps: component trees, each run as a tokio task by
+//! The screen apps: what there is and how each runs, and those that stay in PID 1, as
+//! tokio tasks. The rest are in `dwindle-apps`, each in a process of its own: see
 //! [`crate::ui`].
 
 #[cfg(feature = "apps")]

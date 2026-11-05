@@ -157,6 +157,9 @@ impl russh::server::Server for Server {
     }
 }
 
+/// How much of a file `cat` reads at a time.
+const SEND_FILE_CHUNK: usize = 32 * 1024;
+
 enum Chan {
     /// No request yet; whether a pty was asked for.
     Idle { pty: bool },
@@ -166,7 +169,7 @@ enum Chan {
 
 struct Client {
     channels: HashMap<ChannelId, Chan>,
-    /// Channels whose request has not arrived yet. SFTP and `log -f` take
+    /// Channels whose request has not arrived yet. SFTP, `log -f` and `cat` take
     /// theirs over; everything else drops it, since russh queues every
     /// packet for a live `Channel` and an unread one stalls the session.
     unclaimed: HashMap<ChannelId, Channel<Msg>>,
@@ -229,6 +232,37 @@ async fn follow(mut channel: Channel<Msg>) {
     }
     let _ = channel.exit_status(0).await;
     let _ = channel.close().await;
+}
+
+/// `cat PATH`: the file as it's read, only as fast as the client takes it, so
+/// that its size doesn't matter, until the end or the client hanging up.
+async fn send_file(channel: Channel<Msg>, path: String) {
+    let (mut incoming, outgoing) = channel.split();
+    let copied = async {
+        let file = tokio::fs::File::open(&path).await?;
+        let mut file = tokio::io::BufReader::with_capacity(SEND_FILE_CHUNK, file);
+        tokio::io::copy_buf(&mut file, &mut outgoing.make_writer()).await
+    };
+    let hung_up = async {
+        while let Some(msg) = incoming.wait().await {
+            if matches!(msg, russh::ChannelMsg::Close) {
+                break;
+            }
+        }
+    };
+    let status = tokio::select! {
+        copied = copied => match copied {
+            Ok(_) => 0,
+            Err(e) => {
+                let _ = outgoing.extended_data_bytes(1, format!("cat: {e}\n").into_bytes()).await;
+                1
+            }
+        },
+        () = hung_up => return,
+    };
+    let _ = outgoing.exit_status(status).await;
+    let _ = outgoing.eof().await;
+    let _ = outgoing.close().await;
 }
 
 impl Client {
@@ -384,6 +418,13 @@ impl russh::server::Handler for Client {
             self.channels.remove(&channel);
             if let Some(handle) = handle {
                 tokio::spawn(follow(handle));
+            }
+            Ok(())
+        } else if let Some(path) = shell::file_to_send(&command) {
+            self.channels.remove(&channel);
+            log!("shell: {command}");
+            if let Some(handle) = handle {
+                tokio::spawn(send_file(handle, path));
             }
             Ok(())
         } else if shell::wants_stdin(&command) {

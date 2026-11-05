@@ -47,7 +47,7 @@ fn who() -> Who {
 
 fn host() -> Host {
     let surface: SharedSurface = Arc::new(Mutex::new(Surface::new(WIDTH, HEIGHT, 255)));
-    let (file, buffer) = Buffer::create("/tmp", WIDTH, HEIGHT).unwrap();
+    let (file, buffer) = Buffer::in_file("/tmp", WIDTH, HEIGHT).unwrap();
     let app_buffer = Buffer::map(file.as_raw_fd(), WIDTH, HEIGHT).unwrap();
     let (ours, app_socket) = socket_pair().unwrap();
     let (from, to) = stream(ours).unwrap().into_split();
@@ -151,7 +151,7 @@ async fn nonsense_is_said_to_be_nonsense() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn nothing_more_is_presented_until_the_last_is_taken() {
-    let (_file, buffer) = Buffer::create("/tmp", WIDTH, HEIGHT).unwrap();
+    let (_file, buffer) = Buffer::in_file("/tmp", WIDTH, HEIGHT).unwrap();
     let (outgoing, _sent) = tmpsc::unbounded_channel();
     let mut link = ToHost { buffer, outgoing, waiting: false };
     assert!(Link::ready(&link));
