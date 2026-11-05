@@ -8,7 +8,7 @@ use dwindle_ui::theme;
 use dwindle_ui::widget::Element;
 use dwindle_ui::widgets::{Icon, corner, icon_button, row, sketchpad, space};
 
-use crate::ui::Request;
+use dwindle_api::system::Request;
 
 /// The pens' widths, in pixels.
 const PENS: [i32; 3] = [4, 8, 18];

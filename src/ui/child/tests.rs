@@ -74,16 +74,16 @@ async fn next(messages: &Receiver<Msg>) -> Msg {
 #[test]
 fn messages_come_out_as_they_went_in() {
     let to = ToApp::Pasted(7, "pasted".into());
-    assert_eq!(postcard::from_bytes::<ToApp>(&encode(&to)[4..]).unwrap(), to);
+    assert_eq!(wire::decode::<ToApp>(&encode(&to)[4..]).unwrap(), to);
     let from = FromApp::Present { damage: vec![(Rect::new(1, 2, 3, 4), Kind::Motion)], purpose: Some(Purpose::Url) };
-    assert_eq!(postcard::from_bytes::<FromApp>(&encode(&from)[4..]).unwrap(), from);
+    assert_eq!(wire::decode::<FromApp>(&encode(&from)[4..]).unwrap(), from);
 }
 
 #[test]
 fn an_app_asks_only_for_what_is_for_apps() {
     assert_eq!(request_to_message(Request::Home), Some(FromApp::Home));
     assert_eq!(request_to_message(Request::Open("files")), Some(FromApp::Open("files".into())));
-    for request in [Request::Reboot, Request::PowerOff, Request::Recovery, Request::PowerMenu, Request::CancelPower, Request::Reopen] {
+    for request in [Request::Reboot, Request::PowerOff, Request::Recovery, Request::PowerMenu, Request::CancelPower, Request::Reopen, Request::Choose(0), Request::ChooseNone] {
         assert_eq!(request_to_message(request), None);
     }
 }

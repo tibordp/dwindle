@@ -13,11 +13,12 @@ use dwindle_ui::theme;
 use dwindle_ui::widget::{Element, Keyed};
 use dwindle_ui::widgets::{Icon, button, column, context_menu, dialog, expand, icon_button, list_item, modal, page, row, scroll, text, text_input};
 
-use super::{SETTINGS, size_text};
-use super::status::later;
-use crate::sys::clock;
-use crate::ui::Request;
-use crate::{power, store};
+use dwindle_api::files::size_text;
+use dwindle_api::system::SETTINGS_APP as SETTINGS;
+use crate::later;
+use dwindle_api::clock;
+use dwindle_api::system::Request;
+use dwindle_api::{open, power, store};
 
 /// As much of a text file as is shown.
 const TEXT_LIMIT: u64 = 256 << 10;
@@ -185,6 +186,8 @@ struct State {
     free: Option<u64>,
     hidden: bool,
     reading: Option<Reading>,
+    /// Asked for this file to be opened, and no app takes it.
+    tried_opening: Option<String>,
     naming: Option<Naming>,
     input: String,
     held: Option<Held>,
@@ -200,6 +203,7 @@ struct State {
 #[derive(Clone)]
 enum Msg {
     Open(Entry),
+    HandedOver(Entry, Result<(), open::Error>),
     Up,
     CloseReading,
     Listed(u64, Result<(Vec<Entry>, Option<u64>), String>),
@@ -264,7 +268,7 @@ impl State {
         let (turn, dir, hidden) = (self.listing, root.join(&self.dir), self.hidden);
         job(
             move || {
-                let free = crate::sys::space(&dir).map(|s| s.free);
+                let free = dwindle_api::files::space(&dir).map(|s| s.free);
                 list(&dir, hidden).map(|entries| (entries, free))
             },
             move |result| Msg::Listed(turn, result),
@@ -306,7 +310,33 @@ impl Component for Files {
                 s.turn();
                 return Update::task(s.read());
             }
+            Msg::Open(entry) if !s.tried_opening.as_ref().is_some_and(|name| *name == entry.name) => {
+                let Some(root) = store::path() else { return Update::none() };
+                let path = root.join(&s.dir).join(&entry.name);
+                s.busy = Some("Opening");
+                return Update::task(Task::future(async move {
+                    let name = entry.name.clone();
+                    let opened = match std::fs::File::open(&path) {
+                        Ok(file) => open::file(file, &name).await,
+                        Err(e) => Err(open::Error::Failed(e.to_string())),
+                    };
+                    Msg::HandedOver(entry, opened)
+                }));
+            }
+            Msg::HandedOver(entry, opened) => {
+                s.busy = None;
+                match opened {
+                    Ok(()) | Err(open::Error::Cancelled) => {}
+                    // No app for it: as much as can be shown here.
+                    Err(open::Error::NoProvider) => {
+                        s.tried_opening = Some(entry.name.clone());
+                        return self.update(s, Msg::Open(entry));
+                    }
+                    Err(e) => s.problem("Couldn't open it", &e.to_string()),
+                }
+            }
             Msg::Open(entry) => {
+                s.tried_opening = None;
                 let Some(root) = root else { return Update::none() };
                 let (path, name) = (root.join(&s.dir).join(&entry.name), entry.name);
                 s.busy = Some("Opening…");
@@ -664,6 +694,7 @@ mod tests {
     #[test]
     #[ignore]
     fn files_screens() {
+        dwindle_api::testing::install();
         use dwindle_ui::runtime::Ui;
         let dir = std::env::var("FILES_SCREENS").unwrap();
         let save = |name: &str, root: Element<Msg>| {

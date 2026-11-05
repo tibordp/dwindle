@@ -1,0 +1,28 @@
+[package]
+name = "dwindle-api"
+version = "0.1.0"
+edition = "2024"
+description = "What an app can ask of the system, wherever the app is running"
+
+[dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
+http-body-util = { version = "0.1", optional = true }
+hyper = { version = "1", default-features = false, features = ["client", "http1"], optional = true }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"], optional = true }
+libc = "0.2"
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+tokio = { version = "1", features = ["sync"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
+webpki-roots = { version = "1", optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "sync"] }
+
+[features]
+# Fetching over HTTPS, in whichever process asks.
+https = ["dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:tokio-rustls", "dep:webpki-roots", "tokio/macros", "tokio/net", "tokio/time", "tokio/rt"]
+# Reading what's been printed.
+print = ["dep:flate2"]
+# A host that answers what can be answered, for tests of what uses this.
+testing = []

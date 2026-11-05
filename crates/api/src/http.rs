@@ -66,7 +66,7 @@ impl Response {
 pub async fn get(url: &str) -> io::Result<Response> {
     let _awake = power::hold("https").awake().low_latency().at_most(WITHIN);
     tokio::time::timeout(WITHIN, async {
-        net::online(NETWORK_WITHIN).await?;
+        net::online(NETWORK_WITHIN).await.map_err(io::Error::other)?;
         follow(url).await
     })
     .await

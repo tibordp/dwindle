@@ -17,11 +17,10 @@ use dwindle_ui::theme;
 use dwindle_ui::widget::Element;
 use dwindle_ui::widgets::{Icon, PictureGesture, column, expand, icon_button, page, picture, row, rule, text};
 
-use super::status::later;
-use crate::settings::{self, keys};
-use crate::sys::clock;
-use crate::ui::Request;
-use crate::{net, print, store};
+use crate::later;
+use dwindle_api::clock;
+use dwindle_api::system::Request;
+use dwindle_api::{print, store, system};
 
 /// The screen, which pages are made to fit. It's what they're for, so this needn't be asked.
 const SCREEN: (i32, i32) = (1072, 1448);
@@ -99,7 +98,8 @@ fn settled(size: (i32, i32), rect: Rect) -> (f32, f32) {
 
 /// A page, turned the way it goes.
 fn read_sheet(path: &Path) -> io::Result<Sheet> {
-    let page = print::read_page(path)?;
+    let (width, height, pixels) = print::read_page(path)?;
+    let page = Surface { width: width as i32, height: height as i32, pixels };
     let source = if page.width <= page.height {
         page
     } else {
@@ -114,7 +114,7 @@ fn read_sheet(path: &Path) -> io::Result<Sheet> {
 
 fn list() -> Task<Msg> {
     Task::future(async {
-        let listed = tokio::task::spawn_blocking(|| store::path().map(print::pages).unwrap_or_default()).await;
+        let listed = tokio::task::spawn_blocking(|| store::path().map(|root| print::pages(&root)).unwrap_or_default()).await;
         Msg::Listed(listed.unwrap_or_default())
     })
 }
@@ -246,7 +246,7 @@ impl Component for Paper {
     fn mount(&self, s: &mut State) -> Task<Msg> {
         let next = look();
         s.there = store::path().is_some();
-        s.pages = store::path().map(print::pages).unwrap_or_default();
+        s.pages = store::path().map(|root| print::pages(&root)).unwrap_or_default();
         s.at = newest_job(&s.pages);
         if let Some(path) = s.pages.get(s.at).cloned() {
             let read = tokio::task::block_in_place(|| {
@@ -343,10 +343,10 @@ impl Component for Paper {
             format!("Couldn't show that page: {problem}")
         } else if !s.there {
             "The user store is a drive for a computer right now, which is where pages are kept.".to_owned()
-        } else if !settings::get(&keys::PRINT_ENABLED) {
+        } else if !print::enabled() {
             "Nothing's printed here yet, and the printer is off in Settings.".to_owned()
         } else {
-            format!("Nothing's printed here yet. Print to {} from anything on this network, and it shows up here.", net::hostname())
+            format!("Nothing's printed here yet. Print to {} from anything on this network, and it shows up here.", system::hostname())
         };
         page(s.turned, column([text("Paper").style(theme::title()).into(), text(said).into()]).spacing(theme::SPACE_M).padding(theme::SPACE_L))
     }
@@ -501,6 +501,7 @@ mod tests {
 
     #[test]
     fn with_the_controls_up_nothing_changes_on_the_screen_until_the_new_picture_is_there() {
+        dwindle_api::testing::install();
         use dwindle_ui::runtime::Ui;
         let frame = |s: &State| {
             let mut ui = Ui::new(Paper.view(s), SCREEN.0, SCREEN.1);
@@ -580,6 +581,7 @@ mod tests {
     #[test]
     #[ignore]
     fn paper_screens() {
+        dwindle_api::testing::install();
         use dwindle_ui::runtime::Ui;
         let dir = std::env::var("PAPER_SCREENS").unwrap();
         let save = |name: &str, s: State| {

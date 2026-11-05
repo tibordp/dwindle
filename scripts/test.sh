@@ -17,5 +17,5 @@ run() {
         rust:1-bookworm \
         cargo test --lib "$@"
 }
-run dwindle-test-target "$@"
+run dwindle-test-target --workspace --exclude dwindle-shim --exclude dwindle-sim "$@"
 run dwindle-test-target-recovery --no-default-features "$@"

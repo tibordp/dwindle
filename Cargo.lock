@@ -527,6 +527,8 @@ version = "0.1.0"
 dependencies = [
  "aes",
  "des 0.8.1",
+ "dwindle-api",
+ "dwindle-apps",
  "dwindle-ui",
  "flate2",
  "hmac",
@@ -535,19 +537,43 @@ dependencies = [
  "hyper-util",
  "jiff-tzdb",
  "libc",
- "postcard",
- "qrcodegen",
  "russh",
  "russh-sftp",
  "serde",
- "serde_json",
  "sha1",
  "sha2",
  "socket2",
  "tokio",
- "tokio-rustls",
  "tz-rs",
+]
+
+[[package]]
+name = "dwindle-api"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "postcard",
+ "serde",
+ "tokio",
+ "tokio-rustls",
  "webpki-roots",
+]
+
+[[package]]
+name = "dwindle-apps"
+version = "0.1.0"
+dependencies = [
+ "dwindle-api",
+ "dwindle-ui",
+ "libc",
+ "qrcodegen",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

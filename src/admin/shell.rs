@@ -82,6 +82,7 @@ commands:
                       back to the default: a setting or a whole directory
   app [NAME]          list the screen apps, or bring NAME to the front
   app signal NAME N   send signal N to an app in a process of its own
+  app check NAME      try what an app shouldn't be able to, as that app
   services            what runs in the background, and how it's doing
   services stop|start NAME
                       stop one until it's started again, or start it
@@ -346,6 +347,14 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
                 Output::ok(format!("{}\n", list.join("\n")))
             }),
             [name] => ui::switch(name).await.map(|()| Output::ok(String::new())),
+            #[cfg(feature = "apps")]
+            ["check", name] => {
+                let imports = crate::apps::shell().apps.iter().find(|a| a.name == *name && a.process).map(|a| a.imports);
+                match imports {
+                    Some(imports) => ui::child::check_app(name, imports).await.map(Output::ok),
+                    None => Ok(Output::err(format!("{name} isn't an app in a process of its own\n"))),
+                }
+            }
             ["signal", name, signal] => match signal.parse() {
                 Ok(signal) => ui::apps().await.map(|apps| {
                     let pid = apps.iter().find(|a| a.name == *name).and_then(|a| a.pid);
@@ -436,7 +445,7 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
         "wifi" => Ok(wifi_command(&args, stdin).await),
         #[cfg(feature = "https")]
         "fetch" => match args.as_slice() {
-            [url] => crate::net::http::get(url).await.map(|r| Output { bytes: r.body, status: u32::from(!(200..300).contains(&r.status)), after: After::Nothing }),
+            [url] => dwindle_api::http::get(url).await.map(|r| Output { bytes: r.body, status: u32::from(!(200..300).contains(&r.status)), after: After::Nothing }),
             _ => Ok(Output::err("usage: fetch URL\n".into())),
         },
         #[cfg(not(feature = "https"))]

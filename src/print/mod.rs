@@ -11,7 +11,6 @@
 //! a computer's print queue waits for it.
 
 mod ipp;
-mod raster;
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -22,7 +21,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dwindle_ui::surface::Surface;
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{CONTENT_TYPE, HOST};
@@ -34,7 +32,8 @@ use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 
 use self::ipp::{GROUP_JOB, GROUP_PRINTER, Parsed};
-use self::raster::Kept;
+use dwindle_api::print::{FOLDER, NAME_FILE, PAGE_EXTENSION, pages_in};
+use dwindle_api::raster::{self, Kept};
 use crate::changes::{self, Change};
 use crate::net::mdns::{self, Service};
 use crate::settings::{self, keys};
@@ -43,13 +42,7 @@ use crate::{log, net, power, store, ui};
 
 /// The app that shows what's printed.
 pub const APP: &str = "paper";
-/// Where on the user store.
-const FOLDER: &str = "Printed";
 const SPOOL_PREFIX: &str = ".spool-";
-/// A page's file, as [`raster::Kept`] has it.
-const PAGE_EXTENSION: &str = "page";
-/// What a job called itself, in its folder.
-const NAME_FILE: &str = "name.txt";
 
 const PORT: u16 = 631;
 const PATH: &str = "/ipp/print";
@@ -528,37 +521,10 @@ async fn bring_to_front() {
     }
 }
 
-fn pages_in(job: &Path) -> Vec<PathBuf> {
-    let mut pages: Vec<PathBuf> = fs::read_dir(job).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == PAGE_EXTENSION)).collect()).unwrap_or_default();
-    pages.sort();
-    pages
-}
-
-/// Every page there is on the store under `root`, oldest job first, and within each from
-/// the first page on.
-pub fn pages(root: &Path) -> Vec<PathBuf> {
-    let mut jobs: Vec<PathBuf> = fs::read_dir(root.join(FOLDER)).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default();
-    jobs.sort();
-    jobs.iter().flat_map(|job| pages_in(job)).collect()
-}
-
-/// What a page's job called itself and when that was, in Unix seconds, as far as there's
-/// any telling.
-pub fn job_of(page: &Path) -> (Option<String>, Option<i64>) {
-    let Some(job) = page.parent() else { return (None, None) };
-    let name = fs::read_to_string(job.join(NAME_FILE)).ok().map(|n| n.trim().chars().take(255).collect());
-    let when = job.file_name().and_then(|n| n.to_str()).and_then(|n| n.split('-').next()).and_then(|t| t.parse().ok());
-    (name, when)
-}
-
-/// A page as a picture. Files on the store can be anything by the time they're read.
-pub fn read_page(path: &Path) -> io::Result<Surface> {
-    let (width, height, pixels) = raster::read_kept(&fs::read(path)?)?;
-    Ok(Surface { width: width as i32, height: height as i32, pixels })
-}
-
 #[cfg(test)]
 mod tests {
+    use dwindle_api::print::{job_of, pages, read_page};
+
     use super::*;
 
     /// A folder of its own, gone at the end.
@@ -647,13 +613,13 @@ mod tests {
     fn a_raster_becomes_pages_that_read_back() {
         let t = Temp::new("pages");
         let (spool, job) = (t.0.join(FOLDER).join(".spool-1"), t.0.join(FOLDER).join("000000000100-1"));
-        fs::write(&spool, raster::tests::pwg(2, 2, &[1, 1, 0x40])).unwrap();
+        fs::write(&spool, raster::pwg(2, 2, &[1, 1, 0x40])).unwrap();
         assert_eq!(pages_of(&spool, &job).unwrap(), Printed { pages: 1 });
         let found = pages(&t.0);
         assert_eq!(found, [job.join("001.page")]);
-        let surface = read_page(&found[0]).unwrap();
-        assert_eq!((surface.width, surface.height), (2, 2));
-        assert_eq!(surface.pixels, [0x40, 0x40, 0x40, 0x40]);
+        let (width, height, pixels) = read_page(&found[0]).unwrap();
+        assert_eq!((width, height), (2, 2));
+        assert_eq!(pixels, [0x40, 0x40, 0x40, 0x40]);
     }
 
     #[test]

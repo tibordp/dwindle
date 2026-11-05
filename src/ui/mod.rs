@@ -33,6 +33,7 @@ pub mod display;
 pub mod touch;
 
 use std::io;
+use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
@@ -57,23 +58,22 @@ use crate::service::{self, Exit};
 use crate::sys::input::Device;
 use crate::{log, power, sys::{self, clock}};
 
-/// What an app or a system layer asks of the system, which it can't do itself.
+pub use dwindle_api::system::Request;
+
+/// What an app takes from others through an interface: for `dwindle:open`, files with
+/// these extensions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Request {
-    /// Back to the first app.
-    Home,
-    /// Bring this app to the front.
-    Open(&'static str),
-    PowerMenu,
-    CancelPower,
-    /// Arm, and reboot into dwindle.
-    Reboot,
-    /// Arm, and turn off: the next boot, by the power button, is dwindle's.
-    PowerOff,
-    /// Reboot without arming, which comes up in stock.
-    Recovery,
-    /// Start the app in front again, after it stopped by itself.
-    Reopen,
+pub struct Export {
+    pub interface: &'static str,
+    pub kinds: &'static [&'static str],
+}
+
+/// The apps that take a file called `name`, in order, by their place among `exports`.
+fn providers_of<'a>(exports: impl Iterator<Item = &'a [Export]>, name: &str) -> Vec<usize> {
+    let Some((_, extension)) = name.rsplit_once('.') else { return Vec::new() };
+    let extension = extension.to_lowercase();
+    let takes = |exports: &[Export]| exports.iter().any(|e| e.interface == dwindle_api::open::NAME && e.kinds.contains(&extension.as_str()));
+    exports.enumerate().filter(|(_, e)| takes(e)).map(|(i, _)| i).collect()
 }
 
 /// What an app shows while the system sleeps.
@@ -114,6 +114,10 @@ pub struct App {
     /// It runs in a process of its own: it can fail without taking anything else along,
     /// and can't reach anything but what comes through its messages. `root` runs there.
     pub process: bool,
+    /// The interfaces it uses, of which an app in a process of its own gets no others.
+    pub imports: &'static [&'static str],
+    /// What it offers others, for which it has to be in a process of its own.
+    pub exports: &'static [Export],
 }
 
 /// Where a system layer goes.
@@ -143,6 +147,16 @@ pub struct Shell {
     /// What's shown in place of an app in front that stopped by itself, given what it's
     /// called.
     pub stopped: fn(&'static str) -> Element<Request>,
+    /// What asks which of these apps should have the file with this name.
+    pub choosing: Chooser,
+}
+
+/// A question of the system's: asked with the name of a file and the apps' labels, as
+/// [`Request::Choose`] and [`Request::ChooseNone`] answer, in this much room.
+#[derive(Clone, Copy)]
+pub struct Chooser {
+    pub root: fn(&str, &[&'static str]) -> Element<Request>,
+    pub size: fn(usize) -> (i32, i32),
 }
 
 /// How long an app gets to paint for sleep.
@@ -433,6 +447,9 @@ enum Msg {
     /// The system is going down, for this reason; answered once that's on the panel.
     GoingDown(&'static str, Sender<()>),
     Resume,
+    /// An app in front wants this file opened by whichever app takes it.
+    #[cfg_attr(not(feature = "apps"), allow(dead_code))]
+    OpenFile { from: &'static str, name: String, file: OwnedFd, reply: Reply<()> },
     /// The process of the app on this layer has ended, and this is how.
     #[cfg_attr(not(feature = "apps"), allow(dead_code))]
     Ended(LayerId, String),
@@ -646,6 +663,16 @@ pub struct AppInfo {
     pub pid: Option<u32>,
 }
 
+/// A question being asked, of who should have a file.
+struct Choosing {
+    id: LayerId,
+    input: tmpsc::UnboundedSender<Input<Request>>,
+    providers: Vec<usize>,
+    name: String,
+    file: OwnedFd,
+    reply: Reply<()>,
+}
+
 struct Keyboard {
     id: LayerId,
     area: Rect,
@@ -702,6 +729,11 @@ struct Host {
     power: Overlay,
     edge: TopEdge,
     stopped: fn(&'static str) -> Element<Request>,
+    chooser: Chooser,
+    choosing: Option<Choosing>,
+    /// The apps to go back to, the last being the app that opened what's in front. They
+    /// keep running while they're here, even those that usually wouldn't.
+    back: Vec<usize>,
     /// The system is about to sleep, once the app in front has painted for
     /// it, or by this time: who to tell when the panel is ready.
     going_down: Option<(Sender<()>, Duration)>,
@@ -744,7 +776,7 @@ pub fn run(fb_path: &str, touch_path: &'static str, shell: Shell, runtime: tokio
     let sleep_screen = c.add_layer(screen, 100);
     let edge = TopEdge::default();
     let apps = shell.apps.into_iter().map(|app| Slot { app, layer: None, stopped: false }).collect();
-    let mut host = Host { c, runtime, tx, apps, front: 0, sleep_screen, keyboard, sheet, power, edge, stopped: shell.stopped, going_down: None, showing_asleep: None, covered: false, clipboard: String::new(), fingers: Vec::new() };
+    let mut host = Host { c, runtime, tx, apps, front: 0, sleep_screen, keyboard, sheet, power, edge, stopped: shell.stopped, chooser: shell.choosing, choosing: None, back: Vec::new(), going_down: None, showing_asleep: None, covered: false, clipboard: String::new(), fingers: Vec::new() };
     if !host.apps.is_empty() {
         host.bring_to_front(0, clock::since_boot());
     }
@@ -836,6 +868,7 @@ impl Host {
                 let names = NAMES.get().map(Vec::as_slice).unwrap_or(&[]);
                 let result = match names.iter().position(|n| *n == name) {
                     Some(i) => {
+                        self.forget_back();
                         self.show(i, now);
                         Ok(())
                     }
@@ -932,6 +965,7 @@ impl Host {
                 }
                 self.c.release(now);
             }
+            Msg::OpenFile { from, name, file, reply } => self.open_file(from, name, file, reply, now),
             Msg::Ended(id, why) => {
                 // One that was stopped is gone from here already.
                 if let Some(i) = self.apps.iter().position(|s| s.layer.as_ref().is_some_and(|l| l.id == id)) {
@@ -1021,12 +1055,23 @@ impl Host {
         match request {
             Request::Home => {
                 self.close_sheet();
+                self.forget_back();
                 if self.front != 0 {
                     self.show(0, now);
                 }
             }
+            Request::Back => {
+                self.close_sheet();
+                let to = self.back.pop().unwrap_or(0);
+                if to != self.front {
+                    self.show(to, now);
+                }
+            }
+            Request::Choose(which) => self.chosen(which, now),
+            Request::ChooseNone => self.not_chosen(),
             Request::Open(name) => {
                 self.close_sheet();
+                self.forget_back();
                 if let Some(i) = self.apps.iter().position(|s| s.app.name == name)
                     && i != self.front
                 {
@@ -1122,6 +1167,85 @@ impl Host {
         self.c.set_visible(self.keyboard.id, false, Kind::Full);
     }
 
+    /// A file for whichever app takes it.
+    fn open_file(&mut self, from: &str, name: String, file: OwnedFd, reply: Reply<()>, now: Duration) {
+        // An app behind others doesn't get to take over the screen.
+        if self.apps.get(self.front).is_none_or(|s| s.app.name != from) {
+            let _ = reply.send(Err(io::Error::other("it isn't in front")));
+            return;
+        }
+        let providers = providers_of(self.apps.iter().map(|s| s.app.exports), &name);
+        match providers.as_slice() {
+            [] => drop(reply.send(Err(io::ErrorKind::NotFound.into()))),
+            [one] => {
+                self.give_file(*one, name, file, now);
+                let _ = reply.send(Ok(()));
+            }
+            _ if self.choosing.is_some() => drop(reply.send(Err(io::Error::other("it's still being asked about another")))),
+            _ => {
+                let labels: Vec<&'static str> = providers.iter().map(|i| self.apps[*i].app.label).collect();
+                let (w, h) = (self.chooser.size)(labels.len());
+                let screen = self.c.screen();
+                let (id, surface) = self.c.add_layer(Rect::new((screen.w - w) / 2, (screen.h - h) / 2, w, h), 70);
+                let (input, rx) = tmpsc::unbounded_channel();
+                run_here(&self.runtime, Who::App(id), (self.chooser.root)(&name, &labels), surface, rx, true, self.tx.clone(), |r| Some(Msg::System(r)));
+                self.c.set_visible(id, true, Kind::Content);
+                self.c.wait_for(&[id], now);
+                self.choosing = Some(Choosing { id, input, providers, name, file, reply });
+            }
+        }
+    }
+
+    /// Hands it over and brings that app to the front, to come back here from.
+    fn give_file(&mut self, app: usize, name: String, file: OwnedFd, now: Duration) {
+        let slot = &self.apps[app];
+        log!("ui: opening {name} with {}", slot.app.name);
+        #[cfg(feature = "apps")]
+        crate::api::deliver(slot.app.name, name, file);
+        #[cfg(not(feature = "apps"))]
+        drop((name, file));
+        if app != self.front {
+            self.back.push(self.front);
+            self.show(app, now);
+        }
+    }
+
+    fn chosen(&mut self, which: usize, now: Duration) {
+        let Some(choosing) = self.choosing.take() else { return };
+        self.c.remove_layer(choosing.id, Kind::Content);
+        match choosing.providers.get(which) {
+            Some(app) => {
+                self.give_file(*app, choosing.name, choosing.file, now);
+                let _ = choosing.reply.send(Ok(()));
+            }
+            None => drop(choosing.reply.send(Err(io::ErrorKind::Interrupted.into()))),
+        }
+    }
+
+    fn not_chosen(&mut self) {
+        if let Some(choosing) = self.choosing.take() {
+            self.c.remove_layer(choosing.id, Kind::Content);
+            let _ = choosing.reply.send(Err(io::ErrorKind::Interrupted.into()));
+        }
+    }
+
+    /// Going somewhere else altogether: nothing's coming back to those being kept for it.
+    fn forget_back(&mut self) {
+        for i in std::mem::take(&mut self.back) {
+            if i != self.front && self.apps[i].app.hidden == Hidden::Stop {
+                self.stop(i);
+            }
+        }
+    }
+
+    fn stop(&mut self, i: usize) {
+        let slot = &mut self.apps[i];
+        if let Some(layer) = slot.layer.take() {
+            self.c.remove_layer(layer.id, Kind::Full);
+            log!("ui: {} stopped", slot.app.name);
+        }
+    }
+
     /// Takes away what says app `i` stopped, if that's what's there.
     fn stop_showing_stopped(&mut self, i: usize) {
         let slot = &mut self.apps[i];
@@ -1138,17 +1262,12 @@ impl Host {
         let Some(layer) = &slot.layer else { return };
         let id = layer.id;
         self.c.set_visible(id, false, Kind::Full);
-        match slot.app.hidden {
-            Hidden::Keep => {
-                let _ = layer.input.send(Input::Phase(Phase::Hidden));
-                let _ = layer.input.send(Input::Insets(0));
-            }
+        if slot.app.hidden == Hidden::Keep || self.back.contains(&i) {
+            let _ = layer.input.send(Input::Phase(Phase::Hidden));
+            let _ = layer.input.send(Input::Insets(0));
+        } else {
             // Closing its input ends it.
-            Hidden::Stop => {
-                slot.layer = None;
-                self.c.remove_layer(id, Kind::Full);
-                log!("ui: {} stopped", slot.app.name);
-            }
+            self.stop(i);
         }
     }
 
@@ -1167,7 +1286,7 @@ impl Host {
                 let pid = Arc::<AtomicU32>::default();
                 #[cfg(feature = "apps")]
                 if slot.app.process {
-                    self.runtime.spawn(child::relay(Who::App(id), slot.app.name, surface, pid.clone(), rx, self.tx.clone()));
+                    self.runtime.spawn(child::relay(Who::App(id), slot.app.name, slot.app.imports, surface, pid.clone(), rx, self.tx.clone()));
                 } else {
                     run_here(&self.runtime, Who::App(id), (slot.app.root)(), surface, rx, true, self.tx.clone(), |r| Some(Msg::System(r)));
                 }
@@ -1212,6 +1331,10 @@ impl Host {
                 if power && layer != self.power.id {
                     return;
                 }
+                // Tapping anywhere else is saying none of them.
+                if self.choosing.as_ref().is_some_and(|c| c.id != layer) {
+                    return self.not_chosen();
+                }
                 if !power && self.c.is_visible(self.sheet.id) && layer != self.sheet.id {
                     return self.close_sheet();
                 }
@@ -1229,7 +1352,9 @@ impl Host {
         }
         let Some(local) = self.c.local(layer, at) else { return };
         let touch = Touch { at: local, ..t };
-        if layer == self.keyboard.id {
+        if let Some(choosing) = self.choosing.as_ref().filter(|c| c.id == layer) {
+            let _ = choosing.input.send(Input::Touch(touch));
+        } else if layer == self.keyboard.id {
             let _ = self.keyboard.input.send(Input::Touch(touch));
         } else if layer == self.sheet.id {
             let _ = self.sheet.input.send(Input::Touch(touch));
@@ -1346,6 +1471,14 @@ async fn request<T>(msg: impl FnOnce(Reply<T>) -> Msg) -> io::Result<T> {
     result.await.map_err(|_| io::Error::other("ui stopped"))?
 }
 
+/// For the app called `from`, in front: opens this file with whichever app takes it, and
+/// that app comes to the front. `NotFound` says none does, and `Interrupted` that someone
+/// asked which should said none.
+#[cfg(feature = "apps")]
+pub async fn open_file(from: &'static str, name: String, file: OwnedFd) -> io::Result<()> {
+    request(|reply| Msg::OpenFile { from, name, file, reply }).await
+}
+
 /// Brings the app called `name` to the front.
 pub async fn switch(name: &str) -> io::Result<()> {
     request(|r| Msg::Switch(name.to_owned(), r)).await
@@ -1452,5 +1585,25 @@ impl power::Step for Screen {
 
     fn wake(&self) {
         let _ = send(Msg::Resume);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEXT: &[Export] = &[Export { interface: dwindle_api::open::NAME, kinds: &["txt", "md"] }];
+    const BOTH: &[Export] = &[Export { interface: dwindle_api::open::NAME, kinds: &["md"] }];
+    const ELSE: &[Export] = &[Export { interface: "dwindle:something@0.1", kinds: &["txt"] }];
+
+    #[test]
+    fn a_file_goes_to_those_that_take_its_kind() {
+        let apps: [&[Export]; 4] = [&[], TEXT, BOTH, ELSE];
+        let providers = |name| providers_of(apps.iter().copied(), name);
+        assert_eq!(providers("a.txt"), [1]);
+        assert_eq!(providers("a.TXT"), [1], "whatever case it's in");
+        assert_eq!(providers("a.b.md"), [1, 2]);
+        assert_eq!(providers("a.pdf"), [] as [usize; 0]);
+        assert_eq!(providers("txt"), [] as [usize; 0], "that's a name with no kind");
     }
 }

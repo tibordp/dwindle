@@ -29,7 +29,11 @@ const SECTOR: u64 = 512;
 const MOUNT: &str = "/var/run/store";
 /// Names as UTF-8, and written out soon rather than when convenient, for a battery-powered
 /// thing that can be reset at any time.
-const OPTIONS: &str = "utf8,shortname=mixed,flush";
+/// Apps get at it by being in [`GROUP`], and FAT can't change who owns what, which `quiet`
+/// stops being an error for what copies a file along with its mode.
+const OPTIONS: &str = "utf8,shortname=mixed,flush,uid=0,gid=1000,fmask=0007,dmask=0007,quiet";
+/// Those who can use it, and must be as `gid=` above says: the apps importing it.
+pub const GROUP: u32 = 1000;
 
 static MOUNTED: AtomicBool = AtomicBool::new(false);
 
@@ -120,7 +124,15 @@ pub(crate) fn unmount() -> io::Result<()> {
     if !MOUNTED.load(Ordering::SeqCst) {
         return Ok(());
     }
-    sys::unmount(MOUNT).map_err(|e| {
+    #[cfg_attr(not(feature = "apps"), allow(unused_mut))]
+    let mut unmounted = sys::unmount(MOUNT);
+    #[cfg(feature = "apps")]
+    if unmounted.as_ref().is_err_and(|e| e.raw_os_error() == Some(libc::EBUSY)) && crate::api::stop_holders(MOUNT) > 0 {
+        // They've been killed, and the kernel closes what they had as they go.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        unmounted = sys::unmount(MOUNT);
+    }
+    unmounted.map_err(|e| {
         if e.raw_os_error() == Some(libc::EBUSY) { io::Error::new(e.kind(), "something here is using the user store") } else { e }
     })?;
     MOUNTED.store(false, Ordering::SeqCst);

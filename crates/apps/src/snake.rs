@@ -15,9 +15,9 @@ use dwindle_ui::text::Span;
 use dwindle_ui::theme;
 use dwindle_ui::widget::{Constraints, Element, Event, EventCx, LayoutCx, PaintCx, Size, Status, Tree, Widget, for_me};
 
-use crate::power::{self, Hold};
-use crate::sys::clock;
-use crate::ui::Request;
+use dwindle_api::power::{self, Hold};
+use dwindle_api::clock;
+use dwindle_api::system::Request;
 
 const CELL: i32 = 64;
 const HEADER: i32 = 96;

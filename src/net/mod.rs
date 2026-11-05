@@ -4,8 +4,6 @@
 //! settings for the interface across boots.
 
 pub mod dhcp;
-#[cfg(feature = "https")]
-pub mod http;
 pub mod mdns;
 pub mod netlink;
 pub mod resolver;

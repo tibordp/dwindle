@@ -3,14 +3,17 @@
 //! container with a context menu on each item, and a field at the bottom that the
 //! keyboard would cover.
 
-use dwindle_ui::component::{Component, Update, component};
+use std::fs::File;
+use std::sync::Arc;
+
+use dwindle_ui::component::{Component, Task, Update, component};
 use dwindle_ui::input::Purpose;
 use dwindle_ui::text::Span;
 use dwindle_ui::theme;
 use dwindle_ui::widget::{Element, Keyed};
 use dwindle_ui::widgets::{Align, Dialog, Track, button, checkbox, column, context_menu, dialog, expand, facts, grid, list_item, modal, rich, row, rule, scroll, tabs, text, text_input};
 
-use crate::ui::Request;
+use dwindle_api::system::Request;
 
 struct Widgets;
 
@@ -25,6 +28,7 @@ struct State {
     pin: String,
     bottom: String,
     last: Option<String>,
+    given: Option<Arc<File>>,
     asking: Option<Asking>,
 }
 
@@ -62,6 +66,7 @@ enum Msg {
     Reset,
     Tab(usize),
     Crash,
+    Given(String, Arc<File>),
     Tick(bool),
     Note(String),
     Email(String),
@@ -75,6 +80,10 @@ impl Component for Widgets {
     type State = State;
     type Msg = Msg;
     type Out = Request;
+
+    fn mount(&self, _: &mut State) -> Task<Msg> {
+        given()
+    }
 
     fn update(&self, s: &mut State, msg: Msg) -> Update<Msg, Request> {
         match msg {
@@ -90,6 +99,11 @@ impl Component for Widgets {
             Msg::Reset => s.presses = 0,
             Msg::Tab(tab) => s.tab = tab,
             Msg::Crash => panic!("the Widgets app was asked to crash"),
+            Msg::Given(name, file) => {
+                s.last = Some(format!("{name} from another app"));
+                s.given = Some(file);
+                return Update::task(given());
+            }
             Msg::Tick(t) => s.ticked = t,
             Msg::Note(n) => s.note = n,
             Msg::Email(e) => s.email = e,
@@ -169,6 +183,15 @@ impl Component for Widgets {
         .align(Align::Stretch);
         modal(content, s.asking.map(asking)).into()
     }
+}
+
+/// The next file given by another app, which this says it got and then just keeps open,
+/// to see what happens when a computer wants the store.
+fn given() -> Task<Msg> {
+    Task::future(async {
+        let opened = dwindle_api::open::next().await;
+        Msg::Given(opened.name, Arc::new(opened.file))
+    })
 }
 
 pub fn root() -> Element<Request> {

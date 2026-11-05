@@ -57,8 +57,10 @@ fn main() {
     #[cfg(feature = "apps")]
     {
         let args: Vec<String> = std::env::args().skip(1).collect();
-        if let Some(("app", rest)) = args.split_first().map(|(first, rest)| (first.as_str(), rest)) {
-            ui::child::main(rest);
+        match args.split_first().map(|(first, rest)| (first.as_str(), rest)) {
+            Some(("app", rest)) => ui::child::main(rest),
+            Some(("app-check", [])) => ui::child::check_confinement(),
+            _ => {}
         }
     }
     let args = parse_args();
@@ -83,6 +85,9 @@ fn main() {
         .enable_all()
         .build()
         .unwrap_or_else(|e| control::bail(&format!("tokio runtime: {e}")));
+    // Apps in this process ask for things the same way.
+    #[cfg(feature = "apps")]
+    dwindle::api::serve_here(runtime.handle().clone());
     log!("booted from {}", std::env::current_exe().map_or_else(|e| e.to_string(), |p| p.display().to_string()));
     service::start(services(runtime.handle().clone()), runtime.handle());
     runtime.block_on(std::future::pending::<()>());
@@ -192,6 +197,8 @@ fn boot() {
     match sys::mount("/dev/mmcblk0p3", "/var/local", "ext3", libc::MS_NOATIME, None) {
         Ok(()) => {
             let _ = std::fs::create_dir_all(LOG_DIR);
+            // Keys and settings are in there, and an app has no business in any of it.
+            let _ = std::fs::set_permissions(LOG_DIR, std::os::unix::fs::PermissionsExt::from_mode(0o700));
             let current = format!("{LOG_DIR}/boot.log");
             let _ = std::fs::rename(&current, format!("{LOG_DIR}/boot.log.1"));
             if let Err(e) = sys::log::attach_file(Path::new(&current)) {

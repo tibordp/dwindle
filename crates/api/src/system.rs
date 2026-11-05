@@ -1,0 +1,58 @@
+//! `dwindle:system`: the system as a whole.
+
+use std::path::PathBuf;
+
+use crate::client::client;
+use crate::wire::Error;
+
+pub const NAME: &str = "dwindle:system@0.1";
+/// `() -> String`, at once.
+pub const HOSTNAME: u16 = 0;
+/// `() -> ()`, once it's on the panel.
+pub const SHOW_ASLEEP: u16 = 1;
+
+/// What the app settings are called, for those wanting to send someone there.
+pub const SETTINGS_APP: &str = "settings";
+
+/// What an app or a system layer asks of the system, which it can't do itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// Back to the first app.
+    Home,
+    /// Bring this app to the front.
+    Open(&'static str),
+    PowerMenu,
+    CancelPower,
+    /// Arm, and reboot into dwindle.
+    Reboot,
+    /// Arm, and turn off: the next boot, by the power button, is dwindle's.
+    PowerOff,
+    /// Reboot without arming, which comes up in stock.
+    Recovery,
+    /// Start the app in front again, after it stopped by itself.
+    Reopen,
+    /// Back to the app this one was opened from, or else the first.
+    Back,
+    /// This one of those being offered, for the system's own question.
+    Choose(usize),
+    /// None of those being offered.
+    ChooseNone,
+}
+
+/// Where this app keeps what's its own: nobody else can get at it, and it stays across
+/// boots.
+pub fn data_dir() -> PathBuf {
+    std::env::var_os("DWINDLE_DATA").map_or_else(std::env::temp_dir, PathBuf::from)
+}
+
+/// What the device is called.
+pub fn hostname() -> String {
+    client().call_now(NAME, HOSTNAME, &()).unwrap_or_else(|e| panic!("the hostname: {e}"))
+}
+
+/// Gets what the app in front has just painted on to the panel, even if the system is
+/// asleep, for an app that keeps itself current through a quiet wake. Keep the wake until
+/// this returns.
+pub async fn show_asleep() -> Result<(), Error> {
+    client().call(NAME, SHOW_ASLEEP, &()).await
+}

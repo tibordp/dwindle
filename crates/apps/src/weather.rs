@@ -18,14 +18,25 @@ use dwindle_ui::widget::{Element, Keyed};
 use dwindle_ui::widgets::{Align, Icon, Track, button, chart, column, expand, grid, icon, icon_button, list_item, page, row, rule, scroll, space, text, text_input};
 use serde::{Deserialize, Serialize};
 
-use crate::net::http;
-use crate::settings::{self, Place, keys};
-use crate::sys::{self, clock};
-use crate::power::{self, Wake};
-use crate::ui::{self, Request};
-use crate::log;
+use dwindle_api::http;
+use dwindle_api::settings::{self, Place};
+use dwindle_api::clock;
+use dwindle_api::files::write_atomic;
+use dwindle_api::power::{self, Wake};
+use dwindle_api::system::Request;
+use dwindle_api::log;
 
-const SAVED: &str = "/var/local/dwindle/weather.json";
+/// The setting saying where to show the weather for.
+const PLACE: &str = "/weather/place";
+
+/// The last forecast, to show with no network.
+fn saved_file() -> std::path::PathBuf {
+    dwindle_api::system::data_dir().join("weather.json")
+}
+
+fn saved_place() -> Option<Place> {
+    settings::get(PLACE).and_then(|text| Place::parse(&text).ok().flatten())
+}
 /// How long what's fetched is good for. Their current conditions change every 15 minutes.
 const FRESH_FOR: Duration = Duration::from_secs(30 * 60);
 const RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
@@ -198,7 +209,7 @@ async fn fetch(place: Place) -> io::Result<Fetched> {
     let saved = Saved { latitude: place.latitude, longitude: place.longitude, fetched: at, body: String::from_utf8_lossy(&body).into_owned() };
     let write = tokio::task::spawn_blocking(move || {
         let text = serde_json::to_string(&saved).map_err(io::Error::other)?;
-        sys::write_atomic(Path::new(SAVED), text.as_bytes(), 0o644)
+        write_atomic(&saved_file(), text.as_bytes(), 0o644)
     });
     match write.await {
         Ok(Ok(())) => {}
@@ -291,12 +302,12 @@ impl Component for Weather {
     type Out = Request;
 
     fn mount(&self, s: &mut State) -> Task<Msg> {
-        s.place = settings::get(&keys::WEATHER_PLACE);
+        s.place = saved_place();
         let Some(place) = &s.place else {
             s.searching = true;
             return hourly();
         };
-        s.shown = Saved::read(Path::new(SAVED), place);
+        s.shown = Saved::read(&saved_file(), place);
         let age = s.shown.as_ref().map(|f| Duration::from_secs((clock::now() - f.at).max(0) as u64));
         let first = match age.filter(|a| *a < FRESH_FOR) {
             Some(age) => s.again_after(FRESH_FOR - age),
@@ -330,7 +341,7 @@ impl Component for Weather {
                         // refresh; a failed fetch isn't worth one.
                         if let Some(wake) = wake.filter(|_| s.asleep) {
                             let show = Task::future(async move {
-                                if let Err(e) = ui::show_asleep().await {
+                                if let Err(e) = dwindle_api::system::show_asleep().await {
                                     log!("weather: {e}");
                                 }
                                 drop(wake);
@@ -384,7 +395,9 @@ impl Component for Weather {
             }
             Msg::Pick(found) => {
                 let place = found.place();
-                settings::set(&keys::WEATHER_PLACE, Some(place.clone()));
+                if let Err(e) = settings::set(PLACE, &Place::format(Some(&place))) {
+                    log!("weather: keeping the place: {e}");
+                }
                 s.place = Some(place);
                 s.shown = None;
                 s.problem = None;
@@ -642,6 +655,7 @@ mod tests {
 
     #[test]
     fn asleep_it_says_only_how_old_it_is() {
+        dwindle_api::testing::install();
         let fetched = Fetched { forecast: Arc::new(sample()), at: clock::now() };
         let s = State { asleep: true, fetching: true, problem: Some("no network".into()), shown: Some(fetched.clone()), ..State::default() };
         assert!(status(&s).starts_with("Updated "), "{}", status(&s));
@@ -656,6 +670,7 @@ mod tests {
     #[test]
     #[ignore]
     fn weather_screens() {
+        dwindle_api::testing::install();
         let dir = std::env::var("WEATHER_SCREENS").unwrap();
         let save = |name: &str, root: Element<Msg>| {
             let mut ui = Ui::new(root, 1072, 1448);

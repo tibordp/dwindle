@@ -312,7 +312,7 @@ fn services() -> (Vec<(&'static str, String)>, Vec<String>) {
     let mut rows = Vec::new();
     #[cfg(feature = "apps")]
     {
-        let pages = store::path().map(|root| crate::print::pages(root).len());
+        let pages = store::path().map(|root| dwindle_api::print::pages(root).len());
         rows.push(("Printer", match (crate::print::state(), pages) {
             (None, _) => "off".to_owned(),
             (Some(_), Some(pages)) => format!("on, {pages} pages kept"),

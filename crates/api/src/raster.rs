@@ -298,18 +298,25 @@ pub fn decode<R: Read, W: Lines>(mut input: R, mut start: impl FnMut(&Page, u32)
     Ok(pages)
 }
 
-#[cfg(test)]
-pub(super) mod tests {
-    use super::*;
+#[doc(hidden)]
+pub fn pwg_header(width: u32, height: u32, bits: u32) -> Vec<u8> {
+    let mut h = vec![0u8; PWG_HEADER];
+    h[276..280].copy_from_slice(&300u32.to_be_bytes());
+    h[372..376].copy_from_slice(&width.to_be_bytes());
+    h[376..380].copy_from_slice(&height.to_be_bytes());
+    h[388..392].copy_from_slice(&bits.to_be_bytes());
+    h
+}
 
-    fn pwg_header(width: u32, height: u32, bits: u32) -> Vec<u8> {
-        let mut h = vec![0u8; PWG_HEADER];
-        h[276..280].copy_from_slice(&300u32.to_be_bytes());
-        h[372..376].copy_from_slice(&width.to_be_bytes());
-        h[376..380].copy_from_slice(&height.to_be_bytes());
-        h[388..392].copy_from_slice(&bits.to_be_bytes());
-        h
-    }
+/// A one-page grey PWG raster of `lines`, for tests of what takes one.
+#[doc(hidden)]
+pub fn pwg(width: u32, height: u32, lines: &[u8]) -> Vec<u8> {
+    [PWG_MAGIC.as_slice(), &pwg_header(width, height, 8), lines].concat()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
 
     fn urf_header(width: u32, height: u32, bits: u8) -> Vec<u8> {
         let mut h = vec![0u8; URF_HEADER];
@@ -318,11 +325,6 @@ pub(super) mod tests {
         h[16..20].copy_from_slice(&height.to_be_bytes());
         h[20..24].copy_from_slice(&300u32.to_be_bytes());
         h
-    }
-
-    /// A one-page grey PWG raster of `lines`.
-    pub(in crate::print) fn pwg(width: u32, height: u32, lines: &[u8]) -> Vec<u8> {
-        [PWG_MAGIC.as_slice(), &pwg_header(width, height, 8), lines].concat()
     }
 
     fn urf(width: u32, height: u32, bits: u8, lines: &[u8]) -> Vec<u8> {

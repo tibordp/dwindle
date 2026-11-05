@@ -16,10 +16,12 @@ use dwindle_ui::widgets::{Align, Icon, button, column, expand, icon_button, row,
 
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::changes::{self, Change};
-use crate::power::{self, Wake};
-use crate::sys::clock::{self, Civil};
-use crate::ui::{self, Request};
+use dwindle_api::changes::{self, Change};
+use dwindle_api::clock::{self, Civil};
+use dwindle_api::power::{self, Wake};
+use dwindle_api::system;
+
+use dwindle_api::system::Request;
 
 const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const ROW: i32 = 150;
@@ -157,8 +159,8 @@ impl Component for Calendar {
                     state.shown = this_month();
                 }
                 let shown = Task::future(async move {
-                    if let Err(e) = ui::show_asleep().await {
-                        crate::log!("calendar: {e}");
+                    if let Err(e) = system::show_asleep().await {
+                        dwindle_api::log!("calendar: {e}");
                     }
                     drop(wake);
                     Msg::Shown

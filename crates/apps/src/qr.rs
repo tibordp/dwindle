@@ -12,8 +12,7 @@ use dwindle_ui::widget::{Constraints, Element, LayoutCx, PaintCx, Size, Tree, Wi
 use dwindle_ui::widgets::{button, column, expand, row, space, text, text_input};
 use qrcodegen::{QrCode, QrCodeEcc};
 
-use crate::net;
-use crate::ui::Request;
+use dwindle_api::system::Request;
 
 /// Modules of blank paper the standard asks for around the code.
 const QUIET: i32 = 4;
@@ -29,7 +28,7 @@ struct State {
 
 impl Default for State {
     fn default() -> State {
-        let typed = format!("ssh root@{}.local", net::hostname());
+        let typed = format!("ssh root@{}.local", dwindle_api::system::hostname());
         let code = encode(&typed);
         State { typed, code, asleep: false }
     }

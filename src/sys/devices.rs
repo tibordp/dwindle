@@ -5,6 +5,9 @@ use std::fs;
 
 use crate::{log, sys};
 
+/// Everything else is for root alone.
+const FOR_ANYONE: [&str; 4] = ["null", "random", "urandom", "zero"];
+
 /// Creates a node for every device sysfs already knows about.
 pub fn coldplug() {
     let mut count = 0;
@@ -44,7 +47,12 @@ pub fn create(devname: &str, block: bool, major: u32, minor: u32) -> bool {
         let _ = fs::create_dir_all(parent);
     }
     match sys::mknod(&path, block, major, minor) {
-        Ok(()) => true,
+        Ok(()) => {
+            if !block && FOR_ANYONE.contains(&devname) {
+                let _ = fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o666));
+            }
+            true
+        }
         Err(e) => {
             log!("mknod {path} ({major}:{minor}): {e}");
             false

@@ -2,98 +2,78 @@
 //! [`crate::ui`].
 
 #[cfg(feature = "apps")]
-mod calculator;
-#[cfg(feature = "apps")]
-mod calendar;
-#[cfg(feature = "apps")]
-mod files;
-#[cfg(feature = "apps")]
 mod launcher;
-#[cfg(all(feature = "apps", feature = "persistence"))]
-mod notes;
-#[cfg(feature = "apps")]
-mod paper;
-#[cfg(feature = "apps")]
-mod qr;
+mod chooser;
 #[cfg(not(feature = "persistence"))]
 mod recovery;
 mod settings;
 mod sheet;
-#[cfg(feature = "apps")]
-mod sketch;
-#[cfg(feature = "apps")]
-mod snake;
 mod status;
 mod stopped;
 #[cfg(feature = "apps")]
 mod trackpad;
-#[cfg(all(feature = "apps", feature = "persistence"))]
-mod weather;
-#[cfg(feature = "apps")]
-mod widgets;
 
+#[cfg(feature = "apps")]
+use dwindle_api::{changes, clock, net, open, power, print, settings as settings_api, store, system};
+#[cfg(feature = "apps")]
+use dwindle_apps::{calculator, calendar, files, notes, paper, qr, sketch, snake, weather, widgets};
 use dwindle_ui::widgets::Icon;
 
-use crate::ui::{App, Asleep, Hidden, Place, Shell, SystemLayer};
+use crate::ui::{App, Asleep, Chooser, Hidden, Place, Shell, SystemLayer};
+#[cfg(feature = "apps")]
+use crate::ui::Export;
 
 /// What the system sheet's gear opens.
-const SETTINGS: &str = "settings";
+const SETTINGS: &str = dwindle_api::system::SETTINGS_APP;
 
-/// A number of bytes, in the units that suit it.
-pub(crate) fn size_text(bytes: u64) -> String {
-    match bytes {
-        0..1_000 => format!("{bytes} B"),
-        1_000..1_000_000 => format!("{:.0} KB", bytes as f64 / 1e3),
-        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
-        _ => format!("{:.2} GB", bytes as f64 / 1e9),
-    }
-}
+pub(crate) use dwindle_api::files::size_text;
 
 /// What's on screen. Most apps start afresh on opening. Sketch's drawing, a note being
 /// written and a game under way are worth keeping.
 pub fn shell() -> Shell {
     #[allow(unused_mut)]
     let mut apps = vec![
-        App { name: "status", label: "Status", icon: Icon::Pulse, root: Box::new(status::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: false, process: false },
-        App { name: SETTINGS, label: "Settings", icon: Icon::Gear, root: Box::new(settings::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: false, process: false },
+        App { name: "status", label: "Status", icon: Icon::Pulse, root: Box::new(status::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: false, process: false, exports: &[], imports: &[] },
+        App { name: SETTINGS, label: "Settings", icon: Icon::Gear, root: Box::new(settings::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: false, process: false, exports: &[], imports: &[] },
         #[cfg(feature = "apps")]
-        App { name: "sketch", label: "Sketch", icon: Icon::Pencil, root: Box::new(sketch::root), asleep: Asleep::Repaint, hidden: Hidden::Keep, landscape: false, process: true },
+        App { name: "sketch", label: "Sketch", icon: Icon::Pencil, root: Box::new(sketch::root), asleep: Asleep::Repaint, hidden: Hidden::Keep, landscape: false, process: true, exports: &[], imports: &[] },
         #[cfg(feature = "apps")]
-        App { name: "widgets", label: "Widgets", icon: Icon::Squares, root: Box::new(widgets::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: false, process: true },
+        App { name: "widgets", label: "Widgets", icon: Icon::Squares, root: Box::new(widgets::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: false, process: true, exports: &[Export { interface: open::NAME, kinds: &["demo"] }], imports: &[] },
         #[cfg(feature = "apps")]
-        App { name: "calculator", label: "Calculator", icon: Icon::Calculator, root: Box::new(calculator::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: false, process: true },
+        App { name: "calculator", label: "Calculator", icon: Icon::Calculator, root: Box::new(calculator::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: false, process: true, exports: &[], imports: &[] },
         #[cfg(feature = "apps")]
-        App { name: "calendar", label: "Calendar", icon: Icon::Calendar, root: Box::new(calendar::root), asleep: Asleep::Repaint, hidden: Hidden::Stop, landscape: false, process: false },
+        App { name: "calendar", label: "Calendar", icon: Icon::Calendar, root: Box::new(calendar::root), asleep: Asleep::Repaint, hidden: Hidden::Stop, landscape: false, process: true, exports: &[], imports: &[changes::NAME, clock::NAME, power::NAME, system::NAME] },
         #[cfg(all(feature = "apps", feature = "persistence"))]
-        App { name: "notes", label: "Notes", icon: Icon::Notes, root: Box::new(notes::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: false },
+        App { name: "notes", label: "Notes", icon: Icon::Notes, root: Box::new(notes::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: true, exports: &[Export { interface: open::NAME, kinds: &["txt", "md", "log", "demo"] }], imports: &[] },
         #[cfg(all(feature = "apps", feature = "persistence"))]
-        App { name: "weather", label: "Weather", icon: Icon::PartlyCloudy { day: true }, root: Box::new(weather::root), asleep: Asleep::Repaint, hidden: Hidden::Stop, landscape: false, process: false },
+        App { name: "weather", label: "Weather", icon: Icon::PartlyCloudy { day: true }, root: Box::new(weather::root), asleep: Asleep::Repaint, hidden: Hidden::Stop, landscape: false, process: true, exports: &[], imports: &[clock::NAME, net::NAME, power::NAME, settings_api::NAME, system::NAME] },
         #[cfg(feature = "apps")]
-        App { name: "files", label: "Files", icon: Icon::Folder, root: Box::new(files::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: false, process: false },
+        App { name: "files", label: "Files", icon: Icon::Folder, root: Box::new(files::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: false, process: true, exports: &[], imports: &[changes::NAME, clock::NAME, open::NAME, power::NAME, store::NAME] },
         #[cfg(feature = "apps")]
-        App { name: crate::print::APP, label: "Paper", icon: Icon::Printer, root: Box::new(paper::root), asleep: Asleep::Repaint, hidden: Hidden::Stop, landscape: false, process: false },
+        App { name: crate::print::APP, label: "Paper", icon: Icon::Printer, root: Box::new(paper::root), asleep: Asleep::Repaint, hidden: Hidden::Stop, landscape: false, process: true, exports: &[], imports: &[changes::NAME, clock::NAME, power::NAME, print::NAME, store::NAME, system::NAME] },
         #[cfg(feature = "apps")]
-        App { name: "trackpad", label: "Trackpad", icon: Icon::Mouse, root: Box::new(trackpad::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: true, process: false },
+        App { name: "trackpad", label: "Trackpad", icon: Icon::Mouse, root: Box::new(trackpad::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: true, process: false, exports: &[], imports: &[] },
         #[cfg(feature = "apps")]
-        App { name: "qr", label: "QR code", icon: Icon::QrCode, root: Box::new(qr::root), asleep: Asleep::Repaint, hidden: Hidden::Stop, landscape: false, process: false },
+        App { name: "qr", label: "QR code", icon: Icon::QrCode, root: Box::new(qr::root), asleep: Asleep::Repaint, hidden: Hidden::Stop, landscape: false, process: true, exports: &[], imports: &[system::NAME] },
         #[cfg(feature = "apps")]
-        App { name: "snake", label: "Snake", icon: Icon::Gamepad, root: Box::new(snake::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: false },
+        App { name: "snake", label: "Snake", icon: Icon::Gamepad, root: Box::new(snake::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: true, exports: &[], imports: &[power::NAME] },
     ];
     #[cfg(feature = "apps")]
     {
         let others: Vec<(&'static str, &'static str, Icon)> = apps.iter().map(|a| (a.name, a.label, a.icon)).collect();
         let root = Box::new(move || launcher::root(others.clone()));
-        apps.insert(0, App { name: launcher::NAME, label: "Apps", icon: Icon::Home, root, asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: false });
+        apps.insert(0, App { name: launcher::NAME, label: "Apps", icon: Icon::Home, root, asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: false, exports: &[], imports: &[] });
     }
     #[cfg(not(feature = "persistence"))]
     {
-        apps.insert(0, App { name: "home", label: "Recovery", icon: Icon::Home, root: Box::new(recovery::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: false, process: false });
-        apps.push(App { name: recovery::WIFI, label: "Wi-Fi", icon: Icon::Wifi { on: true, connected: true }, root: Box::new(settings::wifi_root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: false, process: false });
+        apps.insert(0, App { name: "home", label: "Recovery", icon: Icon::Home, root: Box::new(recovery::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: false, process: false, exports: &[], imports: &[] });
+        apps.push(App { name: recovery::WIFI, label: "Wi-Fi", icon: Icon::Wifi { on: true, connected: true }, root: Box::new(settings::wifi_root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: false, process: false, exports: &[], imports: &[] });
     }
     Shell {
         apps,
         sheet: SystemLayer { root: sheet::root, place: Place::Top(sheet::HEIGHT) },
         power: SystemLayer { root: |_| sheet::power_menu(), place: Place::Middle(sheet::POWER_WIDTH, sheet::POWER_HEIGHT) },
         stopped: stopped::root,
+        choosing: Chooser { root: chooser::root, size: chooser::size },
     }
 }

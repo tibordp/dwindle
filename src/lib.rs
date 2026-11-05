@@ -16,10 +16,13 @@
 //! - `ui`: the E Ink panel, fonts, the touchscreen, and the framework
 //!   screen apps run in; `apps`: the apps, as tasks. `changes` tells them
 //!   when what they show changed.
+//! - `api`: PID 1's side of `dwindle-api`, what apps ask of the system.
 //! - `service`: the table of what runs in the background, and the way down.
 //! - `admin`: the shell, carried by SSH (with SFTP).
 
 pub mod admin;
+#[cfg(feature = "apps")]
+pub mod api;
 pub mod apps;
 pub mod changes;
 pub mod net;

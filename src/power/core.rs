@@ -3,7 +3,6 @@
 //! boot, suspended time included.
 
 use std::collections::BTreeMap;
-use std::ops::BitOr;
 use std::time::Duration;
 
 /// Don't sleep on our own if a wake-up is due sooner than this: resuming
@@ -21,49 +20,7 @@ pub const BUTTON_COOLDOWN: Duration = Duration::from_millis(1500);
 /// When the kernel refuses to suspend (a wakeup event in progress).
 pub const RETRY: Duration = Duration::from_secs(5);
 
-/// What a hold asks of the controller.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Needs {
-    /// No sleeping when idle. The power button still works.
-    pub awake: bool,
-    /// No dimming the frontlight when idle.
-    pub light: bool,
-    /// Wi-Fi power saving off: replies in milliseconds instead of a
-    /// beacon interval or two.
-    pub low_latency: bool,
-    /// No sleeping at all, not even for the power button.
-    pub critical: bool,
-}
-
-impl Needs {
-    pub const NOTHING: Needs = Needs { awake: false, light: false, low_latency: false, critical: false };
-    pub const AWAKE: Needs = Needs { awake: true, ..Needs::NOTHING };
-    pub const LIGHT: Needs = Needs { light: true, ..Needs::NOTHING };
-    pub const LOW_LATENCY: Needs = Needs { low_latency: true, ..Needs::NOTHING };
-    pub const CRITICAL: Needs = Needs { awake: true, critical: true, ..Needs::NOTHING };
-}
-
-impl BitOr for Needs {
-    type Output = Needs;
-
-    fn bitor(self, o: Needs) -> Needs {
-        Needs {
-            awake: self.awake || o.awake,
-            light: self.light || o.light,
-            low_latency: self.low_latency || o.low_latency,
-            critical: self.critical || o.critical,
-        }
-    }
-}
-
-impl std::fmt::Display for Needs {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let names = [(self.critical, "critical"), (self.awake && !self.critical, "awake"), (self.light, "light"), (self.low_latency, "low-latency")];
-        let names: Vec<&str> = names.iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect();
-        f.write_str(if names.is_empty() { "nothing" } else { "" })?;
-        f.write_str(&names.join(" "))
-    }
-}
+pub use dwindle_api::power::Needs;
 
 /// When to dim and sleep on our own. `None` is never.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

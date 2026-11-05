@@ -89,7 +89,8 @@ Kernel modules loaded, relative to `/lib/modules/<release>`:
 ## `/var/local` (p3)
 
 All of dwindle's state is in `/var/local/dwindle` (created at boot if
-missing), plus stock's waveforms.
+missing, mode 0700), plus stock's waveforms. An app in a process of its own runs as a
+user of its own (see [ui.md](ui.md)), and has `/var/local/apps/NAME`, mode 0700, as its.
 
 | Path | Written | Use |
 |---|---|---|
@@ -98,8 +99,6 @@ missing), plus stock's waveforms.
 | `boot.log` | appended and fsynced per line | this boot's log |
 | `boot.log.1` | renamed from `boot.log` at boot | the previous boot's log |
 | `dmesg.log` | before dwindle reboots or powers off | the kernel log, for the post-mortem |
-| `notes/<time>.txt` (+ `.new`) | safe save, a moment after typing | the notes app's notes |
-| `weather.json` (+ `.new`) | safe save, after each fetch | the weather app's last forecast, to show with no network |
 | `battery-history` (+ `.new`) | safe save, hourly while awake and before each sleep or shutdown | the battery's level over the last two days, for the status app |
 | `modules/gadgetfs-replies.ko` | never (put there by hand) | what the trackpad app needs, built from Amazon's source and patched (`modules/README.md`); stock doesn't have it |
 | `random-seed` (+ `.new`) | safe save at boot | entropy credited at the next boot |
@@ -108,6 +107,8 @@ missing), plus stock's waveforms.
 | `udc-stall.txt` | by the stall watcher, which is off unless started | USB controller dumps |
 | `light`, `power`, `wifi` | never | left over from before the settings file; nothing reads them |
 | `/var/local/eink/waveforms/*.wrf.gz` | never (stock's) | waveform fallback, first by name |
+| `/var/local/apps/notes/<time>.txt` (+ `.new`) | safe save, a moment after typing | the notes app's notes |
+| `/var/local/apps/weather/weather.json` (+ `.new`) | safe save, after each fetch | the weather app's last forecast, to show with no network |
 
 Anything else there (`screen.pgm`, `after.pgm`) was put there by hand
 through the shell or SFTP.

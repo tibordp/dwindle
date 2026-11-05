@@ -53,9 +53,32 @@ system-wide landscape mode, autocorrect or suggestions.
   it runs out. PID 1 kills what doesn't stop within a second of its socket closing.
   One that ends by itself while in front is replaced by a page saying so, which can
   open it again but doesn't by itself; behind others, it just starts afresh next time.
-  An app can't ask the system for much this way: going home and opening another app.
-  What can run this way is what doesn't use anything of PID 1's, as its statics are
-  all empty in another process: that's set by `process` in the table in `src/apps`.
+  Going home and opening another app go over the UI socket.
+- **Everything else an app asks of the system goes through `dwindle-api`**
+  (`crates/api`), interfaces with typed calls, the same in PID 1 or in a process of its
+  own. An app lists what it imports in the table in `src/apps`, and in its own process
+  gets only that; apps in PID 1 aren't checked. What it's given, such as a hold, lasts as
+  long as its handle, and PID 1 lets go of everything when an app's process ends, so a
+  crash can't leave the system stuck awake. Calls go by interface name and method
+  number, as other interfaces can come from elsewhere than the system. Those answered
+  at once can be waited on from anywhere, as `clock::local` is while painting; the rest
+  are futures, and dropping one cancels it. An app can only run in a process of its own
+  (`process` in that table) if it uses nothing of PID 1's but through this, as PID 1's
+  statics are all empty anywhere else, and those apps are in their own crate,
+  `crates/apps`, which can't name them. It runs as a user of its own, numbered by its
+  name, with `/var/local/apps/NAME` to itself; the user store's group comes with
+  importing the store. Device nodes other than `null`, `zero` and the random ones are
+  root's, as is `/var/local/dwindle`. `app check NAME` in the shell tries the things it
+  shouldn't be able to, as that app.
+- **Apps can offer each other things.** An app lists what it takes in the same table
+  (`exports`): for `dwindle:open`, kinds of file by extension. Another calls `open::file`
+  without saying who for, and PID 1 picks the app, asks with a dialog if there are several,
+  starts it if need be and brings it to the front. What goes across is the open file,
+  through the socket, so an app with no access to the store can read that one file. An
+  app gives up its place with `Request::Back`: what opened it stays running behind it
+  until then, even if it would otherwise stop, and going home or to some other app
+  forgets all that. A computer wanting the store kills any app holding a file on it that
+  was given to it, as it doesn't import the store; one that does is left to finish.
 
 ### Crates
 

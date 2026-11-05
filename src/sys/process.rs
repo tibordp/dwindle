@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::io;
-use std::process::{ChildStderr, Command};
+use std::process::{ChildStderr, ChildStdout, Command};
 use std::sync::{LazyLock, Mutex};
 
 use tokio::sync::oneshot;
@@ -30,9 +30,44 @@ fn children() -> std::sync::MutexGuard<'static, HashMap<u32, oneshot::Sender<Sta
     CHILDREN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Who a process is to run as, which is nobody in particular.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct User {
+    pub uid: u32,
+    pub groups: Vec<u32>,
+}
+
+/// Where the numbers for apps start. Below this are stock's, and those of things like the
+/// store's group.
+const FIRST_UID: u32 = 10_000;
+const UIDS: u32 = 50_000;
+
+/// A number for what's called `name`, the same every time, as what it owns stays across
+/// boots. FNV-1a: a test sees to it that the apps there are don't collide.
+pub fn uid_of(name: &str) -> u32 {
+    let hash = name.bytes().fold(0x811c_9dc5_u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193));
+    FIRST_UID + hash % UIDS
+}
+
+/// Has `command` run as `user`, with no other rights than that.
+pub fn run_as(command: &mut Command, user: User) {
+    use std::os::unix::process::CommandExt;
+    // Only these are called in between fork and exec, and they're fine there.
+    unsafe {
+        command.pre_exec(move || {
+            let groups: &[u32] = &user.groups;
+            if libc::setgroups(groups.len() as _, groups.as_ptr().cast()) != 0 || libc::setgid(user.uid) != 0 || libc::setuid(user.uid) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
 /// A process that's been started.
 pub struct Running {
     pub pid: u32,
+    pub stdout: Option<ChildStdout>,
     pub stderr: Option<ChildStderr>,
     /// Told when it's been reaped.
     pub ended: oneshot::Receiver<Status>,
@@ -46,7 +81,7 @@ pub fn spawn(command: &mut Command) -> io::Result<Running> {
     let (told, ended) = oneshot::channel();
     let pid = child.id();
     children.insert(pid, told);
-    Ok(Running { pid, stderr: child.stderr.take(), ended })
+    Ok(Running { pid, stdout: child.stdout.take(), stderr: child.stderr.take(), ended })
 }
 
 /// A process has been reaped.
@@ -103,6 +138,15 @@ mod tests {
         reaped(0x7fff_0001, Status(6));
         assert_eq!(ended.try_recv(), Ok(Status(6)));
         assert!(!children().contains_key(&0x7fff_0001));
+    }
+
+    #[test]
+    fn a_name_always_gets_the_same_number_and_not_a_low_one() {
+        assert_eq!(uid_of("notes"), uid_of("notes"));
+        assert_ne!(uid_of("notes"), uid_of("files"));
+        for name in ["", "a", "notes", "a very long name indeed"] {
+            assert!((FIRST_UID..FIRST_UID + UIDS).contains(&uid_of(name)));
+        }
     }
 
     #[test]

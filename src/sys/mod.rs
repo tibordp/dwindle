@@ -25,19 +25,7 @@ fn check(ret: libc::c_int) -> io::Result<()> {
 }
 
 /// How much room a filesystem has, in bytes.
-#[derive(Clone, Copy, Debug)]
-pub struct Space {
-    pub free: u64,
-    pub total: u64,
-}
-
-/// Of the filesystem that `dir` is on.
-pub fn space(dir: &Path) -> Option<Space> {
-    let path = std::ffi::CString::new(dir.to_str()?).ok()?;
-    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-    (unsafe { libc::statvfs(path.as_ptr(), &mut stat) } == 0)
-        .then(|| Space { free: stat.f_bavail as u64 * stat.f_frsize as u64, total: stat.f_blocks as u64 * stat.f_frsize as u64 })
-}
+pub use dwindle_api::files::{Space, space, write_atomic};
 
 /// Bytes of memory.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,24 +47,6 @@ fn parse_meminfo(text: &str) -> Option<Memory> {
     let total = field("MemTotal")?;
     let spare = field("MemFree")? + field("Buffers")? + field("Cached")?;
     Some(Memory { used: total.saturating_sub(spare), total })
-}
-
-/// Replaces `path` with `data` so that after a crash it holds the old
-/// contents or the new, never a mix or nothing: a file beside it, synced,
-/// renamed over it, and the directory synced.
-pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".new");
-    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(mode).open(&tmp)?;
-    // One left by a crash keeps the mode it was made with.
-    file.set_permissions(std::fs::Permissions::from_mode(mode))?;
-    file.write_all(data)?;
-    file.sync_all()?;
-    std::fs::rename(&tmp, path)?;
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    std::fs::File::open(dir)?.sync_all()
 }
 
 pub fn mount(src: &str, target: &str, fstype: &str, flags: libc::c_ulong, data: Option<&str>) -> io::Result<()> {

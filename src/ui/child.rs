@@ -1,8 +1,8 @@
 //! An app in a process of its own, so that when it fails, it alone is gone.
 //!
-//! The binary runs itself as `dwindle app NAME WIDTH HEIGHT SOCKET BUFFER`, and the tree
-//! runs in [`ui_task`] there as it would here. Over the socket go what it's told and what
-//! it asks; pixels go through the buffer, a file both have mapped, on a tmpfs and already
+//! The binary runs itself as `dwindle app NAME WIDTH HEIGHT SOCKET BUFFER API`, and the
+//! tree runs in [`ui_task`] there as it would here. Over the socket go what it's told and
+//! what it presents, over another its calls to the system ([`crate::api`]); pixels go through the buffer, a file both have mapped, on a tmpfs and already
 //! unlinked. It writes what's changed there and says so, and doesn't write there again
 //! until it's told the pixels have been taken. Here, [`relay`] takes the place of the
 //! tree: the same input and the same messages to the host, so that the host and the
@@ -21,6 +21,7 @@ use dwindle_ui::geom::Rect;
 use dwindle_ui::input::{KeyEvent, Purpose, Touch};
 use dwindle_ui::surface::Surface;
 use dwindle_ui::widget::{ClipboardOp, Element, NodeId, Phase};
+use dwindle_api::wire::{self, MAX_MESSAGE, encode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -37,8 +38,6 @@ use crate::sys::{self, clock, process};
 const ADDRESS_SPACE: libc::rlim_t = 256 << 20;
 /// A little behind what's on screen and in PID 1.
 const NICE: libc::c_int = 5;
-/// How big a message may be. Pasting is the only thing that gets near it.
-const MAX_MESSAGE: u32 = 4 << 20;
 /// How long something asked to stop gets before it's killed.
 const STOP_WITHIN: Duration = Duration::from_secs(1);
 /// How long to wait to hear how something that's closed its socket ended.
@@ -65,16 +64,10 @@ enum FromApp {
     /// What's in the buffer: if it's a new frame, these parts of it are.
     Present { damage: Vec<(Rect, Kind)>, purpose: Option<Purpose> },
     Home,
+    Back,
     Open(String),
     Copy(String),
     Paste(NodeId),
-}
-
-fn encode<T: Serialize>(message: &T) -> Vec<u8> {
-    let body = postcard::to_allocvec(message).expect("messages can be encoded");
-    let mut out = (body.len() as u32).to_le_bytes().to_vec();
-    out.extend_from_slice(&body);
-    out
 }
 
 async fn read_message<T: DeserializeOwned>(from: &mut OwnedReadHalf) -> io::Result<T> {
@@ -86,7 +79,7 @@ async fn read_message<T: DeserializeOwned>(from: &mut OwnedReadHalf) -> io::Resu
     }
     let mut body = vec![0; length as usize];
     from.read_exact(&mut body).await?;
-    postcard::from_bytes(&body).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    wire::decode(&body).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
 /// Sends what's written on `outgoing`, in order, until it closes: closing it is closing
@@ -190,6 +183,7 @@ fn stream(fd: OwnedFd) -> io::Result<UnixStream> {
 fn request_to_message(request: Request) -> Option<FromApp> {
     match request {
         Request::Home => Some(FromApp::Home),
+        Request::Back => Some(FromApp::Back),
         Request::Open(name) => Some(FromApp::Open(name.to_owned())),
         other => {
             log!("asked for {other:?}, which isn't for apps");
@@ -203,6 +197,7 @@ fn message_to_host(who: Who, message: FromApp) -> Option<Msg> {
     match message {
         FromApp::Present { .. } => None,
         FromApp::Home => Some(Msg::System(Request::Home)),
+        FromApp::Back => Some(Msg::System(Request::Back)),
         FromApp::Open(name) => {
             let names = NAMES.get().map(Vec::as_slice).unwrap_or(&[]);
             names.iter().find(|n| **n == name).map(|name| Msg::System(Request::Open(name)))
@@ -281,15 +276,15 @@ async fn run_tree(root: Element<Request>, socket: UnixStream, buffer: Buffer) {
 /// An app's process: never comes back. `args` are what comes after `app`.
 pub fn main(args: &[String]) -> ! {
     fn usage() -> ! {
-        eprintln!("usage: dwindle app NAME WIDTH HEIGHT SOCKET BUFFER");
+        eprintln!("usage: dwindle app NAME WIDTH HEIGHT SOCKET BUFFER API");
         std::process::exit(2)
     }
     let [name, numbers @ ..] = args else { usage() };
     let numbers: Vec<i32> = numbers.iter().map(|s| s.parse().unwrap_or_else(|_| usage())).collect();
-    let &[width, height, socket, buffer] = numbers.as_slice() else { usage() };
+    let &[width, height, socket, buffer, api] = numbers.as_slice() else { usage() };
 
     // Before any threads, which take after this one. None of it working isn't a reason to stop.
-    process::close_others(&[socket, buffer]);
+    process::close_others(&[socket, buffer, api]);
     sys::log::to_stderr_only();
     std::panic::set_hook(Box::new(|info| eprintln!("panic: {info}")));
     unsafe {
@@ -303,6 +298,8 @@ pub fn main(args: &[String]) -> ! {
     }
     // It's the first to go if the kernel has to choose.
     let _ = std::fs::write("/proc/self/oom_score_adj", "1000");
+    let api = unsafe { std::os::unix::net::UnixStream::from_raw_fd(api) };
+    dwindle_api::client::connect(api).expect("the way to the system");
 
     let Some(app) = crate::apps::shell().apps.into_iter().find(|a| a.name == name) else {
         eprintln!("no app {name:?}");
@@ -318,25 +315,131 @@ pub fn main(args: &[String]) -> ! {
 /// What's here of an app that's running.
 struct Started {
     socket: UnixStream,
+    api: UnixStream,
     buffer: Buffer,
     pid: u32,
     ended: tokio::sync::oneshot::Receiver<process::Status>,
 }
 
-fn start(name: &'static str, width: i32, height: i32) -> io::Result<Started> {
+/// Where apps' folders are, out of reach of each other and of everything else.
+#[cfg(feature = "persistence")]
+const DATA: &str = "/var/local/apps";
+
+/// App `name`'s folder, as `uid`'s.
+#[cfg(feature = "persistence")]
+fn data_dir(name: &str, uid: u32) -> io::Result<std::path::PathBuf> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = std::path::Path::new(DATA).join(name);
+    std::fs::create_dir_all(&dir)?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    if std::fs::metadata(&dir)?.uid() != uid {
+        give_to(&dir, uid)?;
+    }
+    Ok(dir)
+}
+
+/// Makes `path` and all that's in it `uid`'s.
+#[cfg(feature = "persistence")]
+fn give_to(path: &std::path::Path, uid: u32) -> io::Result<()> {
+    std::os::unix::fs::lchown(path, Some(uid), Some(uid))?;
+    if std::fs::symlink_metadata(path)?.is_dir() {
+        for entry in std::fs::read_dir(path)? {
+            give_to(&entry?.path(), uid)?;
+        }
+    }
+    Ok(())
+}
+
+fn user_for(name: &str, imports: &[&str]) -> process::User {
+    let groups = if imports.contains(&dwindle_api::store::NAME) { vec![crate::store::GROUP] } else { Vec::new() };
+    process::User { uid: process::uid_of(name), groups }
+}
+
+/// Tries what an app shouldn't be able to do, and says how that went, as whoever it's run as.
+pub fn check_confinement() -> ! {
+    fn say<T>(what: &str, result: io::Result<T>) {
+        match result {
+            Ok(_) => println!("ALLOWED  {what}"),
+            Err(e) => println!("refused  {what}: {e}"),
+        }
+    }
+    fn write(path: &str) -> io::Result<std::fs::File> {
+        std::fs::OpenOptions::new().write(true).open(path)
+    }
+    let call = |result: libc::c_long| if result < 0 { Err(io::Error::last_os_error()) } else { Ok(()) };
+    println!("uid {} gid {}", unsafe { libc::getuid() }, unsafe { libc::getgid() });
+    say("write to the eMMC", write("/dev/mmcblk0"));
+    say("read the eMMC", std::fs::File::open("/dev/mmcblk0"));
+    say("write to the framebuffer", write("/dev/fb0"));
+    say("read the settings", std::fs::read("/var/local/dwindle/settings"));
+    say("read the SSH host key", std::fs::read("/var/local/dwindle/ssh_host_ed25519_key"));
+    say("list dwindle's folder", std::fs::read_dir("/var/local/dwindle"));
+    say("list another app's folder", std::fs::read_dir("/var/local/apps/notes"));
+    say("write to the root filesystem", std::fs::write("/sbin/dwindle.check", b""));
+    say("write a sysctl", write("/proc/sys/kernel/hostname"));
+    say("write to sysfs", write("/sys/power/state"));
+    say("signal PID 1", call(libc::c_long::from(unsafe { libc::kill(1, 0) })));
+    say("become root", call(libc::c_long::from(unsafe { libc::setuid(0) })));
+    say("remount the root filesystem", crate::sys::mount("/dev/mmcblk0p1", "/", "ext3", libc::MS_REMOUNT, None));
+    say("listen on a low port", std::net::TcpListener::bind(("0.0.0.0", 79)));
+    say("read /dev/urandom, as it should", std::fs::File::open("/dev/urandom"));
+    let store = std::path::Path::new("/var/run/store");
+    say("list the store", std::fs::read_dir(store));
+    let dir = std::env::var_os("DWINDLE_DATA");
+    if let Some(dir) = dir {
+        let file = std::path::Path::new(&dir).join(".check");
+        say("write in its own folder", std::fs::write(&file, b"").and_then(|()| std::fs::remove_file(&file)));
+    }
+    std::process::exit(0)
+}
+
+/// What [`check_confinement`] says of how app `name` is confined.
+pub async fn check_app(name: &str, imports: &[&str]) -> io::Result<String> {
+    use std::io::Read;
+    let mut command = Command::new("/proc/self/exe");
+    command.arg("app-check").env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let user = user_for(name, imports);
+    #[cfg(feature = "persistence")]
+    {
+        let dir = data_dir(name, user.uid)?;
+        command.env("DWINDLE_DATA", &dir).current_dir(&dir);
+    }
+    process::run_as(&mut command, user);
+    let running = process::spawn(&mut command)?;
+    tokio::task::spawn_blocking(move || {
+        let mut out = String::new();
+        if let Some(mut stdout) = running.stdout {
+            stdout.read_to_string(&mut out)?;
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+fn start(name: &'static str, imports: &'static [&'static str], width: i32, height: i32) -> io::Result<Started> {
     let (file, buffer) = Buffer::create(BUFFERS, width, height)?;
     let (ours, theirs) = socket_pair()?;
+    let (api_ours, api_theirs) = socket_pair()?;
     // Only these get through exec, and starting apps is the only starting there is.
-    for fd in [&theirs, &file] {
+    for fd in [&theirs, &file, &api_theirs] {
         check(unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, 0) })?;
     }
     let mut command = Command::new("/proc/self/exe");
     command
-        .args(["app", name, &width.to_string(), &height.to_string(), &theirs.as_raw_fd().to_string(), &file.as_raw_fd().to_string()])
+        .args(["app", name, &width.to_string(), &height.to_string(), &theirs.as_raw_fd().to_string(), &file.as_raw_fd().to_string(), &api_theirs.as_raw_fd().to_string()])
+        .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    let process::Running { pid, stderr, ended } = process::spawn(&mut command)?;
+    let user = user_for(name, imports);
+    #[cfg(feature = "persistence")]
+    {
+        let dir = data_dir(name, user.uid)?;
+        command.env("DWINDLE_DATA", &dir).current_dir(&dir);
+    }
+    process::run_as(&mut command, user);
+    let process::Running { pid, stderr, ended, .. } = process::spawn(&mut command)?;
     if let Some(stderr) = stderr {
         std::thread::Builder::new().name("app-stderr".into()).spawn(move || {
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
@@ -344,7 +447,7 @@ fn start(name: &'static str, width: i32, height: i32) -> io::Result<Started> {
             }
         })?;
     }
-    Ok(Started { socket: stream(ours)?, buffer, pid, ended })
+    Ok(Started { socket: stream(ours)?, api: stream(api_ours)?, buffer, pid, ended })
 }
 
 /// Encodes what's for an app. A new root is only for the system's own layers, and taking
@@ -401,13 +504,14 @@ async fn hear(who: Who, mut from: OwnedReadHalf, surface: &SharedSurface, buffer
 
 /// Starts app `name` and takes the place of its tree here for as long as it runs: until
 /// `input` closes, or it ends by itself, which the host is told.
-pub(super) async fn relay(who: Who, name: &'static str, surface: SharedSurface, pid_shown: Arc<AtomicU32>, mut input: tmpsc::UnboundedReceiver<Input<Request>>, tx: Sender<Msg>) {
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn relay(who: Who, name: &'static str, imports: &'static [&'static str], surface: SharedSurface, pid_shown: Arc<AtomicU32>, mut input: tmpsc::UnboundedReceiver<Input<Request>>, tx: Sender<Msg>) {
     let Who::App(layer) = who else { return };
     let (width, height) = {
         let s = surface.lock().unwrap_or_else(|e| e.into_inner());
         (s.width, s.height)
     };
-    let Started { socket, buffer, pid, ended } = match start(name, width, height) {
+    let Started { socket, api, buffer, pid, ended } = match start(name, imports, width, height) {
         Ok(started) => started,
         Err(e) => {
             let _ = tx.send(Msg::Ended(layer, format!("couldn't start: {e}")));
@@ -416,6 +520,8 @@ pub(super) async fn relay(who: Who, name: &'static str, surface: SharedSurface, 
     };
     pid_shown.store(pid, Ordering::SeqCst);
     log!("ui: {name} is pid {pid}");
+    // What it holds is let go of when this ends, which is when it has.
+    tokio::spawn(crate::api::serve(name, imports, pid, api));
     let (from, to) = socket.into_split();
     let (tell, to_send) = tmpsc::unbounded_channel();
     tokio::spawn(write_out(to, to_send));

@@ -5,12 +5,14 @@ edition = "2024"
 description = "PID 1 for the Kindle Paperwhite 3"
 
 [workspace]
-members = ["crates/ui", "crates/sim", "crates/shim"]
+members = ["crates/api", "crates/apps", "crates/ui", "crates/sim", "crates/shim"]
 # The device binary; the UI crates are built and tested on the Mac with -p.
 default-members = ["."]
 
 [dependencies]
 aes = "0.9"
+dwindle-api = { path = "crates/api" }
+dwindle-apps = { path = "crates/apps", optional = true }
 dwindle-ui = { path = "crates/ui" }
 hmac = "0.13"
 http-body-util = { version = "0.1", optional = true }
@@ -20,19 +22,14 @@ hyper = { version = "1", default-features = false, features = ["client", "http1"
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"], optional = true }
 jiff-tzdb = { version = "0.1", optional = true }
 libc = "0.2"
-postcard = { version = "1", default-features = false, features = ["alloc"], optional = true }
-qrcodegen = { version = "1", optional = true }
 russh = { version = "0.65", default-features = false, features = ["ring"] }
 russh-sftp = "3"
 serde = { version = "1", features = ["derive"], optional = true }
-serde_json = { version = "1", optional = true }
 sha1 = "0.11"
 sha2 = "0.11"
 socket2 = { version = "0.6", features = ["all"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros", "fs"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
 tz-rs = { version = "0.7", optional = true }
-webpki-roots = { version = "1", optional = true }
 
 # What the main build has beyond recovery, which is the build without them:
 # scripts/kindle.sh recovery, docs/recovery.md.
@@ -42,9 +39,9 @@ default = ["apps", "persistence", "sleep", "timezones"]
 # host key and authorized_keys.
 persistence = []
 # The apps besides the status page, and the launcher to choose among them.
-apps = ["dep:des", "dep:flate2", "dep:postcard", "dep:qrcodegen", "dep:serde", "dep:serde_json", "dwindle-ui/serde", "https"]
+apps = ["dep:des", "dep:dwindle-apps", "dep:flate2", "dep:serde", "dwindle-api/print", "dwindle-ui/serde", "https"]
 # Fetching over HTTPS: rustls and webpki's roots, with hyper for HTTP/1.1.
-https = ["dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:tokio-rustls", "dep:webpki-roots"]
+https = ["dep:http-body-util", "dep:hyper", "dep:hyper-util", "dwindle-api/https"]
 # Suspending, whether asked for or when idle.
 sleep = []
 # Showing local time, with the tz database built in. Without it, everything's UTC.

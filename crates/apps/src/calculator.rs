@@ -6,7 +6,7 @@ use dwindle_ui::theme;
 use dwindle_ui::widget::Element;
 use dwindle_ui::widgets::{Icon, Track, button, column, expand, fit_text, grid, icon_button, space};
 
-use crate::ui::Request;
+use dwindle_api::system::Request;
 
 const KEYS: [&str; 20] = ["C", "(", ")", "DEL", "7", "8", "9", "÷", "4", "5", "6", "×", "1", "2", "3", "−", "0", ".", "=", "+"];
 const KEY_HEIGHT: i32 = 170;

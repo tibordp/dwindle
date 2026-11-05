@@ -9,11 +9,15 @@ use dwindle_ui::theme;
 use dwindle_ui::widget::{Element, Keyed};
 use dwindle_ui::widgets::{Icon, button, column, dialog, expand, icon_button, list_item, modal, page, row, scroll, space, text, text_area};
 
-use crate::sys::{self, clock};
-use crate::ui::Request;
-use crate::log;
+use dwindle_api::clock;
+use dwindle_api::files::write_atomic;
+use std::io::Read;
+use std::sync::Arc;
 
-const DIR: &str = "/var/local/dwindle/notes";
+use dwindle_api::open;
+use dwindle_api::system::{self, Request};
+use dwindle_api::log;
+
 const SAVE_AFTER: Duration = Duration::from_secs(1);
 /// Tall enough to use, short enough to stay above the keyboard.
 const EDITOR_HEIGHT: i32 = 740;
@@ -29,6 +33,8 @@ struct State {
     edits: u64,
     unsaved: bool,
     asking: bool,
+    /// A file given by another app, to read and then go back from.
+    given: Option<(String, Arc<String>)>,
 }
 
 #[derive(Clone)]
@@ -42,6 +48,28 @@ enum Msg {
     AskDelete,
     Delete,
     Dismiss,
+    Given(String, Arc<String>),
+    DoneWithGiven,
+}
+
+/// The most of a file given by another app that's shown.
+const GIVEN_MOST: u64 = 1 << 20;
+
+/// The next file given by another app, read and let go of at once: the store may be wanted
+/// by a computer, and this has no business keeping it from one.
+fn given() -> Task<Msg> {
+    Task::future(async {
+        let opened = open::next().await;
+        let text = tokio::task::spawn_blocking(move || {
+            let mut bytes = Vec::new();
+            match opened.file.take(GIVEN_MOST).read_to_end(&mut bytes) {
+                Ok(_) => String::from_utf8_lossy(&bytes).replace("\r\n", "\n"),
+                Err(e) => format!("It couldn't be read: {e}"),
+            }
+        })
+        .await;
+        Msg::Given(opened.name, Arc::new(text.unwrap_or_default()))
+    })
 }
 
 /// Newest first; their names are when they were made.
@@ -60,7 +88,7 @@ fn title_of(path: &Path) -> String {
 
 impl State {
     fn read(&mut self) {
-        self.list = notes_in(Path::new(DIR));
+        self.list = notes_in(&system::data_dir());
     }
 
     /// Saves what's open, off the app's thread.
@@ -70,8 +98,7 @@ impl State {
         let body = self.text.clone();
         Task::future(async move {
             let saved = tokio::task::spawn_blocking(move || {
-                std::fs::create_dir_all(DIR)?;
-                sys::write_atomic(&path, body.as_bytes(), 0o644)
+                write_atomic(&path, body.as_bytes(), 0o644)
             })
             .await;
             match saved {
@@ -91,7 +118,7 @@ impl Component for Notes {
 
     fn mount(&self, state: &mut State) -> Task<Msg> {
         state.read();
-        Task::none()
+        given()
     }
 
     fn phase(&self, state: &mut State, phase: Phase) -> Update<Msg, Request> {
@@ -103,6 +130,14 @@ impl Component for Notes {
 
     fn update(&self, state: &mut State, msg: Msg) -> Update<Msg, Request> {
         match msg {
+            Msg::Given(name, text) => {
+                state.given = Some((name, text));
+                return Update::task(given());
+            }
+            Msg::DoneWithGiven => {
+                state.given = None;
+                return Update::emit(Request::Back);
+            }
             Msg::Open(path) => {
                 state.text = std::fs::read_to_string(&path).unwrap_or_default();
                 state.open = Some(path);
@@ -110,7 +145,7 @@ impl Component for Notes {
             Msg::New => {
                 state.text = String::new();
                 state.unsaved = false;
-                state.open = Some(Path::new(DIR).join(format!("{}.txt", clock::now())));
+                state.open = Some(system::data_dir().join(format!("{}.txt", clock::now())));
             }
             Msg::Back => {
                 let save = state.save();
@@ -148,6 +183,15 @@ impl Component for Notes {
     }
 
     fn view(&self, state: &State) -> Element<Msg> {
+        if let Some((name, text_given)) = &state.given {
+            let content = column([
+                row([icon_button(Icon::Back).on_press(Msg::DoneWithGiven).into(), expand(text(name.clone()).style(theme::title())).into()]).spacing(theme::SPACE_M).into(),
+                expand(scroll(column([text(text_given.as_str()).selectable().into()]))).into(),
+            ])
+            .spacing(theme::SPACE_M)
+            .padding(theme::SPACE_M);
+            return page(2, content).into();
+        }
         let content: Element<Msg> = if state.open.is_some() {
             column([
                 row([
