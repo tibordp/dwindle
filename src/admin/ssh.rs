@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,13 +13,12 @@ use russh::keys::ssh_key::private::Ed25519Keypair;
 use russh::keys::{HashAlg, PrivateKey, PublicKey};
 use russh::server::{Auth, ChannelOpenHandle, Msg, PublicKeyOffer, Server as _, Session, VerifiedPublicKey};
 use russh::{Channel, ChannelId};
-use tokio::net::TcpListener;
 
 use super::shell::{self, After};
 use super::{repl, sftp};
 use crate::power::{self, Needs};
 use crate::service::{self, Exit};
-use crate::{log, sys::rng};
+use crate::{log, net, sys::rng};
 
 const MAX_STDIN: usize = 40 << 20;
 #[cfg(feature = "apps")]
@@ -163,8 +162,8 @@ pub async fn serve(port: u16) -> io::Result<()> {
         keepalive_max: 3,
         ..Default::default()
     });
-    let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await?;
-    log!("ssh: listening on port {port}");
+    let listener = net::listen(port)?;
+    log!("ssh: listening on port {port}{}", if net::ipv6() { ", over IPv6 and IPv4" } else { "" });
     let mut clients = Server;
     let server = clients.run_on_socket(config, &listener);
     let _off = TurnedOff(server.handle());
@@ -198,7 +197,7 @@ impl russh::server::Server for Server {
     type Handler = Client;
 
     fn new_client(&mut self, peer: Option<SocketAddr>) -> Client {
-        let peer = peer.map_or("?".into(), |p| p.to_string());
+        let peer = peer.map_or("?".into(), |p| net::canonical(p).to_string());
         log!("ssh: connection from {peer}");
         // Nobody wants a session cut off by an idle sleep.
         let hold = power::hold(format!("ssh {peer}")).awake();

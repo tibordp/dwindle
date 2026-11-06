@@ -47,6 +47,15 @@ pub const WIFI_ADDRESS: Key<Option<super::StaticAddress>> = Key::new(
 pub const WIFI_ROUTER: Key<Option<std::net::Ipv4Addr>> =
     Key::new("/wifi/networks/*/router", None, "with a fixed address, where anything not on this network goes, or none to reach only this network");
 
+pub const WIFI_ADDRESS6: Key<Option<super::StaticAddress6>> = Key::new(
+    "/wifi/networks/*/address6",
+    None,
+    "a fixed IPv6 address on this network, as 2a02:8084:2162:c580::64/64 (/64 if left out), or auto to take one from the router's advertisements (SLAAC)",
+);
+
+pub const WIFI_ROUTER6: Key<Option<std::net::Ipv6Addr>> =
+    Key::new("/wifi/networks/*/router6", None, "with a fixed IPv6 address, where anything not on this network goes over IPv6, or none to reach only this network");
+
 pub const TIME_SERVER: Key<Text> = Key::new("/time/server", Text(Cow::Borrowed("pool.ntp.org")), "the NTP server to set the clock from, or off");
 
 #[cfg(feature = "timezones")]
@@ -92,6 +101,8 @@ pub(super) static ALL: &[&dyn Entry] = &[
     &WIFI_PMK,
     &WIFI_ADDRESS,
     &WIFI_ROUTER,
+    &WIFI_ADDRESS6,
+    &WIFI_ROUTER6,
     #[cfg(feature = "apps")]
     &WEATHER_PLACE,
     #[cfg(feature = "apps")]

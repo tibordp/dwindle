@@ -154,14 +154,21 @@ async fn follow(url: &str) -> io::Result<Response> {
     Err(io::Error::other("too many redirects"))
 }
 
+/// Whether the kernel has IPv6, which Amazon's doesn't: without it, an IPv6 address is one
+/// more thing to fail on.
+fn ipv6() -> bool {
+    std::path::Path::new("/proc/net/if_inet6").exists()
+}
+
 async fn connect(url: &Url) -> io::Result<TcpStream> {
     let addresses: Vec<SocketAddr> = tokio::time::timeout(CONNECT_WITHIN, tokio::net::lookup_host((url.host.as_str(), url.port)))
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "looking up the name timed out"))??
-        .filter(SocketAddr::is_ipv4)
+        // In the order getaddrinfo puts them, which is IPv6 first where there's a route for it.
+        .filter(|a| a.is_ipv4() || ipv6())
         .take(TRIES)
         .collect();
-    let mut last = io::Error::new(io::ErrorKind::NotFound, format!("{} has no IPv4 address", url.host));
+    let mut last = io::Error::new(io::ErrorKind::NotFound, format!("{} has no address to get to", url.host));
     for address in addresses {
         match tokio::time::timeout(CONNECT_WITHIN, TcpStream::connect(address)).await {
             Ok(Ok(stream)) => return Ok(stream),

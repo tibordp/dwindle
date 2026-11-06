@@ -11,7 +11,6 @@
 mod rfb;
 
 use std::io;
-use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -19,7 +18,6 @@ use std::time::{Duration, Instant};
 use dwindle_ui::geom::Rect;
 use dwindle_ui::input::{KeyEvent, Modifiers};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, mpsc};
 
 use self::rfb::{Encoding, PixelFormat};
@@ -84,18 +82,17 @@ pub fn state() -> Option<(String, String, bool)> {
 /// Answers until this is dropped: on all interfaces, or only on this Kindle itself, for an
 /// SSH tunnel to get to, in which case there's nothing to tell the network about.
 pub async fn serve((password, name, local_only): (String, String, bool)) -> io::Result<()> {
-    let address = if local_only { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
-    let listener = TcpListener::bind((address, PORT)).await?;
+    let listener = net::Listeners::new(PORT, local_only)?;
     let mirror = ui::mirror().await?;
     let _advertised = (!local_only).then(|| mdns::advertise(Service { instance: name.clone(), kind: "_rfb._tcp", subtypes: &[], port: PORT, txt: Vec::new() }));
-    log!("vnc: listening on {address}, port {PORT}");
+    log!("vnc: listening on {}", listener.addresses().iter().map(|a| a.to_string()).collect::<Vec<_>>().join(" and "));
     let shared = Arc::new(Shared { password, name, mirror, attempts: Mutex::new(Attempts::default()) });
     accept(listener, shared, &ON_THE_SCREEN).await
 }
 
 /// Takes connections until this is dropped, and they go with it: turning it off or changing
 /// the password has to mean that whoever's connected isn't any more.
-async fn accept(listener: TcpListener, shared: Arc<Shared>, input: &'static Input) -> io::Result<()> {
+async fn accept(listener: net::Listeners, shared: Arc<Shared>, input: &'static Input) -> io::Result<()> {
     let slots = Arc::new(Semaphore::new(MOST_CONNECTIONS));
     let mut connections = tokio::task::JoinSet::new();
     loop {
@@ -551,8 +548,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn stopping_hangs_up_on_whoever_is_connected_and_says_no_to_more() {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let address = listener.local_addr().unwrap();
+        let listener = net::Listeners::new(0, true).unwrap();
+        let address = listener.addresses()[0];
         let serving = tokio::spawn(accept(listener, shared(), &FOR_TESTS));
         let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
         let mut said = [0u8; 12];

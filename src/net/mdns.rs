@@ -1,13 +1,17 @@
 //! Multicast DNS, the responder's side (RFC 6762): answers for
-//! `<hostname>.local` on each interface with that interface's own address, so
+//! `<hostname>.local` on each interface with that interface's own addresses, so
 //! `ssh dwindle.local` works over Wi-Fi and USB alike. There's a responder per
 //! interface, which runs again whenever its [`State`] changes, and says so.
+//!
+//! It's on IPv4 and, where the kernel has it and the interface has an address, IPv6 too,
+//! answering on either with A and AAAA records alike: an asker on one is as likely to want
+//! the other.
 //!
 //! It also answers for whatever's [`advertise`]d, as DNS-SD has it (RFC 6763).
 //!
 //! There's no probing for a name someone else on the network has.
 
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -20,6 +24,7 @@ use crate::net;
 
 const PORT: u16 = 5353;
 const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
+const GROUP_V6: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0xfb);
 
 const TYPE_A: u16 = 1;
 const TYPE_PTR: u16 = 12;
@@ -82,10 +87,38 @@ impl Drop for Advertised {
     }
 }
 
+/// A host's addresses on an interface: either kind, or both.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Addresses {
+    v4: Option<Ipv4Addr>,
+    v6: Vec<Ipv6Addr>,
+}
+
+impl Addresses {
+    /// Writes an A or AAAA record for each, and says how many.
+    fn records(&self, out: &mut Vec<u8>, hostname: &str) -> u16 {
+        let name = encode_name(hostname);
+        if let Some(v4) = self.v4 {
+            record(out, &name, TYPE_A, CLASS_IN | TOP_BIT, TTL, &v4.octets());
+        }
+        for v6 in &self.v6 {
+            record(out, &name, TYPE_AAAA, CLASS_IN | TOP_BIT, TTL, &v6.octets());
+        }
+        self.v4.is_some() as u16 + self.v6.len() as u16
+    }
+}
+
+impl std::fmt::Display for Addresses {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let all: Vec<String> = self.v4.iter().map(|a| a.to_string()).chain(self.v6.iter().map(|a| a.to_string())).collect();
+        write!(f, "{}", all.join(", "))
+    }
+}
+
 /// What a responder depends on; it starts again when this changes.
 #[derive(Clone, PartialEq)]
 pub struct State {
-    ip: Ipv4Addr,
+    addresses: Addresses,
     /// Reloading USB makes a new `usb0` with the same address, which the old
     /// socket knows nothing of.
     interface: u32,
@@ -93,16 +126,45 @@ pub struct State {
     services: Vec<Service>,
 }
 
-/// What a responder on `ifname` would answer with, if it has an address.
+/// What a responder on `ifname` would answer with, if it has an address of either kind.
 pub fn state(ifname: &str) -> Option<State> {
-    net::address(ifname).map(|ip| State { ip, interface: net::interface_index(ifname), hostname: net::hostname(), services: services() })
+    let addresses = Addresses { v4: net::address(ifname), v6: net::ipv6_addresses(ifname).unwrap_or_default() };
+    (addresses.v4.is_some() || !addresses.v6.is_empty())
+        .then(|| State { addresses, interface: net::interface_index(ifname), hostname: net::hostname(), services: services() })
 }
 
 /// Answers on `ifname`, for as long as `state` is true of it.
 pub async fn serve(ifname: &'static str, state: State) -> std::io::Result<()> {
-    let socket = open(ifname, state.ip)?;
-    log!("mdns: {}.local is {} on {ifname}", state.hostname, state.ip);
-    answer(&socket, &state).await
+    let v4 = state.addresses.v4.map(|ip| open(ifname, ip)).transpose()?;
+    let v6 = if state.addresses.v6.is_empty() {
+        None
+    } else {
+        match open_v6(ifname, state.interface) {
+            Ok(socket) => Some(socket),
+            // Without it, IPv4's still worth answering on, with both kinds of address.
+            Err(e) if v4.is_some() => {
+                log!("mdns: IPv6 on {ifname}: {e}");
+                None
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    log!("mdns: {}.local is {} on {ifname}", state.hostname, state.addresses);
+    answer(v4.as_ref(), v6.as_ref(), state.interface, &state).await
+}
+
+fn open_v6(ifname: &str, interface: u32) -> std::io::Result<UdpSocket> {
+    let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
+    socket.set_only_v6(true)?;
+    socket.set_reuse_address(true)?;
+    socket.set_nonblocking(true)?;
+    socket.bind_device(Some(ifname.as_bytes()))?;
+    socket.bind(&SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, PORT, 0, 0).into())?;
+    socket.join_multicast_v6(&GROUP_V6, interface)?;
+    socket.set_multicast_if_v6(interface)?;
+    socket.set_multicast_loop_v6(false)?;
+    socket.set_multicast_hops_v6(255)?;
+    UdpSocket::from_std(socket.into())
 }
 
 fn open(ifname: &str, ip: Ipv4Addr) -> std::io::Result<UdpSocket> {
@@ -119,30 +181,44 @@ fn open(ifname: &str, ip: Ipv4Addr) -> std::io::Result<UdpSocket> {
 }
 
 /// Announces the name and what's on offer, as an address changing or the name itself
-/// needs, then answers questions.
-async fn answer(socket: &UdpSocket, state: &State) -> std::io::Result<()> {
-    let group = SocketAddrV4::new(GROUP, PORT);
-    let (hostname, ip) = (state.hostname.as_str(), state.ip);
+/// needs, then answers questions, on IPv4, IPv6 or both, each on the one it came in on.
+async fn answer(v4: Option<&UdpSocket>, v6: Option<&UdpSocket>, interface: u32, state: &State) -> std::io::Result<()> {
+    let groups = [
+        v4.map(|socket| (socket, SocketAddr::V4(SocketAddrV4::new(GROUP, PORT)))),
+        v6.map(|socket| (socket, SocketAddr::V6(SocketAddrV6::new(GROUP_V6, PORT, 0, interface)))),
+    ];
+    let groups: Vec<(&UdpSocket, SocketAddr)> = groups.into_iter().flatten().collect();
+    let hostname = state.hostname.as_str();
     let announcement = announcement(state);
-    socket.send_to(&announcement, group).await?;
+    for (socket, group) in &groups {
+        socket.send_to(&announcement, group).await?;
+    }
     let mut again = Box::pin(tokio::time::sleep(Duration::from_secs(1)));
     let mut announced = false;
-    let mut buf = [0u8; 1500];
+    let (mut buf4, mut buf6) = ([0u8; 1500], [0u8; 1500]);
+    let never = || std::future::pending::<std::io::Result<(usize, SocketAddr)>>();
     loop {
-        let (n, from) = tokio::select! {
+        let (packet, from, which) = tokio::select! {
             () = &mut again, if !announced => {
                 announced = true;
-                socket.send_to(&announcement, group).await?;
+                for (socket, group) in &groups {
+                    socket.send_to(&announcement, group).await?;
+                }
                 continue;
             }
-            got = socket.recv_from(&mut buf) => got?,
-        };
-        if let Some(reply) = respond(&buf[..n], hostname, ip, &state.services, from.port()) {
-            if reply.unicast {
-                socket.send_to(&reply.packet, from).await?;
-            } else {
-                socket.send_to(&reply.packet, group).await?;
+            got = async { match v4 { Some(s) => s.recv_from(&mut buf4).await, None => never().await } } => {
+                let (n, from) = got?;
+                (&buf4[..n], from, 0)
             }
+            got = async { match v6 { Some(s) => s.recv_from(&mut buf6).await, None => never().await } } => {
+                let (n, from) = got?;
+                (&buf6[..n], from, 1)
+            }
+        };
+        let Some((socket, group)) = groups.iter().find(|(_, g)| g.is_ipv6() == (which == 1)) else { continue };
+        if let Some(reply) = respond(packet, hostname, &state.addresses, &state.services, from.port()) {
+            let to = if reply.unicast { from } else { *group };
+            socket.send_to(&reply.packet, to).await?;
         }
     }
 }
@@ -277,8 +353,7 @@ fn message(answers: u16, additional: u16, records: &[u8]) -> Vec<u8> {
 /// A message saying all there is to say, unasked.
 fn announcement(state: &State) -> Vec<u8> {
     let mut records = Vec::new();
-    let mut count = 1;
-    record(&mut records, &encode_name(&state.hostname), TYPE_A, CLASS_IN | TOP_BIT, TTL, &state.ip.octets());
+    let mut count = state.addresses.records(&mut records, &state.hostname);
     for service in &state.services {
         service.ptr(&mut records, &encode_full_name(&service.kind_labels()));
         service.srv(&mut records, &state.hostname);
@@ -299,7 +374,7 @@ struct ServiceAnswers {
 }
 
 impl ServiceAnswers {
-    fn look(&mut self, name: &str, kind: u16, hostname: &str, ip: Ipv4Addr, services: &[Service]) {
+    fn look(&mut self, name: &str, kind: u16, hostname: &str, addresses: &Addresses, services: &[Service]) {
         for service in services {
             let as_subtype = |subtype: &&str| name == format!("{}._sub.{}", subtype.to_ascii_lowercase(), service.kind_name());
             if matches!(kind, TYPE_PTR | TYPE_ANY) && name == SERVICES_NAME {
@@ -316,14 +391,12 @@ impl ServiceAnswers {
                 self.answered += 1;
                 service.srv(&mut self.extra, hostname);
                 service.txt(&mut self.extra);
-                record(&mut self.extra, &encode_name(hostname), TYPE_A, CLASS_IN | TOP_BIT, TTL, &ip.octets());
-                self.extras += 3;
+                self.extras += 2 + addresses.records(&mut self.extra, hostname);
             } else if name == service.instance_name() {
                 if matches!(kind, TYPE_SRV | TYPE_ANY) {
                     service.srv(&mut self.answers, hostname);
                     self.answered += 1;
-                    record(&mut self.extra, &encode_name(hostname), TYPE_A, CLASS_IN | TOP_BIT, TTL, &ip.octets());
-                    self.extras += 1;
+                    self.extras += addresses.records(&mut self.extra, hostname);
                 }
                 if matches!(kind, TYPE_TXT | TYPE_ANY) {
                     service.txt(&mut self.answers);
@@ -334,20 +407,35 @@ impl ServiceAnswers {
     }
 }
 
-/// A message saying that this is the name's address.
-fn address_record(hostname: &str, ip: Ipv4Addr) -> Vec<u8> {
-    let mut out = header(0, 0, 1);
-    record(&mut out, &encode_name(hostname), TYPE_A, CLASS_IN | TOP_BIT, TTL, &ip.octets());
+/// A message saying what the name's addresses are, of the kind asked for, with those of the
+/// other kind after them: an asker for one tends to want the other next.
+fn address_records(hostname: &str, addresses: &Addresses, kind: u16) -> Vec<u8> {
+    let asked = match kind {
+        TYPE_A => Addresses { v4: addresses.v4, v6: Vec::new() },
+        TYPE_AAAA => Addresses { v4: None, v6: addresses.v6.clone() },
+        _ => addresses.clone(),
+    };
+    let rest = Addresses { v4: addresses.v4.filter(|_| asked.v4.is_none()), v6: if asked.v6.is_empty() { addresses.v6.clone() } else { Vec::new() } };
+    let mut records = Vec::new();
+    let answers = asked.records(&mut records, hostname);
+    let extras = rest.records(&mut records, hostname);
+    let mut out = header(0, 0, answers);
+    out[10..12].copy_from_slice(&extras.to_be_bytes());
+    out.extend_from_slice(&records);
     out
 }
 
-/// A message saying that the name has an address of the kind asked for only
-/// in IPv4 (RFC 6762 6.1): otherwise an asker for both waits on the other.
-fn no_ipv6_record(hostname: &str) -> Vec<u8> {
+/// A message saying that the name has an address only of the other kind (RFC 6762 6.1):
+/// otherwise an asker for both waits on the one there isn't.
+fn only_record(hostname: &str, addresses: &Addresses) -> Vec<u8> {
     let name = encode_name(hostname);
     let mut data = name.clone();
-    // Window 0, one byte of bitmap: only type 1, A.
-    data.extend_from_slice(&[0, 1, 0x40]);
+    // Window 0, then a bitmap: type 1 is A, type 28 is AAAA.
+    if addresses.v4.is_some() {
+        data.extend_from_slice(&[0, 1, 0x40]);
+    } else {
+        data.extend_from_slice(&[0, 4, 0, 0, 0, 0x08]);
+    }
     let mut out = header(0, 0, 1);
     record(&mut out, &name, TYPE_NSEC, CLASS_IN | TOP_BIT, TTL, &data);
     out
@@ -356,7 +444,7 @@ fn no_ipv6_record(hostname: &str) -> Vec<u8> {
 /// The answer to a message, if it's a question about this name. `port` is where
 /// it came from: an asker not on the mDNS port is an ordinary DNS client, who
 /// gets its question echoed and is answered directly.
-fn respond(packet: &[u8], hostname: &str, ip: Ipv4Addr, services: &[Service], port: u16) -> Option<Reply> {
+fn respond(packet: &[u8], hostname: &str, addresses: &Addresses, services: &[Service], port: u16) -> Option<Reply> {
     let word = |at: usize| Some(u16::from_be_bytes([*packet.get(at)?, *packet.get(at + 1)?]));
     let id = word(0)?;
     // A question, of the standard kind.
@@ -378,25 +466,23 @@ fn respond(packet: &[u8], hostname: &str, ip: Ipv4Addr, services: &[Service], po
         // Something on offer, which an ordinary DNS client isn't going to be looking for.
         if name != wanted {
             if !legacy {
-                found.look(&name, kind, hostname, ip, services);
+                found.look(&name, kind, hostname, addresses, services);
                 all_unicast &= class & TOP_BIT != 0;
             }
             continue;
         }
         let unicast = legacy || class & TOP_BIT != 0;
-        let packet = match kind {
-            TYPE_A | TYPE_ANY if legacy => {
-                let name = encode_name(hostname);
-                let mut out = header(id, 1, 1);
-                out.extend_from_slice(&name);
-                out.extend_from_slice(&TYPE_A.to_be_bytes());
-                out.extend_from_slice(&CLASS_IN.to_be_bytes());
-                record(&mut out, &name, TYPE_A, CLASS_IN, LEGACY_TTL, &ip.octets());
-                out
-            }
-            TYPE_A | TYPE_ANY => address_record(hostname, ip),
-            TYPE_AAAA if !legacy => no_ipv6_record(hostname),
+        let have = match kind {
+            TYPE_A => addresses.v4.is_some(),
+            TYPE_AAAA => !addresses.v6.is_empty(),
+            TYPE_ANY => true,
             _ => continue,
+        };
+        let packet = match () {
+            () if legacy && have => legacy_answer(id, hostname, addresses, kind),
+            () if legacy => continue,
+            () if have => address_records(hostname, addresses, kind),
+            () => only_record(hostname, addresses),
         };
         return Some(Reply { packet, unicast });
     }
@@ -404,6 +490,25 @@ fn respond(packet: &[u8], hostname: &str, ip: Ipv4Addr, services: &[Service], po
         packet: message(found.answered, found.extras, &[found.answers, found.extra].concat()),
         unicast: all_unicast,
     })
+}
+
+/// For an ordinary DNS client: its question back, and the addresses of the kind it asked for,
+/// as ordinary DNS records.
+fn legacy_answer(id: u16, hostname: &str, addresses: &Addresses, kind: u16) -> Vec<u8> {
+    let name = encode_name(hostname);
+    let v4 = addresses.v4.filter(|_| kind != TYPE_AAAA);
+    let v6: &[Ipv6Addr] = if kind == TYPE_A { &[] } else { &addresses.v6 };
+    let mut out = header(id, 1, v4.is_some() as u16 + v6.len() as u16);
+    out.extend_from_slice(&name);
+    out.extend_from_slice(&kind.to_be_bytes());
+    out.extend_from_slice(&CLASS_IN.to_be_bytes());
+    if let Some(v4) = v4 {
+        record(&mut out, &name, TYPE_A, CLASS_IN, LEGACY_TTL, &v4.octets());
+    }
+    for a in v6 {
+        record(&mut out, &name, TYPE_AAAA, CLASS_IN, LEGACY_TTL, &a.octets());
+    }
+    out
 }
 
 #[cfg(test)]
@@ -427,8 +532,16 @@ mod tests {
         out
     }
 
+    fn v4() -> Addresses {
+        Addresses { v4: Some(IP), v6: Vec::new() }
+    }
+
+    fn both() -> Addresses {
+        Addresses { v4: Some(IP), v6: vec!["fe80::2fc:8bff:fed2:2552".parse().unwrap()] }
+    }
+
     fn ask(packet: &[u8]) -> Option<Reply> {
-        respond(packet, "dwindle", IP, &[], PORT)
+        respond(packet, "dwindle", &v4(), &[], PORT)
     }
 
     fn printer() -> Service {
@@ -436,7 +549,7 @@ mod tests {
     }
 
     fn ask_printer(packet: &[u8]) -> Option<Reply> {
-        respond(packet, "dwindle", IP, &[printer()], PORT)
+        respond(packet, "dwindle", &v4(), &[printer()], PORT)
     }
 
     fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -474,7 +587,7 @@ mod tests {
     fn with_nothing_on_offer_or_not_asked_for_it_stays_quiet() {
         assert!(ask(&query("_ipp._tcp.local", TYPE_PTR, CLASS_IN)).is_none());
         assert!(ask_printer(&query("_http._tcp.local", TYPE_PTR, CLASS_IN)).is_none());
-        assert!(respond(&query("_ipp._tcp.local", TYPE_PTR, CLASS_IN), "dwindle", IP, &[printer()], 40000).is_none());
+        assert!(respond(&query("_ipp._tcp.local", TYPE_PTR, CLASS_IN), "dwindle", &v4(), &[printer()], 40000).is_none());
     }
 
     #[test]
@@ -503,8 +616,10 @@ mod tests {
 
     #[test]
     fn the_announcement_counts_what_it_holds() {
-        let state = State { ip: IP, interface: 1, hostname: "dwindle".into(), services: vec![printer()] };
+        let state = State { addresses: v4(), interface: 1, hostname: "dwindle".into(), services: vec![printer()] };
         assert_eq!(announcement(&state)[6..8], [0, 4]);
+        let state = State { addresses: both(), ..state };
+        assert_eq!(announcement(&state)[6..8], [0, 5]);
     }
 
     #[test]
@@ -523,7 +638,7 @@ mod tests {
     #[test]
     fn a_name_is_matched_whatever_its_case() {
         assert!(ask(&query("DWINDLE.Local", TYPE_A, CLASS_IN)).is_some());
-        assert!(respond(&query("dwindle.local", TYPE_A, CLASS_IN), "DWINDLE", IP, &[], PORT).is_some());
+        assert!(respond(&query("dwindle.local", TYPE_A, CLASS_IN), "DWINDLE", &v4(), &[], PORT).is_some());
     }
 
     #[test]
@@ -540,6 +655,34 @@ mod tests {
     }
 
     #[test]
+    fn asked_for_ipv6_it_gives_it_and_ipv4_after_it() {
+        let p = respond(&query("dwindle.local", TYPE_AAAA, CLASS_IN), "dwindle", &both(), &[], PORT).unwrap().packet;
+        assert_eq!(p[6..8], [0, 1], "an AAAA");
+        assert_eq!(p[10..12], [0, 1], "an A after it");
+        assert!(contains(&p, &[0, 28, 0x80, 1]));
+        assert!(contains(&p, &both().v6[0].octets()));
+        assert!(contains(&p, &IP.octets()));
+    }
+
+    #[test]
+    fn with_only_ipv6_asked_for_ipv4_it_says_there_is_none() {
+        let only = Addresses { v4: None, v6: both().v6 };
+        let p = respond(&query("dwindle.local", TYPE_A, CLASS_IN), "dwindle", &only, &[], PORT).unwrap().packet;
+        let name = encode_name("dwindle");
+        let rest = &p[12 + name.len()..];
+        assert_eq!(rest[..2], TYPE_NSEC.to_be_bytes());
+        assert_eq!(rest[rest.len() - 6..], [0, 4, 0, 0, 0, 0x08], "only AAAA");
+    }
+
+    #[test]
+    fn an_ordinary_dns_client_asking_for_ipv6_gets_it() {
+        let p = respond(&query("dwindle.local", TYPE_AAAA, CLASS_IN), "dwindle", &both(), &[], 40000).unwrap().packet;
+        assert_eq!(p[4..8], [0, 1, 0, 1]);
+        assert_eq!(p[p.len() - 16..], both().v6[0].octets());
+        assert!(respond(&query("dwindle.local", TYPE_AAAA, CLASS_IN), "dwindle", &v4(), &[], 40000).is_none());
+    }
+
+    #[test]
     fn asked_for_ipv6_it_says_there_is_none() {
         let p = ask(&query("dwindle.local", TYPE_AAAA, CLASS_IN)).unwrap().packet;
         let name = encode_name("dwindle");
@@ -550,12 +693,12 @@ mod tests {
 
     #[test]
     fn an_answer_is_not_a_question() {
-        assert!(ask(&address_record("dwindle", IP)).is_none());
+        assert!(ask(&address_records("dwindle", &v4(), TYPE_A)).is_none());
     }
 
     #[test]
     fn an_ordinary_dns_client_gets_its_question_back_and_a_direct_answer() {
-        let reply = respond(&query("dwindle.local", TYPE_A, CLASS_IN), "dwindle", IP, &[], 40000).unwrap();
+        let reply = respond(&query("dwindle.local", TYPE_A, CLASS_IN), "dwindle", &v4(), &[], 40000).unwrap();
         assert!(reply.unicast);
         let p = reply.packet;
         assert_eq!(p[..2], [0x12, 0x34], "its id");

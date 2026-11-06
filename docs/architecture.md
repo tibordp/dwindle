@@ -8,7 +8,7 @@ links; the other documents go deeper and this one doesn't repeat them:
 - [ui.md](ui.md): the compositor, the toolkit and why they're the way they are.
 - [filesystem.md](filesystem.md): every path touched, partition by partition.
 - [recovery.md](recovery.md): the recovery build and what runs before us.
-- [../modules/README.md](../modules/README.md): building kernel modules for this kernel.
+- [../modules/README.md](../modules/README.md): building our kernel and our modules from Amazon's source.
 
 These describe what exists. What doesn't yet is in [../TODO.md](../TODO.md).
 
@@ -669,9 +669,26 @@ small, because it talks directly to netlink and ioctls.
   a fixed address instead, `/wifi/networks/<ssid>/address` and `router`, set on its page in
   Settings or with `wifi address`: then it's a lease that never runs out, with no DHCP, and
   changing it re-addresses the link that's up. USB keeps its own fixed segment.
+- **IPv6** is there when the kernel has it (`net::ipv6`), which ours does and Amazon's doesn't, and
+  everything works without it. On Wi-Fi a network's address is SLAAC from the router's
+  advertisements by default, with its default route, as the kernel does it, or a fixed one,
+  `/wifi/networks/<ssid>/address6` and `router6`, set on its page in Settings next to IPv4's or
+  with `wifi address6`. A fixed one turns the advertisements off for the interface
+  (`accept_ra` and `autoconf`), takes what they gave away, and sets the address and default route
+  through the kernel's IPv6 ioctls. Going back to SLAAC turns IPv6 off and on again on the
+  interface, which solicits the router at once. USB has its link-local address. There's no
+  DHCPv6, and name servers still come from the IPv4 lease or `/net/nameservers`, which may name
+  IPv6 ones.
+  Listening is on one socket for both (`[::]`, with IPv4 mapped into it), or `0.0.0.0` without
+  IPv6, and peers are shown as IPv4 when they are (`net::canonical`). VNC on the Kindle only
+  listens on `127.0.0.1` and `[::1]`. SNTP and HTTPS try IPv6 addresses too, in the order
+  getaddrinfo gives, which puts them first when there's a route for them.
 - **mDNS** has a responder per interface, a keyed service, answering for `NAME.local` with that
-  interface's address and for whatever's `advertise`d (a returned guard, withdrawn on drop). So
-  a service appears on DNS-SD for exactly as long as it's up.
+  interface's addresses, and for whatever's `advertise`d (a returned guard, withdrawn on drop). So
+  a service appears on DNS-SD for exactly as long as it's up. It answers on IPv4 and IPv6 alike,
+  with A and AAAA records whichever it's asked on, link-local addresses included, or with an
+  NSEC saying there's only the other kind. A new IPv6 address, as SLAAC gives one, starts it
+  again with it.
 - **SNTP** sets the clock and the RTC every few hours once there's a default route. Timers don't
   care, being on boot time. The RTC and log stay UTC; only what's shown is local.
 - **Name lookups** are musl's, reading `/etc/resolv.conf`, a symlink on the read-only root to
@@ -712,8 +729,9 @@ read-only, as remounting is for `install` and `arm`.
 
 **Updating** is `install` taking a binary on stdin, writing `.new` and renaming it over the
 slot, with the previous one kept as a hard link `.prev`, then `arm` and `reboot`.
-`scripts/kindle.sh update` does it all. The recovery slot and the shim are deliberately harder:
-see [recovery.md](recovery.md).
+`scripts/kindle.sh update` does it all. `install` takes a zImage the same way, for
+`/boot/zImage`, and modules for `/lib/modules`. The recovery slot and the shim are deliberately
+harder: see [recovery.md](recovery.md).
 
 **VNC** on 5900 (main build, off by default) shows a `Mirror`: a copy of what's been sent to the
 panel, kept only while someone wants it, so a viewer costs the panel nothing and sees what's there.
@@ -810,3 +828,7 @@ Things that are the way they are for now, and aren't obvious from the rest:
 - **Some things are there to exercise this.** Widgets keeps a given file open and has a Crash
   button, and the `.demo` kind gives the chooser something to choose between.
 - **Recovery has none of this**, by design: its apps are all in PID 1.
+- **Wi-Fi's modules are Amazon's, on our kernel too.** `compat-wireless` isn't in their tarball, so
+  `cfg80211` and `ath6kl_sdio` can't be rebuilt. They work with ours as what IPv6 changes in the
+  structures they reach into comes after what they use. A change to the kernel's config that moved
+  something they do use would break Wi-Fi, and only show it on a device.

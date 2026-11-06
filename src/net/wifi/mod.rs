@@ -18,7 +18,7 @@ pub mod wpa;
 use std::fmt;
 use std::fs;
 use std::io;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{LazyLock, Mutex, Once};
@@ -294,6 +294,20 @@ pub async fn keep_leases() -> io::Result<()> {
     }
 }
 
+/// How a network's IPv6 address comes: fixed, with its router, or by SLAAC with neither.
+#[derive(Clone, Debug, PartialEq)]
+struct Ipv6Setting {
+    address: Option<settings::StaticAddress6>,
+    router: Option<Ipv6Addr>,
+}
+
+impl Ipv6Setting {
+    fn of(name: &str) -> Ipv6Setting {
+        let address = settings::get_at(&keys::WIFI_ADDRESS6, &[name]);
+        Ipv6Setting { address, router: address.and(settings::get_at(&keys::WIFI_ROUTER6, &[name])) }
+    }
+}
+
 /// What a network's fixed address makes of it, if it has one: a lease that never runs out,
 /// with the name servers left to `/net/nameservers`.
 fn fixed(ssid: &[u8]) -> Option<Lease> {
@@ -314,13 +328,15 @@ fn fixed(ssid: &[u8]) -> Option<Lease> {
 async fn fixed_changed(notices: &mut tokio::sync::broadcast::Receiver<Change>, ssid: &[u8], was: &Option<Lease>) {
     use tokio::sync::broadcast::error::RecvError;
     let addressing = |lease: &Option<Lease>| lease.as_ref().map(|l| (l.ip, l.mask, l.router));
+    let ipv6 = Ipv6Setting::of(&settings::name(ssid));
     loop {
         match notices.recv().await {
             Ok(Change::Settings) | Err(RecvError::Lagged(_)) => {}
             Ok(_) => continue,
             Err(RecvError::Closed) => std::future::pending().await,
         }
-        if addressing(&fixed(ssid)) != addressing(was) {
+        // An IPv6 one changing is the link addressed anew too, as that's where it's put on.
+        if addressing(&fixed(ssid)) != addressing(was) || Ipv6Setting::of(&settings::name(ssid)) != ipv6 {
             return;
         }
     }
@@ -482,6 +498,9 @@ struct Radio {
     link: u64,
     backoff: Duration,
     last_ip: Option<Ipv4Addr>,
+    /// The IPv6 addressing last put on the interface: a network's fixed address and router, or
+    /// neither for SLAAC. `None` before any.
+    ipv6: Option<Ipv6Setting>,
     /// Power saving as last set on this link; `None` for the driver's
     /// default (on), as after every join.
     power_save: Option<bool>,
@@ -553,6 +572,7 @@ impl Radio {
             link: 0,
             backoff: MIN_BACKOFF,
             last_ip: None,
+            ipv6: None,
             power_save: None,
         })
     }
@@ -789,6 +809,13 @@ impl Radio {
         if let Err(e) = net::clear_address(IFNAME) {
             log!("wifi: clearing address: {e}");
         }
+        // A fixed IPv6 address is this network's, not the next one's.
+        if let Some(Ipv6Setting { address: Some(a), router }) = self.ipv6.take() {
+            if let Some(router) = router {
+                let _ = net::remove_ipv6_default_route(IFNAME, router);
+            }
+            let _ = net::remove_ipv6_address(IFNAME, a.ip, a.prefix);
+        }
     }
 
     fn tick(&mut self) {
@@ -1023,6 +1050,59 @@ impl Radio {
         if let Phase::Up { lease: held, .. } = &mut self.phase {
             *held = Some(lease);
         }
+        self.address_ipv6();
+    }
+
+    /// Puts the network's IPv6 addressing on the interface, if it's changed: its fixed address
+    /// and router, with what the router advertises ignored, or else SLAAC, as the kernel does
+    /// it. Nothing, without IPv6.
+    fn address_ipv6(&mut self) {
+        if !net::ipv6() {
+            return;
+        }
+        let want = Ipv6Setting::of(&settings::name(self.current.as_ref().map_or(&[][..], |n| &n.ssid)));
+        if self.ipv6.as_ref() == Some(&want) {
+            return;
+        }
+        let say = |what: &str, result: io::Result<()>| {
+            if let Err(e) = result {
+                log!("wifi: {what}: {e}");
+            }
+        };
+        if let Some(Ipv6Setting { address: Some(a), router }) = &self.ipv6 {
+            if let Some(router) = router {
+                say("taking the IPv6 router away", net::remove_ipv6_default_route(IFNAME, *router));
+            }
+            say("taking the IPv6 address away", net::remove_ipv6_address(IFNAME, a.ip, a.prefix));
+        }
+        let advertised = if want.address.is_some() { "0" } else { "1" };
+        say("router advertisements", net::set_ipv6_conf(IFNAME, "accept_ra", advertised));
+        say("SLAAC", net::set_ipv6_conf(IFNAME, "autoconf", advertised));
+        match &want {
+            Ipv6Setting { address: Some(a), router } => {
+                // What the advertisements gave stays until it expires otherwise.
+                for (ip, prefix) in net::ipv6_autoconfigured(IFNAME) {
+                    say("taking a SLAAC address away", net::remove_ipv6_address(IFNAME, ip, prefix));
+                }
+                for gateway in net::ipv6_routers(IFNAME) {
+                    say("taking an advertised router away", net::remove_ipv6_default_route(IFNAME, gateway));
+                }
+                say("a fixed IPv6 address", net::add_ipv6_address(IFNAME, a.ip, a.prefix));
+                if let Some(router) = router {
+                    say("the IPv6 router", net::add_ipv6_default_route(IFNAME, *router));
+                }
+                log!("wifi: IPv6 at {}/{} via {}", a.ip, a.prefix, router.map_or("nothing".to_owned(), |r| r.to_string()));
+            }
+            _ if self.ipv6.is_some() => {
+                // Rather than wait minutes for the router's next advertisement: IPv6 starting
+                // again on the interface solicits one at once.
+                say("IPv6 off", net::set_ipv6_conf(IFNAME, "disable_ipv6", "1"));
+                say("IPv6 on", net::set_ipv6_conf(IFNAME, "disable_ipv6", "0"));
+                log!("wifi: IPv6 by SLAAC");
+            }
+            _ => {}
+        }
+        self.ipv6 = Some(want);
     }
 
     fn apply(&self, lease: &Lease) -> io::Result<()> {

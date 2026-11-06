@@ -433,7 +433,7 @@ fn scan(state: &mut State) -> Task<Msg> {
 ### Widgets
 
 Text (rich), button, icon button, app tile, checkbox, text field (single line), list
-item (with an icon, if wanted), a list of facts (labels and values, closer together), tabs, icon, text area, slider, meter, chart (a line over bars), tail, page, row, column, grid, corner, expand, space, rule, scroll container
+item (with an icon, if wanted), a list of facts (labels and values, closer together, or a value under its label at full width for one too long to sit beside it), tabs, icon, text area, slider, meter, chart (a line over bars), tail, page, row, column, grid, corner, expand, space, rule, scroll container
 (paged), modal dialogs, a sketchpad (fingers drawing), a trackpad (fingers
 moving a pointer on something else, which paints nothing as they do), and a picture.
 

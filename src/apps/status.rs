@@ -187,7 +187,7 @@ fn body(view: &View) -> Element<Msg> {
         POWER => column([battery_chart_view(&view.battery), facts(view.facts.clone()).into()]).spacing(theme::SPACE_M).into(),
         _ => {
             let notes = view.notes.iter().map(|n| text(n.clone()).style(theme::small()).selectable().into());
-            let rows = std::iter::once(facts(view.facts.clone()).into());
+            let rows = std::iter::once(facts(view.facts.clone()).stacked(STACKED).into());
             let under = (!view.notes.is_empty()).then(|| rule().strong().into());
             scroll(column(rows.chain(under).chain(notes)).spacing(theme::SPACE_S)).into()
         }
@@ -322,9 +322,39 @@ fn losses(label: &str, name: &str) -> Option<String> {
     (!lost.is_empty()).then(|| format!("{label}: {}", lost.join(", ")))
 }
 
+/// The labels of rows too long to sit beside their labels, whose values go under them.
+const STACKED: &[&str] = &["IPv6"];
+
+/// An interface's IPv6 addresses, a global one and a link-local one, a line each: always two
+/// lines, so that what's under them stays put, or none without IPv6 in the kernel.
+fn ipv6_lines(name: &str) -> String {
+    let Some(addresses) = net::ipv6_prefixes(name) else { return "not in this kernel".to_owned() };
+    let (local, global): (Vec<_>, Vec<_>) = addresses.iter().partition(|(a, _)| a.segments()[0] & 0xffc0 == 0xfe80);
+    let line = |found: &[&(std::net::Ipv6Addr, u8)], none: &str| match found {
+        [] => none.to_owned(),
+        [(a, prefix)] => format!("{a}/{prefix}"),
+        [(a, prefix), more @ ..] => format!("{a}/{prefix}, and {} more", more.len()),
+    };
+    format!("{}\n{}", line(&global, "no global address"), line(&local, "no link-local address"))
+}
+
+/// The link-local address alone, which is all USB has: short enough to sit beside its label.
+fn link_local(name: &str) -> String {
+    match net::ipv6_prefixes(name) {
+        None => "not in this kernel".to_owned(),
+        Some(addresses) => addresses.iter().find(|(a, _)| a.segments()[0] & 0xffc0 == 0xfe80).map_or("none".to_owned(), |(a, _)| a.to_string()),
+    }
+}
+
+/// The name servers in use, whichever way they were chosen, as musl reads them.
+fn name_servers() -> String {
+    let text = std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
+    let servers: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("nameserver ")).map(str::trim).collect();
+    if servers.is_empty() { "none".to_owned() } else { servers.join(", ") }
+}
+
 fn network(link: Option<&wifi::LinkDetails>) -> (Vec<(&'static str, String)>, Vec<String>) {
     let mut rows = Vec::new();
-    let ipv6 = net::ipv6_addresses(wifi::IFNAME);
     #[cfg(not(feature = "persistence"))]
     rows.push(("SSH", format!("root@{}, password {}", net::KINDLE_IP, crate::admin::ssh::password())));
     let status = wifi::status();
@@ -336,7 +366,8 @@ fn network(link: Option<&wifi::LinkDetails>) -> (Vec<(&'static str, String)>, Ve
         wifi::Status::Searching(ssid) | wifi::Status::Connecting(ssid) => (status.to_string(), ssid.clone(), "none".to_owned()),
         other => (other.to_string(), "none".to_owned(), "none".to_owned()),
     };
-    let address = |name| net::address(name).map_or("none".to_owned(), |ip| ip.to_string());
+    let ipv4 = |name| net::ipv4_prefix(name).map_or("none".to_owned(), |(ip, prefix)| format!("{ip}/{prefix}"));
+    let router6 = if net::ipv6() { net::ipv6_routers(wifi::IFNAME).first().map_or("none".to_owned(), |r| r.to_string()) } else { "not in this kernel".to_owned() };
     let mode = usb::active();
     rows.extend([
         ("Name", net::hostname()),
@@ -348,16 +379,12 @@ fn network(link: Option<&wifi::LinkDetails>) -> (Vec<(&'static str, String)>, Ve
             None => format!("{} MHz", l.freq_mhz),
         })),
         ("Bitrate", link.and_then(|l| l.bitrate_kbps).map_or("unknown".to_owned(), |kbps| format!("{:.1} Mbit/s", kbps as f32 / 1000.0))),
-        ("Address", address(wifi::IFNAME)),
-        ("IPv6", match &ipv6 {
-            None => "not in this kernel".to_owned(),
-            Some(addresses) if addresses.is_empty() => "none".to_owned(),
-            Some(addresses) if addresses.len() == 1 => "1 address, below".to_owned(),
-            Some(addresses) => format!("{} addresses, below", addresses.len()),
-        }),
-        ("Router", link.and_then(|l| l.router).map_or("none".to_owned(), |r| r.to_string())),
-        ("DNS", link.filter(|l| !l.dns.is_empty()).map_or("none".to_owned(), |l| l.dns.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(", "))),
         ("MAC", link.map_or_else(|| std::fs::read_to_string(format!("/sys/class/net/{}/address", wifi::IFNAME)).map_or("unknown".to_owned(), |m| m.trim().to_owned()), |l| l.mac.clone())),
+        ("IPv4", ipv4(wifi::IFNAME)),
+        ("IPv4 router", link.and_then(|l| l.router).map_or("none".to_owned(), |r| r.to_string())),
+        ("IPv6", ipv6_lines(wifi::IFNAME)),
+        ("IPv6 router", router6),
+        ("DNS", name_servers()),
         ("Traffic", traffic(wifi::IFNAME, false)),
         ("Packets", traffic(wifi::IFNAME, true)),
         ("Last failure", wifi::last_failure().unwrap_or_else(|| "none".to_owned())),
@@ -369,8 +396,9 @@ fn network(link: Option<&wifi::LinkDetails>) -> (Vec<(&'static str, String)>, Ve
             usb::Mode::Hid => "HID",
         }
         .to_owned()),
-        ("USB address", address(net::USB_IF)),
         ("USB link", if net::usb_connected() { "up" } else { "down" }.to_owned()),
+        ("USB IPv4", ipv4(net::USB_IF)),
+        ("USB IPv6", link_local(net::USB_IF)),
         ("USB traffic", traffic(net::USB_IF, false)),
         ("USB packets", traffic(net::USB_IF, true)),
         ("Lost", {
@@ -378,7 +406,7 @@ fn network(link: Option<&wifi::LinkDetails>) -> (Vec<(&'static str, String)>, Ve
             if lost.is_empty() { "nothing".to_owned() } else { lost.join("; ") }
         }),
     ]);
-    (rows, ipv6.unwrap_or_default().iter().map(|a| a.to_string()).collect())
+    (rows, Vec::new())
 }
 
 fn services() -> (Vec<(&'static str, String)>, Vec<String>) {
@@ -539,22 +567,23 @@ mod tests {
                     ("Signal", "-58 dBm"),
                     ("Channel", "6, 2437 MHz"),
                     ("Bitrate", "65.0 Mbit/s"),
-                    ("Address", "192.168.0.64"),
-                    ("IPv6", "2 addresses, below"),
-                    ("Router", "192.168.0.1"),
-                    ("DNS", "192.168.0.1"),
                     ("MAC", "00:fc:8b:d2:25:52"),
+                    ("IPv4", "192.168.0.64/24"),
+                    ("IPv4 router", "192.168.0.1"),
+                    ("IPv6", "2a02:8084:2162:c580:2fc:8bff:fed2:2552/64\nfe80::2fc:8bff:fed2:2552/64"),
+                    ("IPv6 router", "fe80::9698:8fff:fe5e:e14c"),
+                    ("DNS", "192.168.0.1"),
                     ("Traffic", "12.3 MB in, 1.20 MB out"),
                     ("Packets", "10234 in, 2345 out"),
                     ("Last failure", "none"),
                     ("USB", "network"),
-                    ("USB address", "192.168.15.244"),
-                    ("USB link", "down"),
+                    ("USB link", "up"),
+                    ("USB IPv4", "192.168.15.244/24"),
+                    ("USB IPv6", "fe80::64:77ff:fe6e:1"),
                     ("USB traffic", "1.02 MB in, 3.40 MB out"),
                     ("USB packets", "4120 in, 3980 out"),
                     ("Lost", "Wi-Fi: 3 dropped in"),
                 ]),
-                notes: vec!["2a02:8084:2162:c580:2fc:8bff:fed2:2552".to_owned(), "fe80::2fc:8bff:fed2:2552".to_owned()],
                 ..View::default()
             },
         );

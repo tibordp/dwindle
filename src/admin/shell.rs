@@ -116,6 +116,10 @@ commands:
                       isn't on that network to ROUTER; name servers are
                       /net/nameservers, whichever it is (settings /net/nameservers
                       1.1.1.1,9.9.9.9)
+  wifi address6 SSID [auto | ADDRESS[/LENGTH] [ROUTER]]
+                      the same for IPv6: SLAAC from the router's advertisements
+                      (auto), or a fixed address, /64 unless told, with ROUTER as
+                      the default route and the advertisements ignored
   wifi on|off         turn the radio on or off, also across reboots
   insmod PATH [ARG..] load a module; PATH is relative to /lib/modules/<release>
   rmmod NAME          unload a module
@@ -270,9 +274,9 @@ pub(super) fn complete(words: &[String], partial: &str) -> Vec<String> {
         }
         ["settings", "reset", ..] => return setting_paths(partial),
         ["settings", rest @ ..] if rest.len() % 2 == 0 => return setting_paths(partial),
-        ["wifi"] => words(&["scan", "join", "forget", "address", "on", "off"]),
-        ["wifi", "address"] => wifi::remembered(),
-        ["wifi", "address", _] => words(&["auto"]),
+        ["wifi"] => words(&["scan", "join", "forget", "address", "address6", "on", "off"]),
+        ["wifi", "address" | "address6"] => wifi::remembered(),
+        ["wifi", "address" | "address6", _] => words(&["auto"]),
         ["wifi", "forget"] => settings::children("/wifi/networks")
             .iter()
             .filter_map(|n| settings::unname(n))
@@ -1027,7 +1031,35 @@ async fn wifi_command(args: &[&str], stdin: &[u8]) -> Output {
                 ),
             })
         }
-        _ => return Output::err("usage: wifi [scan | join SSID [PASSPHRASE] | forget [SSID] | address SSID [auto | ADDRESS[/LENGTH] [ROUTER]] | on | off]\n".into()),
+        ["address6", ssid, how @ ..] if how.len() <= 2 => {
+            use settings::Type as _;
+            let name = settings::name(ssid.as_bytes());
+            let set = match how {
+                [] => None,
+                ["auto"] => Some((None, None)),
+                [address, router @ ..] => match (Option::<settings::StaticAddress6>::parse(address), router.first().map(|r| Option::<std::net::Ipv6Addr>::parse(r))) {
+                    (Ok(address), None) => Some((address, None)),
+                    (Ok(address), Some(Ok(router))) => Some((address, router)),
+                    (Err(e), _) | (_, Some(Err(e))) => return Output::err(format!("wifi address6: {e}\n")),
+                },
+            };
+            if let Some((address, router)) = set {
+                let written = settings::write(|tx| {
+                    tx.set_at(&settings::keys::WIFI_ADDRESS6, &[&name], address);
+                    tx.set_at(&settings::keys::WIFI_ROUTER6, &[&name], router);
+                });
+                if let Err(e) = written {
+                    return Output::err(format!("wifi address6: {e}\n"));
+                }
+            }
+            let address = settings::get_at(&settings::keys::WIFI_ADDRESS6, &[&name]);
+            let router = settings::get_at(&settings::keys::WIFI_ROUTER6, &[&name]);
+            Ok(match address {
+                None => format!("{ssid}: an IPv6 address by SLAAC{}\n", if crate::net::ipv6() { "" } else { ", where the kernel has IPv6, which this one doesn't" }),
+                Some(a) => format!("{ssid}: {}/{} via {}\n", a.ip, a.prefix, router.map_or("nothing".to_owned(), |r| r.to_string())),
+            })
+        }
+        _ => return Output::err("usage: wifi [scan | join SSID [PASSPHRASE] | forget [SSID] | address SSID [auto | ADDRESS[/LENGTH] [ROUTER]] | address6 SSID [auto | ADDRESS[/LENGTH] [ROUTER]] | on | off]\n".into()),
     };
     match result {
         Ok(text) => Output::ok(text),

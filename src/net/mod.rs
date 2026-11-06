@@ -13,7 +13,7 @@ pub mod sntp;
 pub mod wifi;
 
 use std::io;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -42,6 +42,7 @@ const SIOCSIFFLAGS: libc::c_ulong = 0x8914;
 const SIOCGIFADDR: libc::c_ulong = 0x8915;
 const SIOCSIFADDR: libc::c_ulong = 0x8916;
 const SIOCSIFNETMASK: libc::c_ulong = 0x891c;
+const SIOCGIFNETMASK: libc::c_ulong = 0x891b;
 
 #[repr(C)]
 struct IfReq {
@@ -88,26 +89,242 @@ pub fn keep_kernel_hostname() {
 }
 
 /// An interface's address, if it has one.
+/// Whether the kernel has IPv6 at all: Amazon's doesn't, ours does. Everything here works
+/// without it, as IPv4 only.
+pub fn ipv6() -> bool {
+    static THERE: LazyLock<bool> = LazyLock::new(|| Path::new("/proc/net/if_inet6").exists());
+    *THERE
+}
+
+/// An address as someone would write it: an IPv4 one that came in on an IPv6 socket, as
+/// `::ffff:192.168.0.34`, is just the IPv4 one.
+pub fn canonical(address: SocketAddr) -> SocketAddr {
+    match address {
+        SocketAddr::V6(v6) => match v6.ip().to_ipv4_mapped() {
+            Some(v4) => SocketAddr::from((v4, v6.port())),
+            None => address,
+        },
+        v4 => v4,
+    }
+}
+
+/// Listens on `port` on every interface, over IPv6 and IPv4 alike if there's IPv6, and IPv4
+/// alone otherwise.
+pub fn listen(port: u16) -> io::Result<tokio::net::TcpListener> {
+    let ipv4 = SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
+    if !ipv6() {
+        return listen_at(ipv4);
+    }
+    // A kernel with IPv6 that has it turned off, as a container may, says so only now.
+    listen_at(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port))).or_else(|_| listen_at(ipv4))
+}
+
+/// Listens at `address`: as tokio's does, with the address reusable, and for both IPv6 and
+/// IPv4 if it's IPv6's any address.
+fn listen_at(address: SocketAddr) -> io::Result<tokio::net::TcpListener> {
+    use socket2::{Domain, Socket, Type};
+    let socket = Socket::new(Domain::for_address(address), Type::STREAM, None)?;
+    if address.is_ipv6() {
+        socket.set_only_v6(false)?;
+    }
+    socket.set_reuse_address(true)?;
+    socket.set_nonblocking(true)?;
+    socket.bind(&address.into())?;
+    socket.listen(128)?;
+    tokio::net::TcpListener::from_std(socket.into())
+}
+
+/// One or more sockets listening for the same thing, as one.
+pub struct Listeners(Vec<tokio::net::TcpListener>);
+
+impl Listeners {
+    /// On every interface, or only on this Kindle itself: its IPv4 loopback, and its IPv6
+    /// one too if there's IPv6, which a single socket can't do both of.
+    pub fn new(port: u16, local_only: bool) -> io::Result<Listeners> {
+        if !local_only {
+            return Ok(Listeners(vec![listen(port)?]));
+        }
+        let mut listening = vec![listen_at(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?];
+        if ipv6() {
+            match listen_at(SocketAddr::from((Ipv6Addr::LOCALHOST, port))) {
+                Ok(listener) => listening.push(listener),
+                Err(e) => crate::log!("listening on [::1]:{port}: {e}; IPv4 only"),
+            }
+        }
+        Ok(Listeners(listening))
+    }
+
+    /// The next connection on any of them, with where it's from as [`canonical`] has it.
+    pub async fn accept(&self) -> io::Result<(tokio::net::TcpStream, SocketAddr)> {
+        std::future::poll_fn(|cx| {
+            for listener in &self.0 {
+                if let std::task::Poll::Ready(accepted) = listener.poll_accept(cx) {
+                    return std::task::Poll::Ready(accepted.map(|(stream, from)| (stream, canonical(from))));
+                }
+            }
+            std::task::Poll::Pending
+        })
+        .await
+    }
+
+    pub fn addresses(&self) -> Vec<SocketAddr> {
+        self.0.iter().filter_map(|l| l.local_addr().ok()).collect()
+    }
+}
+
 /// The IPv6 addresses on `name`, global ones first, or `None` if the kernel has no IPv6.
 pub fn ipv6_addresses(name: &str) -> Option<Vec<Ipv6Addr>> {
+    Some(ipv6_prefixes(name)?.into_iter().map(|(a, _)| a).collect())
+}
+
+/// The same, each with how long its network's prefix is.
+pub fn ipv6_prefixes(name: &str) -> Option<Vec<(Ipv6Addr, u8)>> {
     Some(ipv6_addresses_in(&std::fs::read_to_string("/proc/net/if_inet6").ok()?, name))
 }
 
+/// The IPv4 address on `name` with the length of its network's prefix, if it has one.
+pub fn ipv4_prefix(name: &str) -> Option<(Ipv4Addr, u8)> {
+    let ip = address(name)?;
+    let mut req = IfReq::new(name);
+    with_socket(|fd| ioctl(fd, SIOCGIFNETMASK, &mut req)).ok()?;
+    Some((ip, u32::from(Ipv4Addr::new(req.data[4], req.data[5], req.data[6], req.data[7])).count_ones() as u8))
+}
+
 /// From `/proc/net/if_inet6`: the address, the interface's index, the prefix, the scope, flags
-/// and the interface, a line each.
-fn ipv6_addresses_in(text: &str, name: &str) -> Vec<Ipv6Addr> {
-    let mut found: Vec<(u8, Ipv6Addr)> = text
+/// and the interface, a line each. One that's still being checked for being someone else's
+/// isn't anyone's yet, nor is one that turned out to be.
+fn ipv6_addresses_in(text: &str, name: &str) -> Vec<(Ipv6Addr, u8)> {
+    let mut found: Vec<(u8, Ipv6Addr, u8)> = text
         .lines()
         .filter_map(|line| {
             let words: Vec<&str> = line.split_whitespace().collect();
-            let [hex, _, _, scope, _, on] = words.as_slice() else { return None };
-            (*on == name).then_some(())?;
+            let [hex, _, prefix, scope, flags, on] = words.as_slice() else { return None };
+            const TENTATIVE_OR_DUPLICATE: u8 = 0x40 | 0x08; // IFA_F_TENTATIVE, IFA_F_DADFAILED
+            (*on == name && u8::from_str_radix(flags, 16).ok()? & TENTATIVE_OR_DUPLICATE == 0).then_some(())?;
             let address = Ipv6Addr::from(u128::from_str_radix(hex, 16).ok()?);
-            Some((u8::from_str_radix(scope, 16).ok()?, address))
+            Some((u8::from_str_radix(scope, 16).ok()?, address, u8::from_str_radix(prefix, 16).ok()?))
         })
         .collect();
     found.sort();
-    found.into_iter().map(|(_, a)| a).collect()
+    found.into_iter().map(|(_, a, prefix)| (a, prefix)).collect()
+}
+
+/// One of an interface's IPv6 settings, in `/proc/sys/net/ipv6/conf/<interface>/`.
+pub fn set_ipv6_conf(name: &str, key: &str, value: &str) -> io::Result<()> {
+    std::fs::write(format!("/proc/sys/net/ipv6/conf/{name}/{key}"), value)
+}
+
+/// `struct in6_ifreq`.
+#[repr(C)]
+struct In6IfReq {
+    addr: [u8; 16],
+    prefix: u32,
+    ifindex: libc::c_int,
+}
+
+/// `struct in6_rtmsg`.
+#[repr(C)]
+struct In6RtMsg {
+    dst: [u8; 16],
+    src: [u8; 16],
+    gateway: [u8; 16],
+    kind: u32,
+    dst_len: u16,
+    src_len: u16,
+    metric: u32,
+    info: libc::c_ulong,
+    flags: u32,
+    ifindex: libc::c_int,
+}
+
+/// An ioctl on an IPv6 socket, taking `ok` for done: adding what's there or removing what isn't.
+fn ioctl6<T>(request: libc::c_ulong, arg: &mut T, ok: &[i32]) -> io::Result<()> {
+    let fd = unsafe { libc::socket(libc::AF_INET6, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let result = match unsafe { libc::ioctl(fd, request as _, arg as *mut T) } {
+        0 => Ok(()),
+        _ => match io::Error::last_os_error() {
+            e if e.raw_os_error().is_some_and(|c| ok.contains(&c)) => Ok(()),
+            e => Err(e),
+        },
+    };
+    unsafe { libc::close(fd) };
+    result
+}
+
+const SIOCADDRT: libc::c_ulong = 0x890b;
+const SIOCDELRT: libc::c_ulong = 0x890c;
+const SIOCDIFADDR: libc::c_ulong = 0x8936;
+
+/// Gives `name` the address `ip`/`prefix`, which the kernel checks isn't someone else's first.
+pub fn add_ipv6_address(name: &str, ip: Ipv6Addr, prefix: u8) -> io::Result<()> {
+    let mut req = In6IfReq { addr: ip.octets(), prefix: prefix.into(), ifindex: interface_index(name) as libc::c_int };
+    ioctl6(SIOCSIFADDR, &mut req, &[libc::EEXIST])
+}
+
+pub fn remove_ipv6_address(name: &str, ip: Ipv6Addr, prefix: u8) -> io::Result<()> {
+    let mut req = In6IfReq { addr: ip.octets(), prefix: prefix.into(), ifindex: interface_index(name) as libc::c_int };
+    ioctl6(SIOCDIFADDR, &mut req, &[libc::EADDRNOTAVAIL, libc::ENOENT])
+}
+
+fn ipv6_default_route(name: &str, gateway: Ipv6Addr, request: libc::c_ulong, ok: &[i32]) -> io::Result<()> {
+    let mut rt = In6RtMsg {
+        dst: [0; 16],
+        src: [0; 16],
+        gateway: gateway.octets(),
+        kind: 0,
+        dst_len: 0,
+        src_len: 0,
+        metric: 1024,
+        info: 0,
+        flags: (libc::RTF_UP | libc::RTF_GATEWAY) as u32,
+        ifindex: interface_index(name) as libc::c_int,
+    };
+    ioctl6(request, &mut rt, ok)
+}
+
+pub fn add_ipv6_default_route(name: &str, gateway: Ipv6Addr) -> io::Result<()> {
+    ipv6_default_route(name, gateway, SIOCADDRT, &[libc::EEXIST])
+}
+
+pub fn remove_ipv6_default_route(name: &str, gateway: Ipv6Addr) -> io::Result<()> {
+    ipv6_default_route(name, gateway, SIOCDELRT, &[libc::ESRCH, libc::ENOENT])
+}
+
+/// Where the IPv6 default routes through `name` go, from the router's advertisements or set.
+pub fn ipv6_routers(name: &str) -> Vec<Ipv6Addr> {
+    ipv6_routers_in(&std::fs::read_to_string("/proc/net/ipv6_route").unwrap_or_default(), name)
+}
+
+/// From `/proc/net/ipv6_route`: destination and its length, source and its, the next hop,
+/// metric, use counts, flags and the interface, a line each.
+fn ipv6_routers_in(text: &str, name: &str) -> Vec<Ipv6Addr> {
+    text.lines()
+        .filter_map(|line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let [dst, dst_len, _, _, gateway, _, _, _, _, on] = words.as_slice() else { return None };
+            let gateway = Ipv6Addr::from(u128::from_str_radix(gateway, 16).ok()?);
+            (*on == name && u128::from_str_radix(dst, 16).ok()? == 0 && *dst_len == "00" && !gateway.is_unspecified()).then_some(gateway)
+        })
+        .collect()
+}
+
+/// The addresses SLAAC gave `name`, with their prefixes: global ones the kernel will let go
+/// of in time, where one set by hand is permanent.
+pub fn ipv6_autoconfigured(name: &str) -> Vec<(Ipv6Addr, u8)> {
+    let text = std::fs::read_to_string("/proc/net/if_inet6").unwrap_or_default();
+    text.lines()
+        .filter_map(|line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let [hex, _, prefix, scope, flags, on] = words.as_slice() else { return None };
+            const PERMANENT: u8 = 0x80; // IFA_F_PERMANENT
+            let global = u8::from_str_radix(scope, 16).ok()? == 0;
+            (*on == name && global && u8::from_str_radix(flags, 16).ok()? & PERMANENT == 0)
+                .then(|| Some((Ipv6Addr::from(u128::from_str_radix(hex, 16).ok()?), u8::from_str_radix(prefix, 16).ok()?)))?
+        })
+        .collect()
 }
 
 /// What's gone through an interface since it appeared, as the kernel counts it.
@@ -246,7 +463,6 @@ fn sockaddr(addr: Ipv4Addr) -> libc::sockaddr {
 
 /// Adds a default route through `gateway` on `dev`.
 pub fn add_default_route(dev: &str, gateway: Ipv4Addr) -> io::Result<()> {
-    const SIOCADDRT: libc::c_ulong = 0x890b;
     let mut name = dev.as_bytes().to_vec();
     name.push(0);
     let mut rt: libc::rtentry = unsafe { std::mem::zeroed() };
@@ -285,6 +501,8 @@ pub fn bring_up() {
 pub fn watch_links() -> io::Result<()> {
     const RTMGRP_LINK: u32 = 0x1;
     const RTMGRP_IPV4_IFADDR: u32 = 0x10;
+    // SLAAC giving an address, or taking one away. Without IPv6 nothing's ever sent to it.
+    const RTMGRP_IPV6_IFADDR: u32 = 0x100;
     let fd = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC, libc::NETLINK_ROUTE) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
@@ -295,7 +513,7 @@ pub fn watch_links() -> io::Result<()> {
     };
     let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
     addr.nl_family = libc::AF_NETLINK as libc::sa_family_t;
-    addr.nl_groups = RTMGRP_LINK | RTMGRP_IPV4_IFADDR;
+    addr.nl_groups = RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV6_IFADDR;
     let len = size_of::<libc::sockaddr_nl>() as libc::socklen_t;
     if unsafe { libc::bind(fd, (&addr as *const libc::sockaddr_nl).cast(), len) } != 0 {
         return Err(closing(io::Error::last_os_error()));
@@ -345,11 +563,46 @@ pub fn configure_usb() {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn an_ipv4_address_on_an_ipv6_socket_is_shown_as_ipv4() {
+        let mapped: SocketAddr = "[::ffff:192.168.0.34]:50192".parse().unwrap();
+        assert_eq!(canonical(mapped), "192.168.0.34:50192".parse().unwrap());
+        let v6: SocketAddr = "[2a02:8084:2162:c580::1]:22".parse().unwrap();
+        assert_eq!(canonical(v6), v6);
+    }
+
+    #[tokio::test]
+    async fn a_local_listener_takes_ipv4_and_ipv6_loopback() {
+        let listeners = Listeners::new(0, true).unwrap();
+        assert!(!listeners.addresses().is_empty());
+        for address in listeners.addresses() {
+            let (accepted, connected) = tokio::join!(listeners.accept(), tokio::net::TcpStream::connect(address));
+            let (_, from) = accepted.unwrap();
+            assert_eq!(from, connected.unwrap().local_addr().unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn listening_everywhere_takes_ipv4() {
+        let listener = listen(0).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (accepted, connected) = tokio::join!(listener.accept(), tokio::net::TcpStream::connect(("127.0.0.1", port)));
+        connected.unwrap();
+        assert_eq!(canonical(accepted.unwrap().1).ip(), std::net::IpAddr::from(Ipv4Addr::LOCALHOST));
+    }
+
+    #[test]
+    fn ipv6_routers_are_the_default_routes_with_a_next_hop() {
+        let text = "00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe8000000000000096988ffffe5ee14c 00000400 00000001 00000000 00450003    wlan0\n2a0280842162c5800000000000000000 40 00000000000000000000000000000000 00 00000000000000000000000000000000 00000100 00000000 00000000 004c0001    wlan0\n00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo\n";
+        assert_eq!(ipv6_routers_in(text, "wlan0"), ["fe80::9698:8fff:fe5e:e14c".parse::<Ipv6Addr>().unwrap()]);
+        assert!(ipv6_routers_in(text, "lo").is_empty());
+    }
+
+    #[test]
     fn ipv6_addresses_are_read_global_first() {
-        let text = "fe8000000000000002fc8bfffed22552 03 40 20 80    wlan0\n2a0280842162c58002fc8bfffed22552 03 40 00 00    wlan0\n00000000000000000000000000000001 01 80 10 80       lo\n";
+        let text = "fe8000000000000002fc8bfffed22552 03 40 20 80    wlan0\n2a0280842162c58002fc8bfffed22552 03 40 00 00    wlan0\n2a020000000000000000000000000001 03 40 00 40    wlan0\n00000000000000000000000000000001 01 80 10 80       lo\n";
         assert_eq!(
             ipv6_addresses_in(text, "wlan0"),
-            ["2a02:8084:2162:c580:2fc:8bff:fed2:2552".parse::<std::net::Ipv6Addr>().unwrap(), "fe80::2fc:8bff:fed2:2552".parse().unwrap()]
+            [("2a02:8084:2162:c580:2fc:8bff:fed2:2552".parse::<std::net::Ipv6Addr>().unwrap(), 64), ("fe80::2fc:8bff:fed2:2552".parse().unwrap(), 64)]
         );
         assert!(ipv6_addresses_in(text, "usb0").is_empty());
     }

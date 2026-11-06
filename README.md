@@ -12,9 +12,14 @@ SSH and a shell, the E Ink screen and its apps, and power management.
 - **Boot:** mounts the filesystems, makes the device nodes, loads the
   kernel modules and serves firmware to the drivers, and keeps a log on
   flash that survives a hard reset.
+- **Kernel:** its own build of Amazon's, from their source, with IPv6,
+  which the main build boots into from Amazon's at every boot, through a
+  kexec module of ours, as theirs has no kexec.
 - **Networking:** USB networking (CDC ECM, which macOS and Linux drive
   without drivers) with its own DHCP server for the host on the cable, and
   Wi-Fi as a WPA2-Personal station with its own supplicant and DHCP client.
+  IPv6 alongside IPv4 wherever the kernel has it, by SLAAC or fixed, and
+  IPv4 alone where it doesn't.
 - **SSH:** public-key logins, a built-in shell (dwindle's own commands,
   not a Unix shell), and SFTP for the whole filesystem.
 - **Screen:** a small UI framework for the E Ink panel and touchscreen;
@@ -37,7 +42,8 @@ system. `/sbin/init` on the Kindle is a small binary of our own
 `/etc/dwindle.slot` names a slot, it deletes the file and runs
 `/sbin/dwindle.NAME`, so arming lasts exactly one boot. Otherwise, or if
 that won't run, it runs recovery, the build in
-[`docs/recovery.md`](docs/recovery.md).
+[`docs/recovery.md`](docs/recovery.md). The main build then kexecs into our
+kernel, if it's on the root at `/boot/zImage`; recovery stays on Amazon's.
 Whatever goes wrong, getting back to recovery takes a reboot:
 
 - a panic in dwindle, or in the kernel, reboots;
@@ -134,7 +140,7 @@ everything else has gone wrong. Both builds are built and tested every time.
 - `crates/shim`: `/sbin/init`, which chooses what boots.
   `scripts/test-shim.sh` and `scripts/test-shim-qemu.sh` run it through its cases.
 - `shim/`: the init script it replaces.
-- `modules/`: building kernel modules for Amazon's kernel.
+- `modules/`: building our kernel, and the modules of ours, from Amazon's source.
 - `scripts/`: building, testing, installing.
 - [`docs/filesystem.md`](docs/filesystem.md): every path dwindle touches,
   partition by partition.

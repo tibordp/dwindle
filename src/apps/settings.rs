@@ -63,6 +63,9 @@ enum Field {
     Address(String),
     /// Where a remembered network's fixed address sends what's not on it.
     Router(String),
+    /// The same, for IPv6.
+    Address6(String),
+    Router6(String),
 }
 
 impl Field {
@@ -75,6 +78,8 @@ impl Field {
             Field::Nameservers => keys::NAMESERVERS.path.to_owned(),
             Field::Address(name) => keys::WIFI_ADDRESS.path.replace('*', name),
             Field::Router(name) => keys::WIFI_ROUTER.path.replace('*', name),
+            Field::Address6(name) => keys::WIFI_ADDRESS6.path.replace('*', name),
+            Field::Router6(name) => keys::WIFI_ROUTER6.path.replace('*', name),
         }
     }
 
@@ -85,8 +90,10 @@ impl Field {
             #[cfg(feature = "apps")]
             Field::VncPassword => "VNC password",
             Field::Nameservers => "Name servers",
-            Field::Address(_) => "Address",
-            Field::Router(_) => "Router",
+            Field::Address(_) => "IPv4 address",
+            Field::Router(_) => "IPv4 router",
+            Field::Address6(_) => "IPv6 address",
+            Field::Router6(_) => "IPv6 router",
         }
     }
 
@@ -99,6 +106,8 @@ impl Field {
             Field::Nameservers => "Where names are looked up, instead of where the network says, with DHCP or a fixed address alike. Commas between several; nothing for the network's own.",
             Field::Address(_) => "A fixed address on this network, as 192.168.0.64/24, or nothing to have the network give one by DHCP. Without a length, it's /24.",
             Field::Router(_) => "With a fixed address, where everything not on this network goes, or nothing to reach only this network.",
+            Field::Address6(_) => "A fixed IPv6 address on this network, as 2a02:8084:2162:c580::64/64, or nothing to take one from what the router advertises (SLAAC). Without a length, it's /64.",
+            Field::Router6(_) => "With a fixed IPv6 address, where everything not on this network goes over IPv6, often the router's fe80:: address, or nothing to reach only this network.",
         }
     }
 
@@ -113,13 +122,15 @@ impl Field {
             Field::Nameservers => settings::get(&keys::NAMESERVERS).0.iter().map(|ip| ip.to_string()).collect::<Vec<_>>().join(", "),
             Field::Address(name) => settings::get_at(&keys::WIFI_ADDRESS, &[name]).map(|a| format!("{}/{}", a.ip, a.prefix)).unwrap_or_default(),
             Field::Router(name) => settings::get_at(&keys::WIFI_ROUTER, &[name]).map(|ip| ip.to_string()).unwrap_or_default(),
+            Field::Address6(name) => settings::get_at(&keys::WIFI_ADDRESS6, &[name]).map(|a| format!("{}/{}", a.ip, a.prefix)).unwrap_or_default(),
+            Field::Router6(name) => settings::get_at(&keys::WIFI_ROUTER6, &[name]).map(|ip| ip.to_string()).unwrap_or_default(),
         }
     }
 
     /// Which keyboard it takes.
     fn purpose(&self) -> Purpose {
         match self {
-            Field::Nameservers | Field::Address(_) | Field::Router(_) => Purpose::Address,
+            Field::Nameservers | Field::Address(_) | Field::Router(_) | Field::Address6(_) | Field::Router6(_) => Purpose::Address,
             _ => Purpose::Text,
         }
     }
@@ -852,8 +863,12 @@ fn wifi_page(s: &State) -> Element<Msg> {
     // its fixed address if it has one.
     let remembered_detail = |ssid: &str| {
         let mut said = vec![if joined == Some(ssid) { "joined" } else { "remembered" }.to_owned()];
-        if let Some(address) = settings::get_at(&keys::WIFI_ADDRESS, &[&settings::name(ssid.as_bytes())]) {
+        let name = settings::name(ssid.as_bytes());
+        if let Some(address) = settings::get_at(&keys::WIFI_ADDRESS, &[&name]) {
             said.push(format!("at {}/{}", address.ip, address.prefix));
+        }
+        if settings::get_at(&keys::WIFI_ADDRESS6, &[&name]).is_some() {
+            said.push("a fixed IPv6 address".to_owned());
         }
         said.join(", ")
     };
@@ -900,11 +915,15 @@ fn network_page(ssid: &str) -> Element<Msg> {
     let name = settings::name(ssid.as_bytes());
     let address = settings::get_at(&keys::WIFI_ADDRESS, &[&name]);
     let router = settings::get_at(&keys::WIFI_ROUTER, &[&name]);
+    let address6 = settings::get_at(&keys::WIFI_ADDRESS6, &[&name]);
+    let router6 = settings::get_at(&keys::WIFI_ROUTER6, &[&name]);
     let no_names = settings::get(&keys::NAMESERVERS).0.is_empty();
-    let said = match address {
-        None => "Its address comes from the network, by DHCP, as do its router and name servers.".to_owned(),
-        Some(_) if no_names => "A fixed address. Nothing can be looked up by name on it until name servers are set below.".to_owned(),
-        Some(a) => format!("Always at {}/{} on this network, with no DHCP.", a.ip, a.prefix),
+    let said = match (address, address6) {
+        (None, None) => "Its addresses come from the network, by DHCP and SLAAC, as do its routers and name servers.".to_owned(),
+        (Some(_), _) if no_names => "A fixed address. Nothing can be looked up by name on it until name servers are set below.".to_owned(),
+        (Some(_), None) => "A fixed IPv4 address, with no DHCP, and IPv6 by SLAAC.".to_owned(),
+        (None, Some(_)) => "IPv4 by DHCP, and a fixed IPv6 address, with what the router advertises ignored.".to_owned(),
+        (Some(_), Some(_)) => "Fixed addresses, with no DHCP, and what the router advertises ignored.".to_owned(),
     };
     let address_detail = address.map_or("automatic, by DHCP".to_owned(), |a| format!("{}/{}", a.ip, a.prefix));
     let router_detail = match (address, router) {
@@ -912,11 +931,24 @@ fn network_page(ssid: &str) -> Element<Msg> {
         (Some(_), None) => "none: only this network".to_owned(),
         (Some(_), Some(ip)) => ip.to_string(),
     };
+    // Without IPv6 in the kernel, it's set for when there is.
+    let address6_detail = match address6 {
+        None if net::ipv6() => "automatic, by SLAAC".to_owned(),
+        None => "automatic, by SLAAC, with a kernel that has IPv6".to_owned(),
+        Some(a) => format!("{}/{}", a.ip, a.prefix),
+    };
+    let router6_detail = match (address6, router6) {
+        (None, _) => "from the router's advertisements".to_owned(),
+        (Some(_), None) => "none: only this network".to_owned(),
+        (Some(_), Some(ip)) => ip.to_string(),
+    };
     column([
         text(said).keep_lines(2).into(),
         list_item("Passphrase").icon(Icon::Key).detail("only its key is kept: give it again to join now").on_press(Msg::Open(Page::Join(ssid.to_owned()))).into(),
-        list_item("Address").icon(Icon::Tag).detail(address_detail).on_press(Msg::Open(Page::Edit(Field::Address(name.clone())))).into(),
-        list_item("Router").icon(Icon::Forward).detail(router_detail).on_press(Msg::Open(Page::Edit(Field::Router(name)))).into(),
+        list_item("IPv4 address").icon(Icon::Tag).detail(address_detail).on_press(Msg::Open(Page::Edit(Field::Address(name.clone())))).into(),
+        list_item("IPv4 router").icon(Icon::Forward).detail(router_detail).on_press(Msg::Open(Page::Edit(Field::Router(name.clone())))).into(),
+        list_item("IPv6 address").icon(Icon::Tag).detail(address6_detail).on_press(Msg::Open(Page::Edit(Field::Address6(name.clone())))).into(),
+        list_item("IPv6 router").icon(Icon::Forward).detail(router6_detail).on_press(Msg::Open(Page::Edit(Field::Router6(name)))).into(),
         nameservers_item(),
         button("Forget this network").on_press(Msg::AskForget(ssid.to_owned())).into(),
     ])
@@ -1076,7 +1108,12 @@ mod tests {
         .unwrap();
         let found = |ssid: &str, signal| Found { ssid: ssid.into(), signal: Some(signal), usable: true };
         save("wifi", State { stack: vec![Page::Wifi], found: vec![found("Home", -48), found("Neighbours", -60)], ..State::default() });
-        settings::write(|tx| tx.set_at(&keys::WIFI_ADDRESS, &[&home], Some(settings::StaticAddress { ip: [192, 168, 0, 64].into(), prefix: 24 }))).unwrap();
+        settings::write(|tx| {
+            tx.set_at(&keys::WIFI_ADDRESS, &[&home], Some(settings::StaticAddress { ip: [192, 168, 0, 64].into(), prefix: 24 }));
+            tx.set_at(&keys::WIFI_ADDRESS6, &[&home], Some(settings::StaticAddress6 { ip: "2a02:8084:2162:c580::64".parse().unwrap(), prefix: 64 }));
+            tx.set_at(&keys::WIFI_ROUTER6, &[&home], Some("fe80::9698:8fff:fe5e:e14c".parse().unwrap()));
+        })
+        .unwrap();
         save("network-fixed", State { stack: vec![Page::Wifi, Page::Network("Home".into())], ..State::default() });
         let field = Field::Address(home.clone());
         save("network-address", State { stack: vec![Page::Wifi, Page::Network("Home".into()), Page::Edit(field.clone())], input: field.current(), ..State::default() });

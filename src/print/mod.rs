@@ -16,7 +16,6 @@ use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read};
-use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -28,7 +27,6 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use tokio::io::AsyncWriteExt;
-use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 
 use self::ipp::{GROUP_JOB, GROUP_PRINTER, Parsed};
@@ -99,7 +97,7 @@ pub fn state() -> Option<String> {
 
 /// Is a printer called `hostname`, until this is dropped.
 pub async fn serve(hostname: String) -> io::Result<()> {
-    let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, PORT)).await?;
+    let listener = net::listen(PORT)?;
     let printer = Arc::new(Printer::new(hostname));
     let _advertised = mdns::advertise(printer.service());
     tokio::task::spawn_blocking(clean_spool).await.map_err(io::Error::other)?;

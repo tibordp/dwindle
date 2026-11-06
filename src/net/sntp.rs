@@ -75,10 +75,10 @@ async fn sync(server: &str) -> io::Result<()> {
     let addresses: Vec<SocketAddr> = tokio::time::timeout(LOOKUP_WITHIN, lookup)
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "looking up the name timed out"))??
-        .filter(SocketAddr::is_ipv4)
+        .filter(|a| a.is_ipv4() || net::ipv6())
         .take(TRIES)
         .collect();
-    let mut last = io::Error::new(io::ErrorKind::NotFound, "no IPv4 address");
+    let mut last = io::Error::new(io::ErrorKind::NotFound, "no address");
     for address in addresses {
         match ask(address).await {
             Ok(sample) => {
@@ -109,7 +109,7 @@ fn apply(sample: Sample, from: SocketAddr) {
 }
 
 async fn ask(address: SocketAddr) -> io::Result<Sample> {
-    let socket = UdpSocket::bind(("0.0.0.0", 0)).await?;
+    let socket = UdpSocket::bind(if address.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" }).await?;
     socket.connect(address).await?;
     let mut noise = [0u8; 2];
     rng::read_urandom(&mut noise)?;

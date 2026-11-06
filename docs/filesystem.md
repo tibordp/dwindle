@@ -141,10 +141,14 @@ Not storage, but what dwindle hands to and reads from the kernel:
 - sysctls under `/proc/sys`: `kernel/panic` (10), `kernel/panic_on_oops`
   (1), `kernel/hotplug` (empty), `kernel/modprobe` (empty), `kernel/hostname` (from `/system/hostname`), read `kernel/random/entropy_avail`.
   With apps, to leave no SysV IPC: `kernel/shmall` (0), `kernel/msgmni` (0), `kernel/sem` (no arrays).
+  With IPv6, under `net/ipv6/conf/wlan0`: `accept_ra` and `autoconf` (0 with a fixed IPv6
+  address, 1 with SLAAC), and `disable_ipv6` (1 and then 0 again, going back to SLAAC).
 - `/proc/meminfo`, `/proc/mounts`, `/proc/<pid>/comm`, `/proc/<pid>/fd` (who has
   a file open on the store), `/proc/self/exe`, `/proc/self/oom_score_adj`,
   `/proc/iomem`, `/proc/interrupts`, `/proc/net/tcp`, `/proc/loadavg`, `/proc/net/if_inet6`
-  (IPv6 addresses, where the kernel has IPv6), `/proc/eink/waveform/{source,human_version}`.
+  (IPv6 addresses, where the kernel has IPv6), `/proc/net/ipv6_route` (IPv6 default routes),
+  `/proc/cmdline` (passed on to a kexec'd kernel), `/proc/eink/waveform/{source,human_version}`.
+- `/sys/class/misc/<name>/dev`, for the node of one of our modules' devices once it's loaded.
 - Touch: `/sys/devices/platform/imx-i2c.1/i2c-1/1-0024/main_ttsp_core.cyttsp4_i2c_adapter/enable_grip_suppression`,
   written 0 once the touchscreen is open, as the controller otherwise reports a moving finger far
   less often.

@@ -19,7 +19,7 @@ pub mod keys;
 mod store;
 
 use std::borrow::Cow;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -138,6 +138,45 @@ impl Type for Option<StaticAddress> {
 
     fn format(&self) -> String {
         self.map_or("auto".into(), |a| format!("{}/{}", a.ip, a.prefix))
+    }
+}
+
+/// An IPv6 address and how long its network's prefix is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StaticAddress6 {
+    pub ip: Ipv6Addr,
+    pub prefix: u8,
+}
+
+/// `2a02:8084:2162:c580::64/64`, or without the length, which is taken as /64, as networks
+/// almost always are; `auto` (or nothing) for none, which is to say SLAAC.
+impl Type for Option<StaticAddress6> {
+    fn parse(text: &str) -> Result<Self, String> {
+        if text.is_empty() || text == "auto" {
+            return Ok(None);
+        }
+        let (ip, prefix) = text.split_once('/').unwrap_or((text, "64"));
+        let ip = ip.parse().map_err(|_| format!("{ip:?} isn't an IPv6 address"))?;
+        let prefix = prefix.parse().ok().filter(|p| *p <= 128).ok_or_else(|| format!("{prefix:?} isn't a prefix length, 0 to 128"))?;
+        Ok(Some(StaticAddress6 { ip, prefix }))
+    }
+
+    fn format(&self) -> String {
+        self.map_or("auto".into(), |a| format!("{}/{}", a.ip, a.prefix))
+    }
+}
+
+/// An IPv6 address, or `none` (or nothing).
+impl Type for Option<Ipv6Addr> {
+    fn parse(text: &str) -> Result<Self, String> {
+        if text.is_empty() || text == "none" {
+            return Ok(None);
+        }
+        text.parse().map(Some).map_err(|_| format!("{text:?} isn't an IPv6 address"))
+    }
+
+    fn format(&self) -> String {
+        self.map_or("none".into(), |ip| ip.to_string())
     }
 }
 

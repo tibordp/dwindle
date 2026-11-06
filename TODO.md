@@ -57,10 +57,13 @@ in any order, and being here doesn't mean it's decided.
 
 ## The kernel
 
-- **IPv6 in dwindle:** our kernel has it, and gets a link-local and a global address on Wi-Fi.
-  Left: dwindle's services listening on IPv6, mDNS's AAAA records and DNS asking for them; whether
-  a default route comes from the router; privacy addresses (`CONFIG_IPV6_PRIVACY` is off, so the
-  address carries the MAC).
+- **More IPv6:** name servers from router advertisements (RDNSS), for a network with no IPv4.
+- **Addresses without the MAC in them:** the global address is EUI-64, so every server reached
+  sees the Wi-Fi MAC, on every network. Kept for now for being simple and predictable. If it's
+  done, stable per-network addresses (RFC 7217) made by dwindle, as 3.0 has no
+  `addr_gen_mode`: the advertisements kept for the router and prefix, `autoconf` off, and the
+  address a hash of a secret, the network and the prefix. Rather than temporary addresses
+  (`CONFIG_IPV6_PRIVACY`), which suit something that mostly connects out, not a server.
 - **Bit for bit:** Amazon's kernel built with GCC 4.9.1 and their build strings, to show that
   what's booted is theirs but for what's changed.
 
