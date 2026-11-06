@@ -164,6 +164,7 @@ enum Request {
     /// The networks changed.
     Reload,
     Info(oneshot::Sender<String>),
+    Link(oneshot::Sender<Option<LinkDetails>>),
     /// A lease for the link `id`, or why there isn't one.
     Lease(u64, io::Result<Lease>),
 }
@@ -222,6 +223,35 @@ pub fn forget(ssid: Option<&[u8]>) -> io::Result<Vec<String>> {
         .collect();
     settings::write(|tx| names.iter().for_each(|n| tx.reset(&format!("{NETWORKS}/{n}")))).map_err(io::Error::other)?;
     Ok(names.iter().map(|n| String::from_utf8_lossy(&settings::unname(n).unwrap_or_default()).into_owned()).collect())
+}
+
+/// The link that's up, for showing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LinkDetails {
+    pub mac: String,
+    pub freq_mhz: u32,
+    /// Now, where the status has it from when it joined.
+    pub signal_dbm: Option<i32>,
+    pub bitrate_kbps: Option<u32>,
+    pub router: Option<Ipv4Addr>,
+    pub dns: Vec<Ipv4Addr>,
+}
+
+/// The link, if one's up. Asks the radio, so it waits for it, but not for long.
+pub async fn link() -> Option<LinkDetails> {
+    let (tx, rx) = oneshot::channel();
+    send(Request::Link(tx)).ok()?;
+    tokio::time::timeout(Duration::from_secs(2), rx).await.ok()?.ok()?
+}
+
+/// The 802.11 channel a frequency is.
+pub fn channel(freq_mhz: u32) -> Option<u32> {
+    match freq_mhz {
+        2484 => Some(14),
+        2412..=2472 => Some((freq_mhz - 2407) / 5),
+        5000..=5900 => Some((freq_mhz - 5000) / 5),
+        _ => None,
+    }
 }
 
 /// The radio's capabilities and the link, as text.
@@ -595,6 +625,23 @@ impl Radio {
             Request::Reload => self.reload(),
             Request::Lease(id, lease) if id == self.link => self.leased(lease),
             Request::Lease(..) => {}
+            Request::Link(tx) => {
+                let link = match &self.phase {
+                    Phase::Up { bss, lease, .. } => {
+                        let (signal_dbm, bitrate_kbps) = self.nl.station(self.ifindex, &bss.bssid).unwrap_or((None, None));
+                        Some(LinkDetails {
+                            mac: mac(&self.mac),
+                            freq_mhz: bss.freq,
+                            signal_dbm: signal_dbm.or(bss.signal_dbm),
+                            bitrate_kbps,
+                            router: lease.as_ref().and_then(|l| l.router),
+                            dns: lease.as_ref().map(|l| l.dns.clone()).unwrap_or_default(),
+                        })
+                    }
+                    _ => None,
+                };
+                let _ = tx.send(link);
+            }
             Request::Info(tx) => {
                 let caps = self.nl.wiphy().map(|w| w.wpa3()).unwrap_or_else(|e| format!("wiphy: {e}"));
                 let mut text = format!("{IFNAME} {}: {}\n{caps}\n", mac(&self.mac), status());
@@ -613,6 +660,14 @@ impl Radio {
                         lease.dns.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(" "),
                         if lease.fixed { "fixed address".to_owned() } else { format!("lease {}s", lease.duration.as_secs()) }
                     );
+                    text += &match self.nl.station(self.ifindex, &bss.bssid) {
+                        Ok((signal, rate)) => format!(
+                            "signal now {} dBm, sending at {}\n",
+                            nl80211::signal(signal),
+                            rate.map_or("?".to_owned(), |kbps| format!("{:.1} Mbit/s", kbps as f32 / 1000.0))
+                        ),
+                        Err(e) => format!("station: {e}\n"),
+                    };
                 }
                 let _ = tx.send(text);
             }

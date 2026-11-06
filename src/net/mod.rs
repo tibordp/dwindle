@@ -13,7 +13,7 @@ pub mod sntp;
 pub mod wifi;
 
 use std::io;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -88,6 +88,57 @@ pub fn keep_kernel_hostname() {
 }
 
 /// An interface's address, if it has one.
+/// The IPv6 addresses on `name`, global ones first, or `None` if the kernel has no IPv6.
+pub fn ipv6_addresses(name: &str) -> Option<Vec<Ipv6Addr>> {
+    Some(ipv6_addresses_in(&std::fs::read_to_string("/proc/net/if_inet6").ok()?, name))
+}
+
+/// From `/proc/net/if_inet6`: the address, the interface's index, the prefix, the scope, flags
+/// and the interface, a line each.
+fn ipv6_addresses_in(text: &str, name: &str) -> Vec<Ipv6Addr> {
+    let mut found: Vec<(u8, Ipv6Addr)> = text
+        .lines()
+        .filter_map(|line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let [hex, _, _, scope, _, on] = words.as_slice() else { return None };
+            (*on == name).then_some(())?;
+            let address = Ipv6Addr::from(u128::from_str_radix(hex, 16).ok()?);
+            Some((u8::from_str_radix(scope, 16).ok()?, address))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, a)| a).collect()
+}
+
+/// What's gone through an interface since it appeared, as the kernel counts it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Traffic {
+    pub rx_bytes: u64,
+    pub rx_packets: u64,
+    pub tx_bytes: u64,
+    pub tx_packets: u64,
+    pub rx_errors: u64,
+    pub tx_errors: u64,
+    pub rx_dropped: u64,
+    pub tx_dropped: u64,
+}
+
+/// `None` if there's no such interface.
+pub fn traffic(name: &str) -> Option<Traffic> {
+    let dir = Path::new("/sys/class/net").join(name).join("statistics");
+    let read = |counter: &str| std::fs::read_to_string(dir.join(counter)).ok()?.trim().parse().ok();
+    Some(Traffic {
+        rx_bytes: read("rx_bytes")?,
+        rx_packets: read("rx_packets")?,
+        tx_bytes: read("tx_bytes")?,
+        tx_packets: read("tx_packets")?,
+        rx_errors: read("rx_errors").unwrap_or(0),
+        tx_errors: read("tx_errors").unwrap_or(0),
+        rx_dropped: read("rx_dropped").unwrap_or(0),
+        tx_dropped: read("tx_dropped").unwrap_or(0),
+    })
+}
+
 pub fn address(name: &str) -> Option<Ipv4Addr> {
     let mut req = IfReq::new(name);
     with_socket(|fd| ioctl(fd, SIOCGIFADDR, &mut req)).ok()?;
@@ -293,6 +344,16 @@ pub fn configure_usb() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ipv6_addresses_are_read_global_first() {
+        let text = "fe8000000000000002fc8bfffed22552 03 40 20 80    wlan0\n2a0280842162c58002fc8bfffed22552 03 40 00 00    wlan0\n00000000000000000000000000000001 01 80 10 80       lo\n";
+        assert_eq!(
+            ipv6_addresses_in(text, "wlan0"),
+            ["2a02:8084:2162:c580:2fc:8bff:fed2:2552".parse::<std::net::Ipv6Addr>().unwrap(), "fe80::2fc:8bff:fed2:2552".parse().unwrap()]
+        );
+        assert!(ipv6_addresses_in(text, "usb0").is_empty());
+    }
+
     use super::*;
 
     #[tokio::test]

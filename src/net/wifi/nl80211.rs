@@ -9,6 +9,7 @@ use std::time::Duration;
 use crate::net::netlink::{Attrs, Message, Parsed, Socket};
 
 pub const CMD_GET_WIPHY: u8 = 1;
+pub const CMD_GET_STATION: u8 = 17;
 pub const CMD_NEW_KEY: u8 = 11;
 pub const CMD_SET_KEY: u8 = 10;
 pub const CMD_GET_SCAN: u8 = 32;
@@ -29,6 +30,7 @@ const ATTR_KEY_IDX: u16 = 8;
 const ATTR_KEY_CIPHER: u16 = 9;
 const ATTR_KEY_SEQ: u16 = 10;
 const ATTR_KEY_DEFAULT: u16 = 11;
+const ATTR_STA_INFO: u16 = 21;
 const ATTR_WIPHY_FREQ: u16 = 38;
 const ATTR_IE: u16 = 42;
 const ATTR_MAX_NUM_SCAN_SSIDS: u16 = 43;
@@ -58,6 +60,11 @@ const BSS_INFORMATION_ELEMENTS: u16 = 6;
 const BSS_SIGNAL_MBM: u16 = 7;
 const BSS_STATUS: u16 = 9;
 const BSS_SEEN_MS_AGO: u16 = 10;
+
+const STA_INFO_SIGNAL: u16 = 7;
+const STA_INFO_TX_BITRATE: u16 = 8;
+const RATE_INFO_BITRATE: u16 = 1;
+const RATE_INFO_BITRATE32: u16 = 5;
 
 const AUTHTYPE_OPEN_SYSTEM: u32 = 0;
 const KEYTYPE_GROUP: u32 = 0;
@@ -226,6 +233,18 @@ impl Nl80211 {
             max_scan_ssids: a.u8(ATTR_MAX_NUM_SCAN_SSIDS).unwrap_or(0),
             features: a.u32(ATTR_FEATURE_FLAGS).unwrap_or(0),
         })
+    }
+
+    /// What the driver knows of the link to `bssid` now: the signal, in dBm, and the rate it
+    /// sends at, in kbit/s.
+    pub fn station(&mut self, ifindex: u32, bssid: &[u8; 6]) -> io::Result<(Option<i32>, Option<u32>)> {
+        let replies = self.request(CMD_GET_STATION, false, Attrs::new().u32(ATTR_IFINDEX, ifindex).bytes(ATTR_MAC, bssid))?;
+        let reply = replies.first().ok_or_else(|| io::Error::other("no station"))?;
+        let a = reply.parsed();
+        let info = a.nested(ATTR_STA_INFO).ok_or_else(|| io::Error::other("no station info"))?;
+        let signal = info.u8(STA_INFO_SIGNAL).map(|s| s as i8 as i32).filter(|&dbm| dbm < 0);
+        let rate = info.nested(STA_INFO_TX_BITRATE).and_then(|r| r.u32(RATE_INFO_BITRATE32).or(r.u16(RATE_INFO_BITRATE).map(u32::from)));
+        Ok((signal, rate.map(|units| units * 100)))
     }
 
     /// Starts a scan, probing for `ssids` by name besides the wildcard

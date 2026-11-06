@@ -154,10 +154,35 @@ const SLOT_FILE: &str = "/etc/dwindle.slot";
 pub const MAIN_SLOT: &str = "main";
 
 pub fn uname_release() -> String {
+    uname(|uts| &uts.release)
+}
+
+/// The kernel's build, as `uname -v` has it: its number, options and date.
+pub fn uname_version() -> String {
+    uname(|uts| &uts.version)
+}
+
+fn uname(field: impl Fn(&libc::utsname) -> &[libc::c_char]) -> String {
     let mut uts: libc::utsname = unsafe { std::mem::zeroed() };
     unsafe { libc::uname(&mut uts) };
-    let bytes: Vec<u8> = uts.release.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
+    let bytes: Vec<u8> = field(&uts).iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// The load average over 1, 5 and 15 minutes, and how many processes there are.
+pub fn load() -> io::Result<(String, u32)> {
+    let text = std::fs::read_to_string("/proc/loadavg")?;
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let processes = words.get(3).and_then(|w| w.split_once('/')).and_then(|(_, all)| all.parse().ok());
+    match (words.get(..3), processes) {
+        (Some(load), Some(processes)) => Ok((load.join(" "), processes)),
+        _ => Err(io::Error::other(format!("/proc/loadavg: {text:?}"))),
+    }
+}
+
+/// How much entropy the kernel's pool has, in bits.
+pub fn entropy() -> io::Result<u32> {
+    std::fs::read_to_string("/proc/sys/kernel/random/entropy_avail")?.trim().parse().map_err(io::Error::other)
 }
 
 /// Where a slot's binary is.

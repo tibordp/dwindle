@@ -141,8 +141,8 @@ Not storage, but what dwindle hands to and reads from the kernel:
   With apps, to leave no SysV IPC: `kernel/shmall` (0), `kernel/msgmni` (0), `kernel/sem` (no arrays).
 - `/proc/meminfo`, `/proc/mounts`, `/proc/<pid>/comm`, `/proc/<pid>/fd` (who has
   a file open on the store), `/proc/self/exe`, `/proc/self/oom_score_adj`,
-  `/proc/iomem`, `/proc/interrupts`, `/proc/net/tcp`,
-  `/proc/eink/waveform/{source,human_version}`.
+  `/proc/iomem`, `/proc/interrupts`, `/proc/net/tcp`, `/proc/loadavg`, `/proc/net/if_inet6`
+  (IPv6 addresses, where the kernel has IPv6), `/proc/eink/waveform/{source,human_version}`.
 - Touch: `/sys/devices/platform/imx-i2c.1/i2c-1/1-0024/main_ttsp_core.cyttsp4_i2c_adapter/enable_grip_suppression`,
   written 0 once the touchscreen is open, as the controller otherwise reports a moving finger far
   less often.
@@ -159,7 +159,8 @@ Not storage, but what dwindle hands to and reads from the kernel:
   `/sys/devices/platform/imx-i2c.0/i2c-0/0-003c/max77696-leds.{0,1}/manual_mode`
   (the power light: 0 is green, 1 is amber).
 - Networking: `/sys/class/net/<if>` (`address`, `carrier`,
-  `statistics/*`), netlink sockets (route, generic/nl80211, uevents).
+  `statistics/*`: bytes, packets, errors and drops for the status page), netlink sockets
+  (route, generic/nl80211, uevents).
 - USB: `/sys/devices/platform/fsl-usb2-udc/gadget/gadget-lun0/file` (what the
   drive is backed by).
 - Firmware loading: `/sys<devpath>/{loading,data}`.

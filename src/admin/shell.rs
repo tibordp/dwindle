@@ -585,7 +585,8 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
 fn status() -> String {
     let read = |p: &str| fs::read_to_string(p).unwrap_or_default();
     let mut out = String::new();
-    let _ = writeln!(out, "dwindle {} (pid {})", env!("CARGO_PKG_VERSION"), std::process::id());
+    let _ = writeln!(out, "dwindle {} build {} (pid {})", env!("CARGO_PKG_VERSION"), crate::BUILD, std::process::id());
+    let _ = writeln!(out, "kernel {} {}", sys::uname_release(), sys::uname_version());
     let _ = writeln!(out, "clock {}", clock::format_local(clock::now()));
     let up = clock::since_boot().as_secs_f64();
     let _ = writeln!(out, "uptime {up:.1}s ({:.1}s asleep)", (up - sys::log::uptime()).max(0.0));

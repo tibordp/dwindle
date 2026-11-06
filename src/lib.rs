@@ -24,6 +24,9 @@
 //!
 //! `docs/architecture.md` has how it all fits together.
 
+/// The commit this was built from, with "-dirty" if the tree had changes that aren't in it.
+pub const BUILD: &str = env!("DWINDLE_BUILD");
+
 pub mod admin;
 #[cfg(feature = "apps")]
 pub mod api;

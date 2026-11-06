@@ -50,23 +50,25 @@ struct Status;
 struct View {
     tab: usize,
     facts: Vec<(&'static str, String)>,
-    /// What's gone wrong, of any length, under the rest.
+    /// What's too long for a row, under the rest: what's gone wrong, addresses.
     notes: Vec<String>,
     battery: Vec<history::Step>,
     log: Vec<String>,
+    /// The Wi-Fi link as last asked of the radio, which can't be waited for here.
+    link: Option<wifi::LinkDetails>,
 }
 
 impl View {
     fn read(&mut self) {
-        let tab = self.tab;
-        *self = View { tab, ..View::default() };
+        let (tab, link) = (self.tab, self.link.take());
+        *self = View { tab, link, ..View::default() };
         match tab {
             DEVICE => self.facts = device(),
             POWER => {
                 self.battery = battery_chart();
                 self.facts = power_facts();
             }
-            NETWORK => self.facts = network(),
+            NETWORK => (self.facts, self.notes) = network(self.link.as_ref()),
             SERVICES => (self.facts, self.notes) = services(),
             _ => self.log = recent_log(),
         }
@@ -122,6 +124,12 @@ fn next_change() -> impl Future<Output = ()> + Send + 'static {
 enum Msg {
     Look,
     Tab(usize),
+    Link(Option<wifi::LinkDetails>),
+}
+
+/// What's shown is read at once; only the Wi-Fi link's details come later, from the radio.
+fn ask_radio(tab: usize) -> Task<Msg> {
+    if tab == NETWORK { Task::future(async { Msg::Link(wifi::link().await) }) } else { Task::none() }
 }
 
 fn look() -> Task<Msg> {
@@ -136,7 +144,7 @@ impl Component for Status {
     fn mount(&self, view: &mut View) -> Task<Msg> {
         let next = look();
         view.read();
-        next
+        Task::batch([next, ask_radio(view.tab)])
     }
 
     fn update(&self, view: &mut View, msg: Msg) -> Update<Msg, Request> {
@@ -144,11 +152,18 @@ impl Component for Status {
             Msg::Look => {
                 let next = look();
                 view.read();
-                Update::task(next)
+                Update::task(Task::batch([next, ask_radio(view.tab)]))
             }
             Msg::Tab(tab) => {
                 view.tab = tab;
                 view.read();
+                Update::task(ask_radio(tab))
+            }
+            Msg::Link(link) => {
+                if view.link != link {
+                    view.link = link;
+                    view.read();
+                }
                 Update::none()
             }
         }
@@ -220,10 +235,14 @@ fn device() -> Vec<(&'static str, String)> {
     let asleep = up.saturating_sub(Duration::from_secs_f64(sys::log::uptime().max(0.0)));
     let mut rows = vec![
         ("Time", time),
-        ("Version", env!("CARGO_PKG_VERSION").to_owned()),
+        ("Version", format!("{}, build {}", env!("CARGO_PKG_VERSION"), crate::BUILD)),
+        ("Kernel", kernel(&sys::uname_release(), &sys::uname_version())),
         ("Up for", format!("{}, {} of it asleep", span(up), span(asleep))),
         ("CPU", power::cpufreq().map_or("unknown".to_owned(), |c| format!("{}, {} MHz", c.governor, c.current_khz / 1000))),
         ("Memory", sys::memory().map_or("unknown".to_owned(), |m| format!("{} of {} in use", size_text(m.used), size_text(m.total)))),
+        ("Load", sys::load().map_or("unknown".to_owned(), |(load, processes)| format!("{load}, {processes} processes"))),
+        ("Entropy", sys::entropy().map_or("unknown".to_owned(), |bits| format!("{bits} bits"))),
+        ("Root", sys::space(Path::new("/")).map_or("unknown".to_owned(), room)),
     ];
     if cfg!(feature = "persistence") {
         rows.push(("Internal", sys::space(Path::new("/var/local")).map_or("unknown".to_owned(), room)));
@@ -275,13 +294,43 @@ fn slept(sleep: Slept) -> String {
     }
 }
 
-fn network() -> Vec<(&'static str, String)> {
+/// The kernel by its release, build number and date: "3.0.35-lab126 #8, 1 Aug 2023" from
+/// `uname -v`'s "#8 PREEMPT Tue Aug 1 12:49:59 UTC 2023", or all of it if it's put otherwise.
+fn kernel(release: &str, version: &str) -> String {
+    let words: Vec<&str> = version.split_whitespace().collect();
+    match words.as_slice() {
+        [number, .., month, day, _time, _zone, year] if number.starts_with('#') => format!("{release} {number}, {day} {month} {year}"),
+        _ => format!("{release} {version}"),
+    }
+}
+
+/// What's gone through `name`, in and out, in bytes or in packets.
+fn traffic(name: &str, packets: bool) -> String {
+    net::traffic(name).map_or("none".to_owned(), |t| match packets {
+        false => format!("{} in, {} out", size_text(t.rx_bytes), size_text(t.tx_bytes)),
+        true => format!("{} in, {} out", t.rx_packets, t.tx_packets),
+    })
+}
+
+/// What's been lost on `name`, if anything has.
+fn losses(label: &str, name: &str) -> Option<String> {
+    let t = net::traffic(name)?;
+    let counts = [(t.rx_errors, "errors in"), (t.tx_errors, "errors out"), (t.rx_dropped, "dropped in"), (t.tx_dropped, "dropped out")];
+    let lost: Vec<String> = counts.iter().filter(|(n, _)| *n > 0).map(|(n, what)| format!("{n} {what}")).collect();
+    (!lost.is_empty()).then(|| format!("{label}: {}", lost.join(", ")))
+}
+
+fn network(link: Option<&wifi::LinkDetails>) -> (Vec<(&'static str, String)>, Vec<String>) {
     let mut rows = Vec::new();
+    let ipv6 = net::ipv6_addresses(wifi::IFNAME);
     #[cfg(not(feature = "persistence"))]
     rows.push(("SSH", format!("root@{}, password {}", net::KINDLE_IP, crate::admin::ssh::password())));
     let status = wifi::status();
     let (state, ssid, signal) = match &status {
-        wifi::Status::Connected { ssid, signal_dbm, .. } => ("connected".to_owned(), ssid.clone(), signal_dbm.map_or("unknown".to_owned(), |d| format!("{d} dBm"))),
+        wifi::Status::Connected { ssid, signal_dbm, .. } => {
+            let now = link.and_then(|l| l.signal_dbm).or(*signal_dbm);
+            ("connected".to_owned(), ssid.clone(), now.map_or("unknown".to_owned(), |d| format!("{d} dBm")))
+        }
         wifi::Status::Searching(ssid) | wifi::Status::Connecting(ssid) => (status.to_string(), ssid.clone(), "none".to_owned()),
         other => (other.to_string(), "none".to_owned(), "none".to_owned()),
     };
@@ -292,7 +341,23 @@ fn network() -> Vec<(&'static str, String)> {
         ("Wi-Fi", state),
         ("Network", ssid),
         ("Signal", signal),
+        ("Channel", link.map_or("none".to_owned(), |l| match wifi::channel(l.freq_mhz) {
+            Some(channel) => format!("{channel}, {} MHz", l.freq_mhz),
+            None => format!("{} MHz", l.freq_mhz),
+        })),
+        ("Bitrate", link.and_then(|l| l.bitrate_kbps).map_or("unknown".to_owned(), |kbps| format!("{:.1} Mbit/s", kbps as f32 / 1000.0))),
         ("Address", address(wifi::IFNAME)),
+        ("IPv6", match &ipv6 {
+            None => "not in this kernel".to_owned(),
+            Some(addresses) if addresses.is_empty() => "none".to_owned(),
+            Some(addresses) if addresses.len() == 1 => "1 address, below".to_owned(),
+            Some(addresses) => format!("{} addresses, below", addresses.len()),
+        }),
+        ("Router", link.and_then(|l| l.router).map_or("none".to_owned(), |r| r.to_string())),
+        ("DNS", link.filter(|l| !l.dns.is_empty()).map_or("none".to_owned(), |l| l.dns.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(", "))),
+        ("MAC", link.map_or_else(|| std::fs::read_to_string(format!("/sys/class/net/{}/address", wifi::IFNAME)).map_or("unknown".to_owned(), |m| m.trim().to_owned()), |l| l.mac.clone())),
+        ("Traffic", traffic(wifi::IFNAME, false)),
+        ("Packets", traffic(wifi::IFNAME, true)),
         ("Last failure", wifi::last_failure().unwrap_or_else(|| "none".to_owned())),
         ("USB", match mode {
             usb::Mode::Network => "network",
@@ -304,8 +369,14 @@ fn network() -> Vec<(&'static str, String)> {
         .to_owned()),
         ("USB address", address(net::USB_IF)),
         ("USB link", if net::usb_connected() { "up" } else { "down" }.to_owned()),
+        ("USB traffic", traffic(net::USB_IF, false)),
+        ("USB packets", traffic(net::USB_IF, true)),
+        ("Lost", {
+            let lost: Vec<String> = [losses("Wi-Fi", wifi::IFNAME), losses("USB", net::USB_IF)].into_iter().flatten().collect();
+            if lost.is_empty() { "nothing".to_owned() } else { lost.join("; ") }
+        }),
     ]);
-    rows
+    (rows, ipv6.unwrap_or_default().iter().map(|a| a.to_string()).collect())
 }
 
 fn services() -> (Vec<(&'static str, String)>, Vec<String>) {
@@ -367,6 +438,12 @@ mod tests {
     }
 
     #[test]
+    fn a_kernel_is_its_release_number_and_date() {
+        assert_eq!(kernel("3.0.35-lab126", "#8 PREEMPT Tue Aug 1 12:49:59 UTC 2023"), "3.0.35-lab126 #8, 1 Aug 2023");
+        assert_eq!(kernel("6.1.0", "something else"), "6.1.0 something else");
+    }
+
+    #[test]
     fn spans_read_in_the_units_that_suit_them() {
         assert_eq!(span(Duration::from_secs(12)), "12s");
         assert_eq!(span(Duration::from_secs(125)), "2m");
@@ -405,10 +482,14 @@ mod tests {
                 tab: DEVICE,
                 facts: rows(&[
                     ("Time", "2026-11-04 19:39 CET"),
-                    ("Version", "0.1.0"),
+                    ("Version", "0.1.0, build 736f581c2a-dirty"),
+                    ("Kernel", "3.0.35-lab126 #8, 1 Aug 2023"),
                     ("Up for", "1h 45m, 34m of it asleep"),
                     ("CPU", "ondemand, 396 MHz"),
                     ("Memory", "43.2 MB of 527 MB in use"),
+                    ("Load", "0.05 0.15 0.19, 65 processes"),
+                    ("Entropy", "3377 bits"),
+                    ("Root", "438 MB free of 470 MB"),
                     ("Internal", "41.0 MB free of 62.0 MB"),
                     ("Store", "1.12 GB free of 1.30 GB"),
                     ("Lid", "open"),
@@ -453,12 +534,24 @@ mod tests {
                     ("Wi-Fi", "connected"),
                     ("Network", "Home"),
                     ("Signal", "-58 dBm"),
+                    ("Channel", "6, 2437 MHz"),
+                    ("Bitrate", "65.0 Mbit/s"),
                     ("Address", "192.168.0.64"),
+                    ("IPv6", "2 addresses, below"),
+                    ("Router", "192.168.0.1"),
+                    ("DNS", "192.168.0.1"),
+                    ("MAC", "00:fc:8b:d2:25:52"),
+                    ("Traffic", "12.3 MB in, 1.20 MB out"),
+                    ("Packets", "10234 in, 2345 out"),
                     ("Last failure", "none"),
                     ("USB", "network"),
                     ("USB address", "192.168.15.244"),
                     ("USB link", "down"),
+                    ("USB traffic", "1.02 MB in, 3.40 MB out"),
+                    ("USB packets", "4120 in, 3980 out"),
+                    ("Lost", "Wi-Fi: 3 dropped in"),
                 ]),
+                notes: vec!["2a02:8084:2162:c580:2fc:8bff:fed2:2552".to_owned(), "fe80::2fc:8bff:fed2:2552".to_owned()],
                 ..View::default()
             },
         );
