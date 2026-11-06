@@ -32,6 +32,16 @@ cp /in/dwindle_buffer.c "$BUFFER"
 echo 'obj-m := dwindle_buffer.o' > "$BUFFER/Kbuild"
 make M="$BUFFER" KBUILD_MODPOST_WARN=1 modules > /tmp/buffer.log 2>&1 || { tail -20 /tmp/buffer.log; exit 1; }
 
+# Ours too: kexec, from what's in the tree but not built, with relocate_kernel.S as it is.
+KEXEC=/k/dwindle_kexec
+rm -rf "$KEXEC"
+mkdir "$KEXEC"
+cp /in/dwindle_kexec.c "$KEXEC/kexec.c"
+cp arch/arm/kernel/relocate_kernel.S "$KEXEC/"
+printf 'obj-m := dwindle_kexec.o\ndwindle_kexec-y := kexec.o relocate_kernel.o\n' > "$KEXEC/Kbuild"
+make M="$KEXEC" KBUILD_MODPOST_WARN=1 modules > /tmp/kexec.log 2>&1 || { tail -30 /tmp/kexec.log; exit 1; }
+grep -iE 'warning' /tmp/kexec.log || true
+
 # What's built, and what it's called in kernel/out.
 deliver() {
     arm-linux-gnueabi-readelf -p .modinfo "$1" | grep -q "vermagic=$VERMAGIC" || {
@@ -44,3 +54,4 @@ deliver() {
 }
 deliver drivers/usb/gadget/gadgetfs.ko gadgetfs-replies.ko
 deliver "$BUFFER/dwindle_buffer.ko" dwindle_buffer.ko
+deliver "$KEXEC/dwindle_kexec.ko" dwindle_kexec.ko

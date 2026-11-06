@@ -22,6 +22,16 @@ pub fn power_off(why: &str) -> ! {
     crate::sys::power_off()
 }
 
+/// Boots the kernel that's been loaded, and failing that, reboots.
+#[cfg(feature = "kexec")]
+pub fn kexec(why: &str) -> ! {
+    log!("starting another kernel: {why}");
+    before_leaving();
+    unsafe { libc::sync() };
+    let e = crate::sys::kexec::exec();
+    bail(&format!("couldn't start it: {e}"))
+}
+
 fn before_leaving() {
     crate::settings::flush();
     // The kernel log is gone after this; keep it for the post-mortem.

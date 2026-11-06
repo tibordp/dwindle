@@ -24,6 +24,9 @@ pub enum After {
     Nothing,
     Reboot,
     PowerOff,
+    /// Into the kernel that's been loaded.
+    #[cfg(feature = "kexec")]
+    Kexec,
     /// Suspend, waking after the given time or on the power button.
     Suspend(Option<Duration>),
 }
@@ -161,6 +164,13 @@ const HELP_CLEAN: &str = "  clean [--delete]    what stock and the jailbreak lef
 #[cfg(not(feature = "persistence"))]
 const HELP_CLEAN: &str = "";
 
+#[cfg(feature = "kexec")]
+const HELP_KEXEC: &str = "  kexec PATH [CMDLINE] boot the zImage at PATH in place of this kernel, straight into
+                      main with no shim, with this one's command line unless given one
+";
+#[cfg(not(feature = "kexec"))]
+const HELP_KEXEC: &str = "";
+
 const HELP_WORDS: &str = "
 Words are split at spaces; quote one that has them, as 'My Network' or
 \"My Network\" (from your machine: ssh kindle 'wifi join \"My Network\"').
@@ -169,7 +179,7 @@ starting with a space stays out of it), and the usual Ctrl keys edit.
 ";
 
 fn help() -> String {
-    format!("{HELP}{HELP_SSH}{HELP_CLEAN}{HELP_WORDS}")
+    format!("{HELP}{HELP_SSH}{HELP_CLEAN}{HELP_KEXEC}{HELP_WORDS}")
 }
 
 /// Every command, for completion; as in [`help`].
@@ -177,7 +187,10 @@ const COMMANDS: &[&str] = &[
     "app", "arm", "battery", "cat",
     #[cfg(feature = "persistence")]
     "clean",
-    "clipboard", "cpu", "date", "dmesg", "fetch", "help", "insmod", "install", "light", "log", "ls", "power",
+    "clipboard", "cpu", "date", "dmesg", "fetch", "help", "insmod", "install",
+    #[cfg(feature = "kexec")]
+    "kexec",
+    "light", "log", "ls", "power",
     "poweroff", "ps", "reboot", "rmmod", "screen", "services", "settings", 
     #[cfg(feature = "persistence")]
     "ssh",
@@ -230,6 +243,8 @@ pub(super) fn complete(words: &[String], partial: &str) -> Vec<String> {
         ["services"] => vec!["stop".into(), "start".into()],
         ["services", "stop" | "start"] => service::reports().iter().map(|r| r.name.to_string()).collect(),
         ["cat" | "ls" | "write"] | ["screen", "dump"] => return files(partial, Path::new("/")),
+        #[cfg(feature = "kexec")]
+        ["kexec"] => return files(partial, Path::new("/")),
         #[cfg(feature = "persistence")]
         ["clean"] => words(&["--delete"]),
         ["cpu"] => power::cpufreq().map(|f| f.governors).unwrap_or_default(),
@@ -522,6 +537,21 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
         },
         #[cfg(feature = "persistence")]
         "ssh" => Ok(ssh_command(&args, stdin).await),
+        #[cfg(feature = "kexec")]
+        "kexec" => match args.as_slice() {
+            [path, cmdline @ ..] => {
+                let path = path.to_string();
+                let cmdline = cmdline.join(" ");
+                blocking(move || {
+                    let cmdline = if cmdline.is_empty() { sys::kexec::command_line(&fs::read_to_string("/proc/cmdline")?, sys::MAIN_SLOT) } else { cmdline };
+                    let image = fs::read(&path)?;
+                    sys::kexec::load(&image, &cmdline)?;
+                    Ok(Output { after: After::Kexec, ..Output::ok(format!("starting {path}, {} bytes, with: {cmdline}\n", image.len())) })
+                })
+                .await
+            }
+            _ => Ok(Output::err("usage: kexec PATH [CMDLINE]\n".into())),
+        },
         "ps" => Ok(Output::ok(ps())),
         "services" => match args.as_slice() {
             [] => Ok(Output::ok(services())),

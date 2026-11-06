@@ -48,8 +48,7 @@ const REAP_WITHIN: Duration = Duration::from_secs(2);
 const BUFFER_MODULE: &str = "extra/dwindle_buffer.ko";
 /// Each open of this is a new buffer.
 const BUFFER_DEVICE: &str = "/dev/dwindle-buffer";
-/// Its device number, once the module's loaded.
-const BUFFER_DEVICE_NUMBER: &str = "/sys/class/misc/dwindle-buffer/dev";
+const BUFFER_DEVICE_NAME: &str = "dwindle-buffer";
 /// `_IO('D', 0)`, in `modules/dwindle_buffer.c`: how many bytes it is, said once.
 const BUFFER_SET_SIZE: libc::c_ulong = 0x4400;
 
@@ -377,21 +376,16 @@ fn user_for(name: &str, imports: &[&str]) -> process::User {
 /// Loads the module the first time an app needs a buffer, and makes its node, which the
 /// uevent for it may also be about to. So it's there as soon as the module is put on the disk.
 fn make_buffers_available() -> io::Result<()> {
-    if std::path::Path::new(BUFFER_DEVICE).exists() {
-        return Ok(());
-    }
-    let path = std::path::Path::new("/lib/modules").join(sys::uname_release()).join(BUFFER_MODULE);
-    let module = path.display();
-    sys::load_module(&path, "").map_err(|e| match e.kind() {
+    sys::misc_device(BUFFER_MODULE, BUFFER_DEVICE_NAME).map(|_| ()).map_err(|e| match e.kind() {
         io::ErrorKind::NotFound => io::Error::new(
             e.kind(),
-            format!("Apps in processes of their own need {module}, which isn't there. modules/README.md in dwindle's source says how to build it and put it there."),
+            format!(
+                "Apps in processes of their own need {}, which isn't there. modules/README.md in dwindle's source says how to build it and put it there.",
+                sys::module_path(BUFFER_MODULE).display()
+            ),
         ),
-        _ => io::Error::new(e.kind(), format!("{module}: {e}")),
-    })?;
-    let number = std::fs::read_to_string(BUFFER_DEVICE_NUMBER)?;
-    let (major, minor) = number.trim().split_once(':').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))).ok_or_else(|| io::Error::other(format!("{BUFFER_DEVICE_NUMBER}: {number:?}")))?;
-    sys::mknod(BUFFER_DEVICE, false, major, minor)
+        _ => e,
+    })
 }
 
 /// The sysctls that leave no SysV IPC to be had. Nothing here uses it, and what's made with it

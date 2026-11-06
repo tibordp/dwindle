@@ -46,6 +46,7 @@ feature, new or existing. If so, it has to manage without whatever's left out.
 | `apps` | Only its home page, the status page, settings and Wi-Fi, all in PID 1. No launcher or other apps, no processes or system API, no `dwindle_buffer` module, no user store, printing, VNC or HTTPS. |
 | `sleep` | It never suspends. |
 | `timezones` | Everything's UTC, and the tz database isn't in the binary. |
+| `kexec` | No `kexec` in the shell. |
 
 As a backstop, `scripts/kindle.sh build` fails if the recovery binary mentions
 `/var/local` or `authorized_keys`.

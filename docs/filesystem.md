@@ -90,7 +90,8 @@ Kernel modules loaded, relative to `/lib/modules/<release>`:
 - Ours, put there by hand (`modules/README.md`), and not loaded by recovery:
   `extra/dwindle_buffer.ko`, the first time an app in a process of its own starts, without
   which those apps don't start, and say why; and `extra/gadgetfs-replies.ko`, GadgetFS patched,
-  while the trackpad app has the USB port, without which it says so.
+  while the trackpad app has the USB port, without which it says so; and
+  `extra/dwindle_kexec.ko`, for the shell's `kexec`.
 - The shell's `insmod PATH` takes any path under it.
 
 ## `/var/local` (p3)
@@ -130,7 +131,7 @@ command and the stall watcher: USB controller registers, which they read
 and, to clear the NAK bits, write), `/dev/mmcblk0p3` (mounted),
 `/dev/root` (remounted), `/dev/mmcblk0p4` and `/dev/loop0` (the user store),
 `/dev/ttyGS0` (the serial console), `/dev/gadget/fsl-usb2-udc` and its endpoints
-(the trackpad app), `/dev/dwindle-buffer` (an app's pixels).
+(the trackpad app), `/dev/dwindle-buffer` (an app's pixels), `/dev/dwindle-kexec` (`kexec`).
 
 ## Kernel interfaces (`/proc`, `/sys`)
 

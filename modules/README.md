@@ -13,6 +13,7 @@ memory an app can map but not truncate, so `src/ui/child.rs` needs `dwindle_buff
 | `config-3.0.35-lab126` | the running kernel's config, from `/proc/config.gz` |
 | `gadgetfs-replies.patch` | our change to GadgetFS |
 | `dwindle_buffer.c` | memory for an app and PID 1 to share |
+| `dwindle_kexec.c` | kexec, for this kernel, which was built without it |
 
 Amazon's source isn't in this repository: it's 331 MB. `kernel/` is ignored by git, and
 holds it and what's built.
@@ -49,7 +50,7 @@ symbols of those on the device.
 
 ## Installing
 
-Both go on the root, beside stock's own, in `/lib/modules/3.0.35-lab126/extra`. Installing
+They go on the root, beside stock's own, in `/lib/modules/3.0.35-lab126/extra`. Installing
 dwindle doesn't replace them, and `clean` keeps them. dwindle's shell can put them there, and
 says the hash of what it wrote:
 
@@ -83,6 +84,49 @@ Only a shared mapping of the start of it works.
 
 `app check NAME` tries all of this from an app's user. The tests in Docker can't load it, so they
 use a file through `Buffer::in_file`.
+
+## `dwindle_kexec`
+
+The kernel has no kexec (`# CONFIG_KEXEC is not set`), but nothing kexec needs is missing from
+it, so a module can do it. It's `arch/arm/kernel/machine_kexec.c` and `relocate_kernel.S` from
+the same tree, the latter built as it is, with what isn't exported found through
+`kallsyms_lookup_name`: `setup_mm_for_reboot`, `cpu_v7_proc_fin`, `cpu_v7_reset` and
+`kernel_restart_prepare`. The CPU is single-core, so there are no others to stop.
+
+`/dev/dwindle-kexec` is root's, and needs `CAP_SYS_BOOT` as well. `LOAD` takes a zImage, a command
+line and where RAM is, and copies them into pages that aren't where they're going, with the
+indirection list `relocate_kernel.S` reads. `EXEC` shuts devices down as a reboot does, flushes
+and turns off the caches, L2 included, and jumps. It doesn't come back.
+
+The ATAGs are made again in the module, as `CONFIG_ATAGS_PROC` is off and nothing kept them:
+memory, the command line, and what the bootloader told this kernel, which Lab126 exports
+(`system_serial16`, `system_rev16`, the MAC and its secret, the Bluetooth MAC, `system_bootmode`
+and `system_postmode`, `system_post`, `ddr_mfgid`), along with `system_rev` and the serial.
+
+On the way it logs where it's got to, flushing the caches each time. Lab126's kernel keeps its
+log at a fixed place in RAM (`log_pos_goal=0x8fff0000`) and shows the last boot's in
+`/proc/printkbuf`, so how far it got can be read after a reset. The one attempt made without
+those flushes was the only one that hung, until the watchdog reset it 60 s later.
+
+The shell's `kexec PATH [CMDLINE]` loads it and goes down as for a reboot, ending in the jump.
+Unless given a command line, it passes on this kernel's with `panic=10 init=/sbin/dwindle.main`,
+so the new kernel runs main itself as PID 1, with no shim and nothing armed, and with its panic
+timeout set from the start. Should main die there, the reboot goes through U-Boot and the shim
+into recovery, as from any slot, and should the kernel not be able to run it, it runs
+`/sbin/init`, which is the shim. Recovery doesn't have it.
+
+The kernel it boots can be Amazon's own, from the eMMC before p1, or one built from the same
+tarball: Amazon's config, with `kernel/timeconst.pl` taught that Perl no longer takes
+`defined(@array)`, builds a kernel whose symbols are Amazon's but for the compiler's names for
+inlined copies, and whose addresses differ by Amazon's initramfs (`CONFIG_INITRAMFS_SOURCE` is
+empty in their config; theirs is linked in by hand). It isn't the same to the bit, as theirs was
+built with GCC 4.9.1 and this with Ubuntu's 4.9.3.
+
+One built with no initramfs at all skips Amazon's `recovery-util` too: the kernel mounts p1
+itself and runs what `init=` says. dwindle needs nothing from it, as it loads the panel's
+modules and serves the waveform (`/lib/firmware/dwindle/epdc.wrf.gz`) itself. From `kexec` to
+dwindle answering over SSH took 7 to 9 s like that, with Wi-Fi up 5 s into the new kernel,
+where a reboot through U-Boot took 21 s, with Wi-Fi up at 11 s.
 
 ## The patch
 

@@ -239,6 +239,13 @@ pub(super) fn after(what: After) {
                 tokio::task::spawn_blocking(|| service::shutdown(Exit::Reboot, "reboot requested from the shell"));
             });
         }
+        #[cfg(feature = "kexec")]
+        After::Kexec => {
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                tokio::task::spawn_blocking(|| service::shutdown(Exit::Kexec, "kexec requested from the shell"));
+            });
+        }
         After::PowerOff => {
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(500)).await;

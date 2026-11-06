@@ -42,6 +42,9 @@ enum Run {
 pub enum Exit {
     Reboot,
     PowerOff,
+    /// Into the kernel already loaded, which boots as a reboot would.
+    #[cfg(feature = "kexec")]
+    Kexec,
 }
 
 impl Exit {
@@ -51,6 +54,8 @@ impl Exit {
             Exit::PowerOff => "Powered off",
             Exit::Reboot if sys::armed() => "Restarting",
             Exit::Reboot => "Restarting into recovery",
+            #[cfg(feature = "kexec")]
+            Exit::Kexec => "Starting another kernel",
         }
     }
 }
@@ -439,6 +444,8 @@ pub fn shutdown(exit: Exit, why: &str) -> ! {
     match exit {
         Exit::Reboot => control::bail(why),
         Exit::PowerOff => control::power_off(why),
+        #[cfg(feature = "kexec")]
+        Exit::Kexec => control::kexec(why),
     }
 }
 
