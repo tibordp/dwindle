@@ -190,16 +190,10 @@ fn boot() {
         }
     }
 
-    // Before the coldplug, which makes its device node.
     #[cfg(feature = "apps")]
-    {
-        if let Err(e) = ui::child::load_buffer_module() {
-            log!("the buffer module: {e}");
-        }
-        for (name, value) in ui::child::NO_SYSV_IPC {
-            if let Err(e) = sys::sysctl(name, value) {
-                log!("sysctl {name}: {e}");
-            }
+    for (name, value) in ui::child::NO_SYSV_IPC {
+        if let Err(e) = sys::sysctl(name, value) {
+            log!("sysctl {name}: {e}");
         }
     }
 

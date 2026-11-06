@@ -85,7 +85,6 @@ impl Mode {
             Mode::Drive => Some(("kernel/drivers/usb/gadget/g_file_storage.ko", "g_file_storage", format!("file={DRIVE} {DRIVE_PARAMS}"))),
             Mode::Serial => Some(("kernel/drivers/usb/gadget/g_serial.ko", "g_serial", SERIAL_PARAMS.to_owned())),
             Mode::Charge => None,
-            // Not under the modules' directory, which joining leaves out for this.
             #[cfg(feature = "apps")]
             Mode::Hid => Some((gadgetfs::MODULE, gadgetfs::MODULE_NAME, String::new())),
             // Only an app can borrow the port, and recovery has none of those.
@@ -164,7 +163,8 @@ fn load(mode: Mode) -> io::Result<()> {
         }
     }
     if let Some((file, _, params)) = mode.gadget() {
-        sys::load_module(&dir.join(file), &params).map_err(|e| io::Error::new(e.kind(), format!("{file}: {e}")))?;
+        let path = dir.join(file);
+        sys::load_module(&path, &params).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
         log!("module {file}: loaded");
     }
     match mode {

@@ -43,11 +43,13 @@ const NICE: libc::c_int = 5;
 const STOP_WITHIN: Duration = Duration::from_secs(1);
 /// How long to wait to hear how something that's closed its socket ended.
 const REAP_WITHIN: Duration = Duration::from_secs(2);
-/// What makes the buffers, in here so that a slot has the one it was built with. Recovery
-/// has no apps, so neither this nor the need for it. See `modules/README.md`.
-const BUFFER_MODULE: &[u8] = include_bytes!("../../modules/dwindle_buffer.ko");
+/// What makes the buffers, under `/lib/modules/<release>`: ours, built against Amazon's source,
+/// and put on the root by hand. See `modules/README.md`. Recovery has no apps, so no need for it.
+const BUFFER_MODULE: &str = "extra/dwindle_buffer.ko";
 /// Each open of this is a new buffer.
 const BUFFER_DEVICE: &str = "/dev/dwindle-buffer";
+/// Its device number, once the module's loaded.
+const BUFFER_DEVICE_NUMBER: &str = "/sys/class/misc/dwindle-buffer/dev";
 /// `_IO('D', 0)`, in `modules/dwindle_buffer.c`: how many bytes it is, said once.
 const BUFFER_SET_SIZE: libc::c_ulong = 0x4400;
 
@@ -123,6 +125,7 @@ impl Buffer {
 
     /// A new one, which is what `fd` leads to.
     fn create(width: i32, height: i32) -> io::Result<(OwnedFd, Buffer)> {
+        make_buffers_available()?;
         let device = std::fs::OpenOptions::new().read(true).write(true).open(BUFFER_DEVICE)?;
         let fd = OwnedFd::from(device);
         check(unsafe { libc::ioctl(fd.as_raw_fd(), BUFFER_SET_SIZE as _, (width * height) as libc::c_ulong) })?;
@@ -371,9 +374,24 @@ fn user_for(name: &str, imports: &[&str]) -> process::User {
     process::User { uid: process::uid_of(name), groups }
 }
 
-/// Makes buffers available.
-pub fn load_buffer_module() -> io::Result<()> {
-    sys::load_module_image(BUFFER_MODULE, "")
+/// Loads the module the first time an app needs a buffer, and makes its node, which the
+/// uevent for it may also be about to. So it's there as soon as the module is put on the disk.
+fn make_buffers_available() -> io::Result<()> {
+    if std::path::Path::new(BUFFER_DEVICE).exists() {
+        return Ok(());
+    }
+    let path = std::path::Path::new("/lib/modules").join(sys::uname_release()).join(BUFFER_MODULE);
+    let module = path.display();
+    sys::load_module(&path, "").map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => io::Error::new(
+            e.kind(),
+            format!("Apps in processes of their own need {module}, which isn't there. modules/README.md in dwindle's source says how to build it and put it there."),
+        ),
+        _ => io::Error::new(e.kind(), format!("{module}: {e}")),
+    })?;
+    let number = std::fs::read_to_string(BUFFER_DEVICE_NUMBER)?;
+    let (major, minor) = number.trim().split_once(':').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))).ok_or_else(|| io::Error::other(format!("{BUFFER_DEVICE_NUMBER}: {number:?}")))?;
+    sys::mknod(BUFFER_DEVICE, false, major, minor)
 }
 
 /// The sysctls that leave no SysV IPC to be had. Nothing here uses it, and what's made with it
@@ -569,7 +587,7 @@ pub(super) async fn relay(who: Who, name: &'static str, imports: &'static [&'sta
     let Started { socket, api, buffer, pid, ended } = match start(name, imports, width, height) {
         Ok(started) => started,
         Err(e) => {
-            let _ = tx.send(Msg::Ended(layer, format!("couldn't start: {e}")));
+            let _ = tx.send(Msg::Ended { layer, why: e.to_string(), started: false });
             return;
         }
     };
@@ -594,7 +612,7 @@ pub(super) async fn relay(who: Who, name: &'static str, imports: &'static [&'sta
             _ => "closed its socket".to_owned(),
         };
         pid_shown.store(0, Ordering::SeqCst);
-        let _ = tx.send(Msg::Ended(layer, why));
+        let _ = tx.send(Msg::Ended { layer, why, started: true });
     });
     while let Some(i) = input.recv().await {
         if let Some(message) = input_to_message(i) {

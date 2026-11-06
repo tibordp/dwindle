@@ -3,7 +3,7 @@
 //! controller's file shows the device to the computer. Reading it then gives what the
 //! computer does, including the control requests the kernel leaves to us, each of which
 //! must be answered before the next read. Stock has no such module: it's built from
-//! Amazon's source for this kernel and kept on `/var/local`: see `modules/README.md`.
+//! Amazon's source for this kernel and put beside stock's by hand: see `modules/README.md`.
 //!
 //! The controller's driver can't send a control request's data once the request has
 //! been handed on, so ours is patched: whatever a computer can ask to read is given to
@@ -19,7 +19,8 @@ use std::time::Duration;
 
 use crate::sys;
 
-pub const MODULE: &str = "/var/local/dwindle/modules/gadgetfs-replies.ko";
+/// Under `/lib/modules/<release>`, as stock's are.
+pub const MODULE: &str = "extra/gadgetfs-replies.ko";
 pub const MODULE_NAME: &str = "gadgetfs";
 const MOUNT: &str = "/dev/gadget";
 /// What the controller's driver calls itself.

@@ -87,10 +87,11 @@ Kernel modules loaded, relative to `/lib/modules/<release>`:
 - Wi-Fi: `kernel/compat-wireless/net/wireless/cfg80211.ko`,
   `kernel/compat-wireless/drivers/net/wireless/ath/ath6kl/ath6kl_sdio.ko`
   (with `board_data_file=` pointing into `/opt/ar6k`).
+- Ours, put there by hand (`modules/README.md`), and not loaded by recovery:
+  `extra/dwindle_buffer.ko`, the first time an app in a process of its own starts, without
+  which those apps don't start, and say why; and `extra/gadgetfs-replies.ko`, GadgetFS patched,
+  while the trackpad app has the USB port, without which it says so.
 - The shell's `insmod PATH` takes any path under it.
-
-The main build also loads `dwindle_buffer`, from inside its own binary rather than from the
-disk, at boot: see [`modules/README.md`](../modules/README.md). Recovery doesn't.
 
 ## `/var/local` (p3)
 
@@ -106,7 +107,6 @@ user of its own (see [ui.md](ui.md)), and has `/var/local/apps/NAME`, mode 0700,
 | `boot.log.1` | renamed from `boot.log` at boot | the previous boot's log |
 | `dmesg.log` | before dwindle reboots or powers off | the kernel log, for the post-mortem |
 | `battery-history` (+ `.new`) | safe save, hourly while awake and before each sleep or shutdown | the battery's level over the last two days, for the status app |
-| `modules/gadgetfs-replies.ko` | never (put there by hand) | what the trackpad app needs, built from Amazon's source and patched (`modules/README.md`); stock doesn't have it |
 | `random-seed` (+ `.new`) | safe save at boot | entropy credited at the next boot |
 | `ssh_host_ed25519_key` (+ `.new`) | safe save, once, if missing or unreadable | the SSH host key |
 | `authorized_keys` | never (put there by hand) | SSH public keys, read on every login |

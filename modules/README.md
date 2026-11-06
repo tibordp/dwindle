@@ -13,7 +13,6 @@ memory an app can map but not truncate, so `src/ui/child.rs` needs `dwindle_buff
 | `config-3.0.35-lab126` | the running kernel's config, from `/proc/config.gz` |
 | `gadgetfs-replies.patch` | our change to GadgetFS |
 | `dwindle_buffer.c` | memory for an app and PID 1 to share |
-| `dwindle_buffer.ko` | that, built, and committed: it's in the main binary, and building that shouldn't take Amazon's source |
 
 Amazon's source isn't in this repository: it's 331 MB. `kernel/` is ignored by git, and
 holds it and what's built.
@@ -41,8 +40,7 @@ modules/build.sh
 
 The first run unpacks the kernel into the Docker volume `dwindle-kernel` and takes under a
 minute, even under emulation on an ARM Mac. It leaves `kernel/out/gadgetfs-replies.ko` and
-`kernel/out/dwindle_buffer.ko`, with a copy of the last in `modules/`, having checked that their
-vermagic is what the kernel asks for:
+`kernel/out/dwindle_buffer.ko`, having checked that their vermagic is what the kernel asks for:
 `3.0.35-lab126 preempt mod_unload ARMv7 p2v8`. That's the only check the kernel does:
 this config has neither `MODVERSIONS` nor module signing, so a module whose structures
 don't match would load and misbehave. Hence the same config and a like compiler.
@@ -51,17 +49,20 @@ symbols of those on the device.
 
 ## Installing
 
-`dwindle_buffer` needs no installing: `include_bytes!` puts it in the main binary, which
-loads it at boot. Recovery has no apps, so it doesn't have or load it.
-
-GadgetFS lives on `/var/local`, which isn't replaced by installing dwindle:
+Both go on the root, beside stock's own, in `/lib/modules/3.0.35-lab126/extra`. Installing
+dwindle doesn't replace them, and `clean` keeps them. dwindle's shell can put them there, and
+says the hash of what it wrote:
 
 ```sh
-scp kernel/out/gadgetfs-replies.ko root@192.168.0.64:/var/local/dwindle/modules/
+ssh root@192.168.0.64 install /lib/modules/3.0.35-lab126/extra/dwindle_buffer.ko < kernel/out/dwindle_buffer.ko
+ssh root@192.168.0.64 install /lib/modules/3.0.35-lab126/extra/gadgetfs-replies.ko < kernel/out/gadgetfs-replies.ko
 ```
 
-`scp` exits with 1 from dwindle's SFTP server even when it worked, so read the file back
-to be sure.
+Without `dwindle_buffer`, the apps in processes of their own don't start, and say so in
+place of the app. The ones in PID 1, like the launcher, Status, Settings and the trackpad,
+work as before, and so does the rest. It's loaded the first time an app needs it, so once
+it's there, Reopen on that page works with no reboot. Without `gadgetfs-replies`, the
+trackpad says it's missing. Recovery loads neither.
 
 ## `dwindle_buffer`
 

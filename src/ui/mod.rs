@@ -146,7 +146,7 @@ pub struct Shell {
     pub power: SystemLayer,
     /// What's shown in place of an app in front that stopped by itself, given what it's
     /// called.
-    pub stopped: fn(&'static str) -> Element<Request>,
+    pub stopped: fn(&'static str, Option<String>) -> Element<Request>,
     /// What asks which of these apps should have the file with this name.
     pub choosing: Chooser,
 }
@@ -452,7 +452,8 @@ enum Msg {
     OpenFile { from: &'static str, name: String, file: OwnedFd, reply: Reply<()> },
     /// The process of the app on this layer has ended, and this is how.
     #[cfg_attr(not(feature = "apps"), allow(dead_code))]
-    Ended(LayerId, String),
+    /// An app in a process of its own has gone, or `started` never got going, and `why`.
+    Ended { layer: LayerId, why: String, started: bool },
 }
 
 static TX: OnceLock<Sender<Msg>> = OnceLock::new();
@@ -728,7 +729,7 @@ struct Host {
     sheet: Overlay,
     power: Overlay,
     edge: TopEdge,
-    stopped: fn(&'static str) -> Element<Request>,
+    stopped: fn(&'static str, Option<String>) -> Element<Request>,
     chooser: Chooser,
     choosing: Option<Choosing>,
     /// The apps to go back to, the last being the app that opened what's in front. They
@@ -966,17 +967,18 @@ impl Host {
                 self.c.release(now);
             }
             Msg::OpenFile { from, name, file, reply } => self.open_file(from, name, file, reply, now),
-            Msg::Ended(id, why) => {
+            Msg::Ended { layer: id, why, started } => {
                 // One that was stopped is gone from here already.
                 if let Some(i) = self.apps.iter().position(|s| s.layer.as_ref().is_some_and(|l| l.id == id)) {
-                    log!("ui: {} stopped by itself: {why}", self.apps[i].app.name);
+                    let how = if started { "stopped by itself" } else { "couldn't start" };
+                    log!("ui: {} {how}: {why}", self.apps[i].app.name);
                     self.apps[i].layer = None;
                     // It won't be painting whatever was being waited on.
                     self.c.arrived(id);
                     self.c.remove_layer(id, Kind::Full);
                     if i == self.front {
                         self.hide_keyboard();
-                        self.show_stopped(now);
+                        self.show_stopped((!started).then_some(why), now);
                     }
                 }
             }
@@ -984,12 +986,13 @@ impl Host {
     }
 
     /// Puts what says the app in front stopped where it was.
-    fn show_stopped(&mut self, now: Duration) {
+    /// `not_started` is why, for one that never got going.
+    fn show_stopped(&mut self, not_started: Option<String>, now: Duration) {
         let screen = self.c.screen();
         let (id, surface) = self.c.add_layer(screen, 0);
         let (input, rx) = tmpsc::unbounded_channel();
         let slot = &mut self.apps[self.front];
-        run_here(&self.runtime, Who::App(id), (self.stopped)(slot.app.label), surface, rx, true, self.tx.clone(), |r| Some(Msg::System(r)));
+        run_here(&self.runtime, Who::App(id), (self.stopped)(slot.app.label, not_started), surface, rx, true, self.tx.clone(), |r| Some(Msg::System(r)));
         slot.layer = Some(Layer { id, input, pid: Arc::default() });
         slot.stopped = true;
         self.c.set_visible(id, true, Kind::Full);

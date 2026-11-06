@@ -502,7 +502,8 @@ and on a file that also lets it truncate: PID 1 would then get a SIGBUS reading 
 dying reboots the device. This kernel doesn't have memfd seals to stop that. What the module
 gives isn't a file, so there's nothing to truncate, grow or write to, and all its pages are there
 for as long as anything has it open. Only root can open it, and PID 1 says its size before an
-app sees it, so an app can't get more.
+app sees it, so an app can't get more. It's under `/lib/modules`, put there by hand, and
+without it these apps say they can't start, with where it goes, and the rest carries on.
 
 **PID 1 doesn't trust what it's told.** Bad lengths and bytes that don't decode get an app killed
 on the spot, and `Open` only works for names in the table.
