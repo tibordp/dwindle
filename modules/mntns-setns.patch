@@ -1,0 +1,107 @@
+setns() for the mount namespace, from 3.8's 8823c079 ("vfs: Add setns support for the mount
+namespace"), for 3.0: /proc/PID/ns/mnt, which setns() takes. 3.0 has the syscall and the
+directory already, with entries only for the namespaces our config leaves out. There's no user
+namespace to check against, and the namespace's root is a vfsmount.
+
+diff -ru a/fs/namespace.c b/fs/namespace.c
+--- a/fs/namespace.c
++++ b/fs/namespace.c
+@@ -30,6 +30,7 @@
+ #include <linux/log2.h>
+ #include <linux/idr.h>
+ #include <linux/fs_struct.h>
++#include <linux/proc_fs.h>
+ #include <linux/fsnotify.h>
+ #include <asm/uaccess.h>
+ #include <asm/unistd.h>
+@@ -2728,3 +2729,68 @@
+ {
+ 	return check_mnt(mnt);
+ }
++
++/*
++ * setns() for the mount namespace, from 3.8's 8823c079 ("vfs: Add setns support for the mount
++ * namespace"), for 3.0: there's no user namespace to check against, and the root is a vfsmount.
++ */
++static void *mntns_get(struct task_struct *task)
++{
++	struct mnt_namespace *ns = NULL;
++	struct nsproxy *nsproxy;
++
++	rcu_read_lock();
++	nsproxy = task_nsproxy(task);
++	if (nsproxy) {
++		ns = nsproxy->mnt_ns;
++		get_mnt_ns(ns);
++	}
++	rcu_read_unlock();
++
++	return ns;
++}
++
++static void mntns_put(void *ns)
++{
++	put_mnt_ns(ns);
++}
++
++static int mntns_install(struct nsproxy *nsproxy, void *ns)
++{
++	struct fs_struct *fs = current->fs;
++	struct mnt_namespace *mnt_ns = ns;
++	struct path root;
++
++	if (!capable(CAP_SYS_ADMIN) || !capable(CAP_SYS_CHROOT))
++		return -EPERM;
++
++	/* Threads sharing a root and working directory would be split between namespaces. */
++	if (fs->users != 1)
++		return -EINVAL;
++
++	get_mnt_ns(mnt_ns);
++	put_mnt_ns(nsproxy->mnt_ns);
++	nsproxy->mnt_ns = mnt_ns;
++
++	/* Find the root */
++	root.mnt = mnt_ns->root;
++	root.dentry = mnt_ns->root->mnt_root;
++	path_get(&root);
++	while (d_mountpoint(root.dentry) && follow_down_one(&root))
++		;
++
++	/* Update the pwd and root */
++	set_fs_pwd(fs, &root);
++	set_fs_root(fs, &root);
++
++	path_put(&root);
++	return 0;
++}
++
++const struct proc_ns_operations mntns_operations = {
++	.name		= "mnt",
++	.type		= CLONE_NEWNS,
++	.get		= mntns_get,
++	.put		= mntns_put,
++	.install	= mntns_install,
++};
+diff -ru a/fs/proc/namespaces.c b/fs/proc/namespaces.c
+--- a/fs/proc/namespaces.c
++++ b/fs/proc/namespaces.c
+@@ -16,6 +16,7 @@
+ 
+ 
+ static const struct proc_ns_operations *ns_entries[] = {
++	&mntns_operations,
+ #ifdef CONFIG_NET_NS
+ 	&netns_operations,
+ #endif
+diff -ru a/include/linux/proc_fs.h b/include/linux/proc_fs.h
+--- a/include/linux/proc_fs.h
++++ b/include/linux/proc_fs.h
+@@ -251,6 +251,7 @@
+ extern const struct proc_ns_operations netns_operations;
+ extern const struct proc_ns_operations utsns_operations;
+ extern const struct proc_ns_operations ipcns_operations;
++extern const struct proc_ns_operations mntns_operations;
+ 
+ union proc_op {
+ 	int (*proc_get_link)(struct inode *, struct path *);

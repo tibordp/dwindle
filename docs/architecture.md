@@ -113,8 +113,9 @@ These are the decisions the rest follows from. Change one knowingly.
                        └─ otherwise, or if that won't run: exec /sbin/dwindle.recovery
 ```
 
-**Our kernel** is Amazon's, built from their tarball with IPv6 (`modules/kernel.config`) and no
-initramfs, and booted from theirs through our `dwindle_kexec` module (see
+**Our kernel** is Amazon's, built from their tarball with IPv6, cgroups v1 (the freezer and CPU
+accounting) and `setns` for mount namespaces (`modules/kernel.config`, `modules/mntns-setns.patch`),
+and no initramfs, and booted from theirs through our `dwindle_kexec` module (see
 [modules/README.md](../modules/README.md)). Main does that first, unless `uname -v` says it's
 already running on ours, or this boot came from a kexec already (`init=` on the command line).
 Recovery never does: it stays on Amazon's kernel, with IPv4 only. Should ours not come up, the

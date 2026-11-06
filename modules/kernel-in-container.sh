@@ -8,6 +8,8 @@ fi
 cd /k/full
 # Perl since 5.22 refuses defined(@array); this changes nothing in what's built.
 sed -i 's/defined(@\(val\))/@\1/' kernel/timeconst.pl
+# setns() for the mount namespace, once: the tree stays between builds.
+grep -q mntns_operations fs/proc/namespaces.c || patch -p1 < /in/mntns-setns.patch
 # Amazon's config, with ours over it: what's set in both is ours.
 grep -v -E "^(# )?($(grep -o -E 'CONFIG_[A-Z0-9_]+' /in/kernel.config | paste -sd '|'))[ =]" /in/config-3.0.35-lab126 > .config
 cat /in/kernel.config >> .config

@@ -16,6 +16,7 @@ memory an app can map but not truncate, so `src/ui/child.rs` needs `dwindle_buff
 | `dwindle_kexec.c` | kexec, for this kernel, which was built without it |
 | `build-kernel.sh` | builds our kernel; `kernel-in-container.sh` is its inside |
 | `kernel.config` | what our kernel changes in Amazon's config |
+| `mntns-setns.patch` | our kernel's one change to Amazon's source |
 
 Amazon's source isn't in this repository: it's 331 MB. `kernel/` is ignored by git, and
 holds it and what's built.
@@ -123,8 +124,19 @@ into recovery, as from any slot, and should the kernel not be able to run it, it
 
 `modules/build-kernel.sh` builds it, in a tree of its own in the same Docker volume, and leaves
 it in `kernel/out/zImage`. It's Amazon's config with `kernel.config` over it: IPv6, with none of
-its tunnels, as those change `MAX_HEADER`, which stock's modules were built with, and no
-initramfs. The release stays `3.0.35-lab126`, which every module's vermagic has to match, so it's
+its tunnels, as those change `MAX_HEADER`, which stock's modules were built with; cgroups v1 with
+the freezer and CPU accounting only; and no initramfs. The cgroup fields come near the end of
+`task_struct`, after anything a driver reaches; the scheduler's, memory's and cpusets' controllers
+would change structures before them, and are left out.
+
+`mntns-setns.patch` gives `setns()` the mount namespace, as 3.8 did (upstream's 8823c079): 3.0
+has the syscall and `/proc/PID/ns`, but only for the net, UTS and IPC namespaces, which the config
+leaves out. With it, a process can be started in another's mount namespace, through
+`/proc/PID/ns/mnt`, rather than forked from one already there. It changes no structure. On
+dwindle-black, a namespace whose root was a loop-mounted ext3 image `pivot_root`ed into was
+joined from outside, stayed up while any process was in it, and went with the last one, the loop
+device letting go of the image by itself and leaving it clean; the frozen state of a cgroup
+held across a suspend. The release stays `3.0.35-lab126`, which every module's vermagic has to match, so it's
 told apart by its build: `uname -v` is `#1 PREEMPT dwindle <commit>`, the commit being dwindle's,
 `-dirty` if the tree had changes, and `/proc/version` says `dwindle@kindle`.
 
