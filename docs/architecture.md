@@ -107,8 +107,18 @@ These are the decisions the rest follows from. Change one knowingly.
              └─ kinit mounts p1 read-only, runs /sbin/init
                   └─ the shim (crates/shim)
                        ├─ /etc/dwindle.slot names a slot: delete the file, sync, exec it
+                       │    └─ main, on Amazon's kernel, with /boot/zImage there: kexec into
+                       │       ours, before anything's loaded, with init= the same slot
+                       │         └─ our kernel mounts p1 itself, runs the slot as PID 1
                        └─ otherwise, or if that won't run: exec /sbin/dwindle.recovery
 ```
+
+**Our kernel** is Amazon's, built from their tarball with IPv6 (`modules/kernel.config`) and no
+initramfs, and booted from theirs through our `dwindle_kexec` module (see
+[modules/README.md](../modules/README.md)). Main does that first, unless `uname -v` says it's
+already running on ours, or this boot came from a kexec already (`init=` on the command line).
+Recovery never does: it stays on Amazon's kernel, with IPv4 only. Should ours not come up, the
+next boot goes through U-Boot and the shim into recovery, as when a slot dies.
 
 The first three are Amazon's and stay untouched, along with everything on the disk before
 p1, without which the panel can't show anything. The boot chain's detail is in

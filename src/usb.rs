@@ -494,6 +494,20 @@ fn swap(port: &Port, was: Mode, want: Mode) -> io::Result<()> {
 /// The USB side of sleeping. The kernel refuses to suspend while attached to a USB host,
 /// so with USB power present the stack is unloaded until the user is back: the host sees
 /// the Kindle unplugged meanwhile, quiet wakes included.
+/// Takes the whole of USB down, cable detection too, for another kernel to bring up from
+/// nothing: the controller's driver doesn't leave it in a state to be started from.
+#[cfg(feature = "kexec")]
+pub fn let_go_for_kexec() {
+    let _port = port();
+    if let Err(e) = unload(loaded()) {
+        log!("usb: {e}");
+    }
+    let (_, otg) = STACK[0];
+    if let Err(e) = sys::unload_module(otg) {
+        log!("module {otg}: unload: {e}");
+    }
+}
+
 #[derive(Default)]
 pub struct Sleep;
 

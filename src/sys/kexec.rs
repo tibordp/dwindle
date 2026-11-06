@@ -5,10 +5,14 @@
 use std::io;
 use std::os::fd::AsRawFd;
 
-use crate::sys;
+use crate::{log, sys};
 
 /// Under `/lib/modules/<release>`.
 const MODULE: &str = "extra/dwindle_kexec.ko";
+/// Ours, built by `modules/build-kernel.sh`, which main boots into in place of Amazon's.
+pub const KERNEL: &str = "/boot/zImage";
+/// What `uname -v` has in it on ours, as its build says: "#1 PREEMPT dwindle <commit>".
+pub const OURS: &str = "dwindle";
 const DEVICE: &str = "dwindle-kexec";
 
 /// `struct dwindle_kexec_load`, in `modules/dwindle_kexec.c`.
@@ -50,6 +54,39 @@ pub fn command_line(current: &str, slot: &str) -> String {
     let (panic, init) = (format!("panic={PANIC}"), format!("init={}", sys::slot_path(slot)));
     words.extend([panic.as_str(), init.as_str()]);
     words.join(" ")
+}
+
+/// Boots our kernel in place of this one, unless this is it, at boot before anything's been
+/// brought up, with the slot this was started as running itself as PID 1. Comes back only if
+/// it can't, and the boot then carries on here.
+///
+/// Also not if this boot came from a kexec already, whatever kernel it's on, as a kernel at
+/// [`KERNEL`] that isn't ours would otherwise go round and round. Should ours not come up, the
+/// next boot goes through U-Boot and the shim into recovery, from where it can be fixed.
+pub fn into_ours() {
+    if sys::uname_version().contains(OURS) {
+        return;
+    }
+    let cmdline = match std::fs::read_to_string("/proc/cmdline") {
+        Ok(cmdline) => cmdline,
+        Err(e) => return log!("kexec: /proc/cmdline: {e}"),
+    };
+    if cmdline.split_whitespace().any(|w| w.starts_with("init=")) {
+        return log!("kexec: this boot came from one, so not again");
+    }
+    let image = match std::fs::read(KERNEL) {
+        Ok(image) => image,
+        Err(e) => return log!("kexec: {KERNEL}: {e}; staying on this kernel"),
+    };
+    let exe = std::env::current_exe().ok();
+    let slot = exe.as_ref().and_then(|p| p.to_str()?.strip_prefix("/sbin/dwindle.").map(str::to_owned)).unwrap_or_else(|| sys::MAIN_SLOT.to_owned());
+    let cmdline = command_line(&cmdline, &slot);
+    if let Err(e) = load(&image, &cmdline) {
+        return log!("kexec: loading {KERNEL}: {e}; staying on this kernel");
+    }
+    log!("kexec: into {KERNEL}, {} bytes, as {slot}", image.len());
+    unsafe { libc::sync() };
+    log!("kexec: {}; staying on this kernel", exec());
 }
 
 /// Gets `image`, a zImage, ready to boot with `cmdline`.

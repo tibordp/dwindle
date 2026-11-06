@@ -199,6 +199,9 @@ fn boot() {
 
     devices::coldplug();
     sys::log::attach_kmsg();
+    // First, as the kernel it leads to brings everything up again. See sys::kexec.
+    #[cfg(feature = "kexec")]
+    sys::kexec::into_ours();
 
     #[cfg(feature = "persistence")]
     match sys::mount("/dev/mmcblk0p3", "/var/local", "ext3", libc::MS_NOATIME, None) {

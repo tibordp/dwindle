@@ -57,6 +57,7 @@ Read-only except where marked; *rw* means written inside
 | Path | Use |
 |---|---|
 | `/sbin/init` | the boot shim (`crates/shim` in this repo): boots a slot once if one is armed, else recovery |
+| `/boot/zImage` | our kernel, from `modules/build-kernel.sh`; *rw*: `install /boot/zImage`. Main kexecs into it at boot |
 | `/sbin/init.orig` | stock's init script, as it was found, for `scripts/kindle.sh uninstall`, until `clean` |
 | `/sbin/dwindle.main` | the main build; *rw*: `install` writes `.new` beside it and renames it over |
 | `/sbin/dwindle.recovery` | the recovery build; *rw*: `install recovery` |

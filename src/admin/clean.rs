@@ -26,6 +26,7 @@ const KEEP: &[&str] = &[
     "/etc/resolv.conf",
     "/etc/services",
     // What boots, and what the kernel asks for.
+    "/boot",
     "/etc/dwindle.slot",
     "/lib/firmware",
     "/lib/modules",

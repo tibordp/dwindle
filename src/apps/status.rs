@@ -299,6 +299,8 @@ fn slept(sleep: Slept) -> String {
 fn kernel(release: &str, version: &str) -> String {
     let words: Vec<&str> = version.split_whitespace().collect();
     match words.as_slice() {
+        // Ours: "#1 PREEMPT dwindle <commit>".
+        [number, .., ours, commit] if *ours == "dwindle" => format!("{release} {number}, dwindle {commit}"),
         [number, .., month, day, _time, _zone, year] if number.starts_with('#') => format!("{release} {number}, {day} {month} {year}"),
         _ => format!("{release} {version}"),
     }
@@ -440,6 +442,7 @@ mod tests {
     #[test]
     fn a_kernel_is_its_release_number_and_date() {
         assert_eq!(kernel("3.0.35-lab126", "#8 PREEMPT Tue Aug 1 12:49:59 UTC 2023"), "3.0.35-lab126 #8, 1 Aug 2023");
+        assert_eq!(kernel("3.0.35-lab126", "#1 PREEMPT dwindle be0eea0072"), "3.0.35-lab126 #1, dwindle be0eea0072");
         assert_eq!(kernel("6.1.0", "something else"), "6.1.0 something else");
     }
 

@@ -14,6 +14,8 @@ memory an app can map but not truncate, so `src/ui/child.rs` needs `dwindle_buff
 | `gadgetfs-replies.patch` | our change to GadgetFS |
 | `dwindle_buffer.c` | memory for an app and PID 1 to share |
 | `dwindle_kexec.c` | kexec, for this kernel, which was built without it |
+| `build-kernel.sh` | builds our kernel; `kernel-in-container.sh` is its inside |
+| `kernel.config` | what our kernel changes in Amazon's config |
 
 Amazon's source isn't in this repository: it's 331 MB. `kernel/` is ignored by git, and
 holds it and what's built.
@@ -108,15 +110,38 @@ log at a fixed place in RAM (`log_pos_goal=0x8fff0000`) and shows the last boot'
 `/proc/printkbuf`, so how far it got can be read after a reset. The one attempt made without
 those flushes was the only one that hung, until the watchdog reset it 60 s later.
 
-The shell's `kexec PATH [CMDLINE]` loads it and goes down as for a reboot, ending in the jump.
+The shell's `kexec PATH [CMDLINE]` loads it and goes down as for a reboot, ending in the jump,
+with all of USB unloaded first, cable detection included, as before a sleep, so that the new
+kernel's drivers start the controller from nothing.
 Unless given a command line, it passes on this kernel's with `panic=10 init=/sbin/dwindle.main`,
 so the new kernel runs main itself as PID 1, with no shim and nothing armed, and with its panic
 timeout set from the start. Should main die there, the reboot goes through U-Boot and the shim
 into recovery, as from any slot, and should the kernel not be able to run it, it runs
 `/sbin/init`, which is the shim. Recovery doesn't have it.
 
-The kernel it boots can be Amazon's own, from the eMMC before p1, or one built from the same
-tarball: Amazon's config, with `kernel/timeconst.pl` taught that Perl no longer takes
+## Our kernel
+
+`modules/build-kernel.sh` builds it, in a tree of its own in the same Docker volume, and leaves
+it in `kernel/out/zImage`. It's Amazon's config with `kernel.config` over it: IPv6, with none of
+its tunnels, as those change `MAX_HEADER`, which stock's modules were built with, and no
+initramfs. The release stays `3.0.35-lab126`, which every module's vermagic has to match, so it's
+told apart by its build: `uname -v` is `#1 PREEMPT dwindle <commit>`, the commit being dwindle's,
+`-dirty` if the tree had changes, and `/proc/version` says `dwindle@kindle`.
+
+It goes on the root, where installing dwindle doesn't replace it:
+
+```sh
+ssh root@192.168.0.64 install /boot/zImage < kernel/out/zImage
+```
+
+Main kexecs into it as the first thing it does at boot: from a cold boot, our kernel was up over
+SSH 20 to 22 s after `reboot`, against 17 to 21 for Amazon's. Stock's Wi-Fi modules work with it,
+though their source isn't in the tarball, as the netlink sockets they reach through inline
+helpers come before what IPv6 adds to `struct net`. So does all the hardware tried: USB in every
+mode, Trackpad, sleep and waking by the alarm or the button, touch, the panel and the light.
+
+Any kernel can be booted by hand with the shell's `kexec`, Amazon's own included, from the eMMC
+before p1, or one built from the same tarball: Amazon's config, with `kernel/timeconst.pl` taught that Perl no longer takes
 `defined(@array)`, builds a kernel whose symbols are Amazon's but for the compiler's names for
 inlined copies, and whose addresses differ by Amazon's initramfs (`CONFIG_INITRAMFS_SOURCE` is
 empty in their config; theirs is linked in by hand). It isn't the same to the bit, as theirs was

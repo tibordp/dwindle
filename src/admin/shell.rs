@@ -1036,20 +1036,24 @@ async fn wifi_command(args: &[&str], stdin: &[u8]) -> Output {
 }
 
 fn install(target: &str, image: &[u8]) -> Output {
-    // A 32-bit little-endian ARM ELF executable.
+    // A 32-bit little-endian ARM ELF executable, or an ARM zImage, whose magic is 0x24 in.
     let elf_ok = image.len() > 4096
         && image.starts_with(b"\x7fELF")
         && image[4] == 1
         && image[5] == 1
         && u16::from_le_bytes([image[18], image[19]]) == 40;
-    if !elf_ok {
-        return Output::err(format!("install: {} bytes on stdin is not an ARM ELF executable\n", image.len()));
+    let zimage_ok = image.len() > 4096 && image[0x24..0x28] == 0x016f_2818u32.to_le_bytes();
+    if !elf_ok && !zimage_ok {
+        return Output::err(format!("install: {} bytes on stdin is neither an ARM ELF executable nor a zImage\n", image.len()));
     }
     if image.len() > MAX_INSTALL {
         return Output::err(format!("install: {} bytes is too large\n", image.len()));
     }
     let digest: String = Sha256::digest(image).iter().map(|b| format!("{b:02x}")).collect();
     let result = sys::with_writable_root(|| {
+        if let Some(folder) = Path::new(target).parent() {
+            fs::create_dir_all(folder)?;
+        }
         let new = format!("{target}.new");
         let mut file = fs::File::create(&new)?;
         file.write_all(image)?;

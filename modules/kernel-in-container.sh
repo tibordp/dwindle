@@ -1,0 +1,23 @@
+# The inside of modules/build-kernel.sh. A tree of its own, so that the modules' isn't touched.
+set -e
+if [ ! -d /k/full ]; then
+    echo "unpacking..."
+    mkdir /k/full
+    tar xzOf /archive.tar.gz gplrelease/linux-3.0.35.tar.gz | tar xz -C /k/full
+fi
+cd /k/full
+# Perl since 5.22 refuses defined(@array); this changes nothing in what's built.
+sed -i 's/defined(@\(val\))/@\1/' kernel/timeconst.pl
+# Amazon's config, with ours over it: what's set in both is ours.
+grep -v -E "^(# )?($(grep -o -E 'CONFIG_[A-Z0-9_]+' /in/kernel.config | paste -sd '|'))[ =]" /in/config-3.0.35-lab126 > .config
+cat /in/kernel.config >> .config
+yes "" | make oldconfig > /tmp/oldconfig.log 2>&1 || { tail -20 /tmp/oldconfig.log; exit 1; }
+for option in $(grep -o -E '^CONFIG_[A-Z0-9_]+=[^ ]*' /in/kernel.config); do
+    grep -q -x "$option" .config || { echo "$option didn't stay set" >&2; exit 1; }
+done
+# How uname -v tells it's ours: "#1 PREEMPT dwindle <commit>".
+export KBUILD_BUILD_USER=dwindle KBUILD_BUILD_HOST=kindle KBUILD_BUILD_VERSION=1 KBUILD_BUILD_TIMESTAMP="dwindle $BUILD"
+# Emulated make now and then loses track of a child; it carries on from where it was.
+for try in 1 2 3; do make -j"$(nproc)" zImage > /tmp/kernel.log 2>&1 && break; done || { tail -30 /tmp/kernel.log; exit 1; }
+cp arch/arm/boot/zImage /out/zImage
+strings vmlinux | grep -m1 'Linux version'

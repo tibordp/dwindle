@@ -445,7 +445,10 @@ pub fn shutdown(exit: Exit, why: &str) -> ! {
         Exit::Reboot => control::bail(why),
         Exit::PowerOff => control::power_off(why),
         #[cfg(feature = "kexec")]
-        Exit::Kexec => control::kexec(why),
+        Exit::Kexec => {
+            crate::usb::let_go_for_kexec();
+            control::kexec(why)
+        }
     }
 }
 

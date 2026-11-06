@@ -57,14 +57,10 @@ in any order, and being here doesn't mean it's decided.
 
 ## The kernel
 
-- **IPv6:** a kernel from Amazon's tarball with `CONFIG_IPV6=y`, and no tunnels, boots through
-  `kexec`, gets a link-local and a global address on Wi-Fi, and answers pings. The stock Wi-Fi
-  modules work with it, though their source isn't in the tarball. Built with no initramfs and
-  run with `init=/sbin/dwindle.main`, it's up in 7 to 9 s. Left: main kexecing into it first
-  thing at every boot, from a kernel kept on the root, but not recovery, which stays on Amazon's
-  kernel; trying sleep, USB and the rest on it first; the build of it kept in `modules/`; dwindle's services listening on IPv6, mDNS's AAAA records
-  and DNS asking for them; whether a default route comes from the router; privacy addresses
-  (`CONFIG_IPV6_PRIVACY` is off, so the address carries the MAC).
+- **IPv6 in dwindle:** our kernel has it, and gets a link-local and a global address on Wi-Fi.
+  Left: dwindle's services listening on IPv6, mDNS's AAAA records and DNS asking for them; whether
+  a default route comes from the router; privacy addresses (`CONFIG_IPV6_PRIVACY` is off, so the
+  address carries the MAC).
 - **Bit for bit:** Amazon's kernel built with GCC 4.9.1 and their build strings, to show that
   what's booted is theirs but for what's changed.
 
