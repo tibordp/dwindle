@@ -144,6 +144,9 @@ impl<O: 'static> Ui<O> {
     /// Tells the tree its [`Phase`] has changed.
     pub fn phase(&mut self, phase: Phase, now: Duration) {
         self.now = now;
+        if phase == Phase::Hidden {
+            self.hide_focus_ring();
+        }
         let mut changed = false;
         let mut task = Context::from_waker(&self.waker);
         let mut cx = PollCx { task: &mut task, out: &mut self.output, changed: &mut changed };
@@ -153,6 +156,15 @@ impl<O: 'static> Ui<O> {
             self.whole = true;
         }
         self.poll();
+    }
+
+    /// The focus ring shows from keyboard use until the screen's touched again, or the tree goes
+    /// out of sight, as CSS's `:focus-visible` has it: what has focus keeps it.
+    fn hide_focus_ring(&mut self) {
+        if std::mem::take(&mut self.focus_visible) {
+            self.dirty = true;
+            self.whole = true;
+        }
     }
 
     /// Drops focus, as tapping empty space does.
@@ -301,6 +313,9 @@ impl<O: 'static> Ui<O> {
     }
 
     pub fn touch(&mut self, touch: Touch, now: Duration) {
+        if touch.phase == TouchPhase::Down {
+            self.hide_focus_ring();
+        }
         if self.menu_touch(touch, now) {
             return;
         }

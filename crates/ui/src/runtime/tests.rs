@@ -421,6 +421,21 @@ fn tab_moves_focus_and_a_tap_elsewhere_leaves_the_field() {
 }
 
 #[test]
+fn the_focus_ring_goes_at_a_touch_or_out_of_sight_and_focus_stays() {
+    let (mut ui, _) = start(component(Form));
+    ui.key(KeyEvent::press(Key::Tab), ms(0));
+    let focused = ui.focused();
+    assert!(focused.is_some() && ui.focus_visible);
+    tap(&mut ui, Point::new(W - 5, H - 5), ms(10));
+    assert!(!ui.focus_visible, "a touch hides it");
+    ui.key(KeyEvent::press(Key::Tab), ms(20));
+    assert!(ui.focus_visible);
+    ui.phase(Phase::Hidden, ms(30));
+    assert!(!ui.focus_visible, "going out of sight hides it");
+    assert!(ui.focused().is_some(), "but not the focus");
+}
+
+#[test]
 fn damage_merges_into_rectangles_by_kind() {
     let a = Surface::new(64, 64, 255);
     let mut b = a.clone();

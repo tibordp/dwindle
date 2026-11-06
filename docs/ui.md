@@ -324,7 +324,8 @@ pub enum Key {
   the field and hides the keyboard.
 - Tab and Shift-Tab move in tree order.
 - The focus ring shows only when focus moved by keyboard, like CSS's
-  `:focus-visible`; with touch, a text field shows only its cursor.
+  `:focus-visible`, and goes at the next touch, or when the tree goes out of sight, while
+  what has focus keeps it; with touch, a text field shows only its cursor.
 - An open dialog keeps focus inside: a widget it opens over loses focus (so
   the keyboard goes) and gets it back when the dialog closes.
 

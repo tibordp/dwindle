@@ -323,8 +323,11 @@ thread takes it to the power controller. With external power there anyway it sta
 gauge may be wrong; otherwise it goes down as for a power off, with an empty battery and nothing
 else on the screen, which stays there. It isn't armed, so the next boot is recovery: a battery
 that only reads empty can't keep main from coming up forever. Recovery does the same. Plugging a
-charger into a Kindle that's off turns it on, so that's into recovery too. Whether the PMIC's
-alert wakes it from sleep for this isn't known, and nothing of ours wakes it to look.
+charger into a Kindle that's off turns it on, so that's into recovery too. Asleep, nothing sees
+it: the PMIC's battery interrupts don't wake the system, as Wario's board leaves its charger
+device's wakeup off, and turning that on has Amazon's driver sleep with a lock held (`BUG:
+scheduling while atomic` at every suspend). So a Kindle asleep sleeps until the PMIC cuts the
+power.
 
 ## Notices and settings
 
