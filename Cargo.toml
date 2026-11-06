@@ -11,6 +11,9 @@ default-members = ["."]
 
 [dependencies]
 aes = "0.9"
+# Hashing the SSH password; russh has it already, for keys kept encrypted.
+argon2 = { version = "0.6", default-features = false, features = ["alloc"], optional = true }
+base64ct = { version = "1", features = ["alloc"], optional = true }
 dwindle-api = { path = "crates/api" }
 dwindle-apps = { path = "crates/apps", optional = true }
 dwindle-ui = { path = "crates/ui" }
@@ -36,8 +39,8 @@ tz-rs = { version = "0.7", optional = true }
 [features]
 default = ["apps", "persistence", "sleep", "timezones"]
 # Everything kept on /var/local: settings, log files, the entropy seed, the SSH
-# host key and authorized_keys.
-persistence = []
+# host key, authorized_keys and the SSH password.
+persistence = ["dep:argon2", "dep:base64ct"]
 # The apps besides the status page, and the launcher to choose among them.
 apps = ["dep:des", "dep:dwindle-apps", "dep:flate2", "dep:serde", "dwindle-api/print", "dwindle-ui/serde", "https"]
 # Fetching over HTTPS: rustls and webpki's roots, with hyper for HTTP/1.1.

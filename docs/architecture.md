@@ -176,7 +176,7 @@ empty in another process.
 | `changes.rs` | the notices |
 | `store.rs`, `usb.rs`, `usb/` | the user store, and what the USB port is |
 | `net/` | interfaces, DHCP both ways, Wi-Fi with its own WPA2, mDNS, SNTP, the resolver |
-| `admin/` | SSH, the shell and its line editor, SFTP, the serial console |
+| `admin/` | SSH and who may log in, the shell and its line editor, SFTP, the serial console |
 | `print/`, `vnc/` | a network printer and a VNC server (main build) |
 | `ui/` | the host around the compositor, the panel, touch, and `child`: apps in processes |
 | `api.rs` | PID 1's side of `dwindle-api` |
@@ -655,14 +655,19 @@ small, because it talks directly to netlink and ioctls.
   of the remembered networks joined: scan, connect over nl80211 (a FullMAC chip does the rest),
   the WPA2 4-way handshake itself in `wifi/wpa.rs`, then DHCP. Only the derived PMK is kept, in
   `/wifi/networks/<ssid>/pmk`, never the passphrase. Power saving goes off while anything
-  holds `low_latency`. Leases renew on a power timer, so time asleep counts.
+  holds `low_latency`. Leases renew on a power timer, so time asleep counts. A network can have
+  a fixed address instead, `/wifi/networks/<ssid>/address` and `router`, set on its page in
+  Settings or with `wifi address`: then it's a lease that never runs out, with no DHCP, and
+  changing it re-addresses the link that's up. USB keeps its own fixed segment.
 - **mDNS** has a responder per interface, a keyed service, answering for `NAME.local` with that
   interface's address and for whatever's `advertise`d (a returned guard, withdrawn on drop). So
   a service appears on DNS-SD for exactly as long as it's up.
 - **SNTP** sets the clock and the RTC every few hours once there's a default route. Timers don't
   care, being on boot time. The RTC and log stay UTC; only what's shown is local.
 - **Name lookups** are musl's, reading `/etc/resolv.conf`, a symlink on the read-only root to
-  `/var/run/resolv.conf`, written from the lease or `/net/nameservers`.
+  `/var/run/resolv.conf`, written from `/net/nameservers` if it has any and from the lease
+  otherwise, whether the address is leased or fixed. A fixed address has none of its own, so
+  with none set nothing can be looked up, and Settings says so.
 - **HTTPS** is rustls and webpki roots with hyper, in `dwindle-api`, one connection per request.
   Certificates are checked against the clock, so a clock far enough off fails, saying so.
 
@@ -670,14 +675,23 @@ Nothing on the network gets an answer while the system sleeps.
 
 ## Ways in
 
-**SSH** on port 22 is russh, with public keys from `authorized_keys`, re-read on each attempt,
-and a persistent ed25519 host key. Recovery has neither: it makes a key and a random password
-each boot and shows the password on the panel. A connection holds the system awake. It also
+**SSH** on port 22 is russh, with a persistent ed25519 host key and public keys from
+`authorized_keys`, re-read on each attempt. Settings lists the keys, removes them, and adds them
+from the clipboard, from GitHub (`github.com/USER.keys`) or from `.pub` files copied on to the
+store, and the shell's `ssh` does as much, taking keys on stdin too (`admin/logins.rs`). It can
+also take a password, any password, offered only while one's set and kept as nothing but an
+Argon2id hash in the settings. Each wrong one locks everyone out of it for longer, up to a
+minute, as with VNC, and one is checked at a time, as each takes 19 MiB (a hash made elsewhere
+can ask for more); keys are never locked out. SSH can be turned off altogether, in Settings or
+with `ssh off`: then nothing listens on 22, and every session ends with it, which leaves the
+shell on USB as a serial port. Recovery has none of that: it always listens, and it makes a key
+and a random password each boot and shows the password on the panel. A connection holds the system
+awake. It also
 forwards TCP tunnels, which is how VNC gets reached when it's set to listen locally only.
 
 **The shell** (`admin/shell.rs`) isn't a Unix shell. It's PID 1's own commands, run inside PID 1:
 `status`, `power`, `settings`, `services`, `wifi`, `usb`, `app`, `screen`, `log`, `dmesg`, `ps`,
-`install`, `arm`, `reboot` and so on. `repl.rs` gives it a line editor on a terminal, and takes
+`ssh`, `install`, `arm`, `reboot` and so on. `repl.rs` gives it a line editor on a terminal, and takes
 lines from a pipe; `ssh host command` runs one. It knows nothing of how it's reached, so the
 serial console is the same shell. The exceptions are what needs the SSH channel itself: `log -f`,
 and `cat PATH`, which is sent as it's read, only as fast as the client takes it, so that a file can
@@ -693,7 +707,8 @@ see [recovery.md](recovery.md).
 
 **VNC** on 5900 (main build, off by default) shows a `Mirror`: a copy of what's been sent to the
 panel, kept only while someone wants it, so a viewer costs the panel nothing and sees what's there.
-Its pointer becomes a finger and its keyboard goes to the app in front. Its password check is what
+Its pointer becomes a finger, its keyboard goes to the app in front, and what it pastes goes on
+the clipboard. Its password check is what
 VNC has, which isn't much, so Settings says so.
 
 **Printing** on 631 (main build) makes it a driverless printer: IPP Everywhere and AirPrint, found

@@ -24,6 +24,7 @@ use tokio::sync::{Semaphore, mpsc};
 
 use self::rfb::{Encoding, PixelFormat};
 use crate::changes::{self, Change};
+use crate::net::attempts::Attempts;
 use crate::net::mdns::{self, Service};
 use crate::power::{self, Hold};
 use crate::settings::{self, keys};
@@ -41,9 +42,8 @@ const WRITE_WITHIN: Duration = Duration::from_secs(60);
 const MOST_ENCODINGS: usize = 64;
 /// What's kept of what a client lists, and what it's allowed to paste at it.
 const MOST_CUT_TEXT: u32 = 1 << 20;
-/// How long a wrong password takes, and the longest anyone waits after several.
+/// How long a wrong password takes.
 const WRONG_PASSWORD: Duration = Duration::from_secs(1);
-const MOST_LOCKED_OUT: Duration = Duration::from_secs(60);
 
 const SECURITY_NONE: u8 = 1;
 const SECURITY_VNC: u8 = 2;
@@ -135,30 +135,6 @@ struct Input {
 }
 
 static ON_THE_SCREEN: Input = Input { touch: ui::remote_touch, key: ui::remote_key, awake: || Some(power::hold("vnc").awake().low_latency()) };
-
-/// How wrong passwords have been going, for everyone at once: guessing shouldn't be sped up
-/// by connecting more.
-#[derive(Default)]
-struct Attempts {
-    failures: u32,
-    locked_until: Option<Instant>,
-}
-
-impl Attempts {
-    fn locked(&self, now: Instant) -> bool {
-        self.locked_until.is_some_and(|until| now < until)
-    }
-
-    fn failed(&mut self, now: Instant) {
-        self.failures = self.failures.saturating_add(1);
-        let wait = Duration::from_secs(1u64 << self.failures.min(16)).min(MOST_LOCKED_OUT);
-        self.locked_until = Some(now + wait);
-    }
-
-    fn succeeded(&mut self) {
-        *self = Attempts::default();
-    }
-}
 
 fn bad(why: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why.into())
@@ -452,10 +428,14 @@ async fn read_client<R: AsyncRead + Unpin>(mut reader: R, (width, height): (i32,
                 if length > MOST_CUT_TEXT {
                     return Err(bad("too much text to paste"));
                 }
-                let copied = tokio::io::copy(&mut (&mut reader).take(u64::from(length)), &mut tokio::io::sink()).await?;
-                if copied < u64::from(length) {
+                let mut pasted = Vec::new();
+                let copied = (&mut reader).take(u64::from(length)).read_to_end(&mut pasted).await?;
+                if copied < length as usize {
                     return Ok(());
                 }
+                // What the viewer copied, in Latin-1 as RFB has it, is on the clipboard here
+                // for anything to paste.
+                let _ = ui::clipboard(Some(pasted.iter().map(|&b| char::from(b)).collect())).await;
                 None
             }
             other => return Err(bad(format!("a message of type {other}"))),
@@ -665,23 +645,6 @@ mod tests {
         assert_eq!(log_in(&mut client, b"RFB 003.008\n", "guess").await, RESULT_FAILED);
         let mut client = start(&shared);
         assert_eq!(log_in(&mut client, b"RFB 003.008\n", PASSWORD).await, RESULT_FAILED);
-    }
-
-    #[test]
-    fn lockouts_get_longer_and_stop_getting_longer_and_end() {
-        let now = Instant::now();
-        let mut attempts = Attempts::default();
-        assert!(!attempts.locked(now));
-        attempts.failed(now);
-        assert!(attempts.locked(now));
-        assert!(!attempts.locked(now + Duration::from_secs(3)));
-        for _ in 0..40 {
-            attempts.failed(now);
-        }
-        assert!(attempts.locked(now + MOST_LOCKED_OUT - Duration::from_secs(1)));
-        assert!(!attempts.locked(now + MOST_LOCKED_OUT));
-        attempts.succeeded();
-        assert!(!attempts.locked(now));
     }
 
     #[test]

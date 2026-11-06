@@ -3,6 +3,8 @@
 //! macOS and Linux drive natively) with fixed MACs, so the host keeps its
 //! settings for the interface across boots.
 
+#[cfg(any(feature = "apps", feature = "persistence"))]
+pub mod attempts;
 pub mod dhcp;
 pub mod mdns;
 pub mod netlink;

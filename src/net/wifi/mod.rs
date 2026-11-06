@@ -7,7 +7,10 @@
 //!
 //! Addresses come from [`keep_leases`], a task on the runtime: once the
 //! radio has secured a link it gets a lease, and renews it on a power
-//! timer, so time asleep counts towards the lease too.
+//! timer, so time asleep counts towards the lease too. A network with a
+//! fixed address (`/wifi/networks/<ssid>/address`, and `router`) gets
+//! that instead, with no DHCP, and a change to it takes effect on the link
+//! that's up.
 
 pub mod nl80211;
 pub mod wpa;
@@ -107,12 +110,12 @@ impl Network {
 fn networks() -> Vec<Network> {
     let usable = |name: &str| {
         let ssid = settings::unname(name).filter(|s| (1..=32).contains(&s.len())).ok_or("not an SSID")?;
-        let pmk = settings::get_at(&keys::WIFI_PMK, &[name]).ok_or("no pmk")?;
-        Ok::<_, &str>(Network { ssid, pmk })
+        Ok::<_, &str>(settings::get_at(&keys::WIFI_PMK, &[name]).map(|pmk| Network { ssid, pmk }))
     };
+    // One with no key yet isn't remembered, but may have its address set, waiting for it.
     settings::children(NETWORKS)
         .into_iter()
-        .filter_map(|name| usable(&name).inspect_err(|why| log!("wifi: {NETWORKS}/{name}: {why}; skipped")).ok())
+        .filter_map(|name| usable(&name).inspect_err(|why| log!("wifi: {NETWORKS}/{name}: {why}; skipped")).ok().flatten())
         .collect()
 }
 
@@ -146,6 +149,8 @@ struct Link {
     id: u64,
     mac: [u8; 6],
     previous: Option<Ipv4Addr>,
+    /// Whose link it is, for its fixed address if it has one.
+    ssid: Vec<u8>,
 }
 
 /// The link [`keep_leases`] keeps a lease on, if any.
@@ -236,17 +241,21 @@ pub async fn info() -> String {
 /// long as dwindle does.
 pub async fn keep_leases() -> io::Result<()> {
     let mut links = LINK.subscribe();
+    let mut notices = changes::subscribe();
     loop {
         let link = links.borrow_and_update().clone();
         if let Some(link) = link {
+            let fixed = fixed(&link.ssid);
             tokio::select! {
-                () = keep_lease(link) => {}
+                () = keep_lease(link.clone(), fixed.clone()) => {}
                 changed = links.changed() => {
                     if changed.is_err() {
                         return Ok(());
                     }
                     continue;
                 }
+                // Its fixed address set, changed or gone: the same link, addressed anew.
+                () = fixed_changed(&mut notices, &link.ssid, &fixed) => continue,
             }
         }
         if links.changed().await.is_err() {
@@ -255,11 +264,48 @@ pub async fn keep_leases() -> io::Result<()> {
     }
 }
 
-/// Returns only if no lease came, once that is reported.
-async fn keep_lease(link: Link) {
+/// What a network's fixed address makes of it, if it has one: a lease that never runs out,
+/// with the name servers left to `/net/nameservers`.
+fn fixed(ssid: &[u8]) -> Option<Lease> {
+    let name = settings::name(ssid);
+    let address = settings::get_at(&keys::WIFI_ADDRESS, &[&name])?;
+    Some(Lease {
+        ip: address.ip,
+        mask: address.mask(),
+        router: settings::get_at(&keys::WIFI_ROUTER, &[&name]),
+        dns: Vec::new(),
+        server: Ipv4Addr::UNSPECIFIED,
+        duration: Duration::MAX,
+        fixed: true,
+    })
+}
+
+/// Returns once the network's fixed address isn't `was` any more.
+async fn fixed_changed(notices: &mut tokio::sync::broadcast::Receiver<Change>, ssid: &[u8], was: &Option<Lease>) {
+    use tokio::sync::broadcast::error::RecvError;
+    let addressing = |lease: &Option<Lease>| lease.as_ref().map(|l| (l.ip, l.mask, l.router));
+    loop {
+        match notices.recv().await {
+            Ok(Change::Settings) | Err(RecvError::Lagged(_)) => {}
+            Ok(_) => continue,
+            Err(RecvError::Closed) => std::future::pending().await,
+        }
+        if addressing(&fixed(ssid)) != addressing(was) {
+            return;
+        }
+    }
+}
+
+/// Returns only if no lease came, once that is reported. A fixed address is a lease from
+/// the start, and never needs renewing.
+async fn keep_lease(link: Link, fixed: Option<Lease>) {
     let report = |lease| {
         let _ = send(Request::Lease(link.id, lease));
     };
+    if let Some(lease) = fixed {
+        report(Ok(lease));
+        return std::future::pending().await;
+    }
     let mut lease = match dhcp::acquire(IFNAME, &link.mac, link.previous).await {
         Ok(lease) => lease,
         Err(e) => return report(Err(e)),
@@ -560,12 +606,12 @@ impl Radio {
                 }
                 if let Phase::Up { bss, lease: Some(lease), .. } = &self.phase {
                     text += &format!(
-                        "bssid {} on {} MHz, router {}, dns {}, lease {}s\n",
+                        "bssid {} on {} MHz, router {}, dns {}, {}\n",
                         mac(&bss.bssid),
                         bss.freq,
                         lease.router.map(|r| r.to_string()).unwrap_or("none".into()),
                         lease.dns.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(" "),
-                        lease.duration.as_secs()
+                        if lease.fixed { "fixed address".to_owned() } else { format!("lease {}s", lease.duration.as_secs()) }
                     );
                 }
                 let _ = tx.send(text);
@@ -847,7 +893,8 @@ impl Radio {
                     log!("wifi: handshake done, keys installed; asking for an address");
                     self.power_save = None;
                     self.link += 1;
-                    LINK.send_replace(Some(Link { id: self.link, mac: self.mac, previous: self.last_ip }));
+                    let ssid = self.current.as_ref().map(|n| n.ssid.clone()).unwrap_or_default();
+                    LINK.send_replace(Some(Link { id: self.link, mac: self.mac, previous: self.last_ip, ssid }));
                 } else {
                     log!("wifi: handshake done, new keys installed");
                 }
@@ -872,6 +919,8 @@ impl Radio {
         let Phase::Up { bss, lease: held, .. } = &self.phase else { return };
         let signal_dbm = bss.signal_dbm;
         let before = held.as_ref().map(|l| l.ip);
+        let addressing = |l: &Lease| (l.ip, l.mask, l.router, l.dns.clone());
+        let was = held.as_ref().map(addressing);
         let lease = match result {
             Ok(lease) => lease,
             Err(e) => {
@@ -881,20 +930,24 @@ impl Radio {
                 return self.retry_later();
             }
         };
+        let changed = was.as_ref() != Some(&addressing(&lease));
         if before.is_some_and(|ip| ip != lease.ip) {
             log!("wifi: address changed from {} to {}", before.unwrap(), lease.ip);
+        }
+        if was.is_some() && changed {
+            // Taking the address away takes its routes too, for the new ones.
             let _ = net::clear_address(IFNAME);
         }
-        if before != Some(lease.ip) {
+        if changed {
             if let Err(e) = self.apply(&lease) {
                 log!("wifi: configuring {}: {e}", lease.ip);
             }
             log!(
-                "wifi: up at {}/{} via {} for {}s",
+                "wifi: up at {}/{} via {}, {}",
                 lease.ip,
                 lease.mask,
                 lease.router.map(|r| r.to_string()).unwrap_or("nothing".into()),
-                lease.duration.as_secs()
+                if lease.fixed { "fixed".to_owned() } else { format!("leased for {}s", lease.duration.as_secs()) }
             );
             set_status(Status::Connected { ssid: self.ssid(), ip: lease.ip, signal_dbm });
         }
@@ -966,9 +1019,29 @@ mod tests {
             dns: Vec::new(),
             server: Ipv4Addr::new(192, 168, 0, 1),
             duration: Duration::from_secs(86400),
+            fixed: false,
         };
         let (phase, new_link) = Phase::Up { bss: bss(), hs: hs(), lease: Some(lease) }.secured();
         assert!(!new_link);
         assert!(matches!(phase, Phase::Up { lease: Some(_), .. }));
+    }
+
+    #[test]
+    fn a_fixed_address_is_a_lease_that_never_runs_out_with_no_name_servers_of_its_own() {
+        let ssid = b"Fixed test network";
+        let name = settings::name(ssid);
+        assert!(fixed(ssid).is_none());
+        settings::write(|tx| {
+            tx.set_at(&keys::WIFI_ADDRESS, &[&name], Some(settings::StaticAddress { ip: Ipv4Addr::new(192, 168, 0, 64), prefix: 24 }));
+            tx.set_at(&keys::WIFI_ROUTER, &[&name], Some(Ipv4Addr::new(192, 168, 0, 1)));
+        })
+        .unwrap();
+        let lease = fixed(ssid).unwrap();
+        assert_eq!((lease.ip, lease.mask, lease.router), (Ipv4Addr::new(192, 168, 0, 64), Ipv4Addr::new(255, 255, 255, 0), Some(Ipv4Addr::new(192, 168, 0, 1))));
+        assert!(lease.fixed && lease.dns.is_empty());
+        // Not remembered without a key, and not complained about either.
+        assert!(!networks().iter().any(|n| n.ssid == ssid));
+        settings::write(|tx| tx.reset(&format!("{NETWORKS}/{name}"))).unwrap();
+        assert!(fixed(ssid).is_none());
     }
 }

@@ -17,7 +17,7 @@ The recovery build doesn't use any of what's on `/var/local`: see
 | `mmcblk0p1` | 450 MiB | root filesystem, ext3, stock's until `clean` | mounted by the kernel (`root=/dev/mmcblk0p1 ro`); remounted rw only to write the files marked *rw* below |
 | `mmcblk0p2` | 64 MiB | the diags partition by name, but stock mounts it at `/usr/share/nh`, for what isn't known; ext3, with almost nothing on it | untouched |
 | `mmcblk0p3` | 64 MiB | `/var/local`, ext3 | mounted at `/var/local` (`MS_NOATIME`); all of dwindle's state |
-| `mmcblk0p4` | 3.0 GiB | stock's user store (books, documents), FAT | its FAT32 filesystem starts 8 KiB in, in a partition of its own; mounted at `/var/run/store` through `/dev/loop0` ([`store`](../src/store.rs)), except while offered raw to a computer when USB is set to be a drive, with `g_file_storage`; a computer ejecting it brings it back. Recovery doesn't mount it. What's printed to the Kindle is kept on it in `Printed/<time>-<job>/<page>.page` (grey, run-length packed, see [`raster`](../crates/api/src/raster.rs)), with `name.txt` for what the job called itself, written for each job (with `.spool-<job>` beside them while one's arriving) |
+| `mmcblk0p4` | 3.0 GiB | stock's user store (books, documents), FAT | its FAT32 filesystem starts 8 KiB in, in a partition of its own; mounted at `/var/run/store` through `/dev/loop0` ([`store`](../src/store.rs)), except while offered raw to a computer when USB is set to be a drive, with `g_file_storage`; a computer ejecting it brings it back. Recovery doesn't mount it. What's printed to the Kindle is kept on it in `Printed/<time>-<job>/<page>.page` (grey, run-length packed, see [`raster`](../crates/api/src/raster.rs)), with `name.txt` for what the job called itself, written for each job (with `.spool-<job>` beside them while one's arriving). SSH keys are read from `*.pub` and `authorized_keys` at its top level when asked to in Settings or with `ssh add store` (any over 16 MiB is skipped, and named, as it can't be keys and would crowd PID 1), and never written there |
 
 Before p1, in the raw area dwindle never touches:
 
@@ -45,7 +45,7 @@ on `/var/run`. While the trackpad app has the USB port, `gadgetfs` is mounted on
 An app in a process of its own has a screenful of pixels from `/dev/dwindle-buffer`,
 which is memory and has no file.
 
-`/var/run/resolv.conf` is written there from the Wi-Fi lease or
+`/var/run/resolv.conf` is written there from the Wi-Fi lease (none for a fixed address) or
 `/net/nameservers`, and `/etc/resolv.conf` on the root is a symlink to it, which
 musl reads for each name lookup, along with `/etc/hosts` and `/etc/services`.
 
@@ -101,7 +101,7 @@ user of its own (see [ui.md](ui.md)), and has `/var/local/apps/NAME`, mode 0700,
 
 | Path | Written | Use |
 |---|---|---|
-| `settings` | safe save, mode 0600, a second after a change and before reboot or suspend | every setting ([`settings`](../src/settings/mod.rs)) |
+| `settings` | safe save, mode 0600, a second after a change and before reboot or suspend | every setting ([`settings`](../src/settings/mod.rs)), the SSH password among them as nothing but its Argon2id hash |
 | `settings.new` | transiently | the safe save's temporary file |
 | `boot.log` | appended and fsynced per line | this boot's log |
 | `boot.log.1` | renamed from `boot.log` at boot | the previous boot's log |
@@ -109,7 +109,7 @@ user of its own (see [ui.md](ui.md)), and has `/var/local/apps/NAME`, mode 0700,
 | `battery-history` (+ `.new`) | safe save, hourly while awake and before each sleep or shutdown | the battery's level over the last two days, for the status app |
 | `random-seed` (+ `.new`) | safe save at boot | entropy credited at the next boot |
 | `ssh_host_ed25519_key` (+ `.new`) | safe save, once, if missing or unreadable | the SSH host key |
-| `authorized_keys` | never (put there by hand) | SSH public keys, read on every login |
+| `authorized_keys` (+ `.new`) | safe save, mode 0600, when a key is added or removed in Settings or with the shell's `ssh`; or by hand | SSH public keys, read on every login ([`logins`](../src/admin/logins.rs)); lines that aren't a bare key, such as one with options before it, are kept but let nobody in |
 | `udc-stall.txt` | by the stall watcher, which is off unless started | USB controller dumps |
 | `light`, `power`, `wifi` | never | left over from before the settings file, on a device that had them; nothing reads them, and `clean` removes them |
 | `notes/`, `weather.json` | never | left over from before apps had folders of their own, on a device that had them; nothing reads them, and `clean` removes them |

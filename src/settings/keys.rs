@@ -32,8 +32,20 @@ pub const WIFI_PMK: Key<Option<[u8; 32]>> =
 pub const HOSTNAME: Key<Hostname> =
     Key::new("/system/hostname", Hostname(Cow::Borrowed("dwindle")), "what it's called on the network, as NAME.local, and on the screen");
 
-pub const NAMESERVERS: Key<Addresses> =
-    Key::new("/net/nameservers", Addresses(Vec::new()), "name servers to use instead of what Wi-Fi offers, or auto; musl reads the first three");
+pub const NAMESERVERS: Key<Addresses> = Key::new(
+    "/net/nameservers",
+    Addresses(Vec::new()),
+    "name servers to use instead of what Wi-Fi offers, with DHCP or a fixed address alike, or auto; musl reads the first three",
+);
+
+pub const WIFI_ADDRESS: Key<Option<super::StaticAddress>> = Key::new(
+    "/wifi/networks/*/address",
+    None,
+    "a fixed address on this network, as 192.168.0.64/24 (/24 if left out), or auto to ask for one with DHCP; name servers are /net/nameservers",
+);
+
+pub const WIFI_ROUTER: Key<Option<std::net::Ipv4Addr>> =
+    Key::new("/wifi/networks/*/router", None, "with a fixed address, where anything not on this network goes, or none to reach only this network");
 
 pub const TIME_SERVER: Key<Text> = Key::new("/time/server", Text(Cow::Borrowed("pool.ntp.org")), "the NTP server to set the clock from, or off");
 
@@ -55,6 +67,14 @@ pub const VNC_LOCAL_ONLY: Key<bool> = Key::new("/vnc/local-only", false, "whethe
 #[cfg(feature = "apps")]
 pub const VNC_PASSWORD: Key<Text> = Key::new("/vnc/password", Text(Cow::Borrowed("")), "the password for VNC, of which only the first 8 characters count; without one, none is asked for").secret();
 
+#[cfg(feature = "persistence")]
+pub const SSH_ENABLED: Key<bool> =
+    Key::new("/ssh/enabled", true, "whether SSH listens on port 22; without it, the shell is on a USB serial port, and in recovery");
+
+#[cfg(feature = "persistence")]
+pub const SSH_PASSWORD: Key<super::PasswordHash> =
+    Key::new("/ssh/password", super::PasswordHash(None), "an Argon2id hash of the password SSH takes besides keys, or none; ssh password sets it").secret();
+
 pub const WIFI_ENABLED: Key<bool> = Key::new("/wifi/enabled", true, "whether the Wi-Fi radio is on");
 
 pub(super) static ALL: &[&dyn Entry] = &[
@@ -70,6 +90,8 @@ pub(super) static ALL: &[&dyn Entry] = &[
     &USB_MODE,
     &WIFI_ENABLED,
     &WIFI_PMK,
+    &WIFI_ADDRESS,
+    &WIFI_ROUTER,
     #[cfg(feature = "apps")]
     &WEATHER_PLACE,
     #[cfg(feature = "apps")]
@@ -80,4 +102,8 @@ pub(super) static ALL: &[&dyn Entry] = &[
     &VNC_LOCAL_ONLY,
     #[cfg(feature = "apps")]
     &VNC_PASSWORD,
+    #[cfg(feature = "persistence")]
+    &SSH_ENABLED,
+    #[cfg(feature = "persistence")]
+    &SSH_PASSWORD,
 ];

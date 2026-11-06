@@ -196,3 +196,27 @@ fn a_place_reads_back_with_all_of_its_name() {
         assert!(<Option<Place>>::parse(bad).is_err(), "{bad:?}");
     }
 }
+
+#[test]
+fn a_fixed_address_reads_with_or_without_its_length_and_auto_is_none() {
+    let read = |text: &str| Option::<StaticAddress>::parse(text);
+    let at = |ip: &str, prefix| Some(StaticAddress { ip: ip.parse().unwrap(), prefix });
+    assert_eq!(read("192.168.0.64/24").unwrap(), at("192.168.0.64", 24));
+    assert_eq!(read("10.1.2.3/8").unwrap(), at("10.1.2.3", 8));
+    assert_eq!(read("192.168.0.64").unwrap(), at("192.168.0.64", 24));
+    assert_eq!(read("auto").unwrap(), None);
+    assert_eq!(read("").unwrap(), None);
+    assert!(read("192.168.0.64/33").is_err() && read("192.168.0/24").is_err() && read("::1/64").is_err());
+    assert_eq!(at("10.1.2.3", 8).format(), "10.1.2.3/8");
+    assert_eq!(None::<StaticAddress>.format(), "auto");
+    let mask = |prefix| StaticAddress { ip: Ipv4Addr::UNSPECIFIED, prefix }.mask();
+    assert_eq!((mask(24), mask(0), mask(32), mask(20)), (Ipv4Addr::new(255, 255, 255, 0), Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST, Ipv4Addr::new(255, 255, 240, 0)));
+}
+
+#[test]
+fn a_router_is_an_address_or_none() {
+    assert_eq!(Option::<Ipv4Addr>::parse("192.168.0.1").unwrap(), Some(Ipv4Addr::new(192, 168, 0, 1)));
+    assert_eq!(Option::<Ipv4Addr>::parse("none").unwrap(), None);
+    assert_eq!(Option::<Ipv4Addr>::parse("").unwrap(), None);
+    assert!(Option::<Ipv4Addr>::parse("router").is_err());
+}

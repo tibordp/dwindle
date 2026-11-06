@@ -1,6 +1,7 @@
-//! SSH server. Public-key auth against /var/local/dwindle/authorized_keys
-//! (re-read on every attempt). This is only the transport: sessions talk to
-//! the [`super::shell`], and the `sftp` subsystem serves the filesystem.
+//! SSH server. In the main build, public keys from /var/local/dwindle/authorized_keys
+//! (re-read on every attempt), and a password too if one's been set: see [`super::logins`].
+//! In recovery, a password for this boot, shown on the panel. This is only the transport:
+//! sessions talk to the [`super::shell`], and the `sftp` subsystem serves the filesystem.
 
 use std::collections::HashMap;
 use std::io;
@@ -24,17 +25,36 @@ const MAX_STDIN: usize = 40 << 20;
 #[cfg(feature = "apps")]
 const TUNNEL_CONNECT_WITHIN: Duration = Duration::from_secs(10);
 
-/// Who the server is and who may log in, as kept on /var/local.
+/// Who the server is and who may log in, as kept on /var/local: see [`super::logins`].
 #[cfg(feature = "persistence")]
 mod identity {
     use russh::keys::ssh_key::LineEnding;
 
     use super::*;
+    use crate::admin::logins::{self, Checked};
 
     const HOST_KEY: &str = "/var/local/dwindle/ssh_host_ed25519_key";
-    const AUTHORIZED_KEYS: &str = "/var/local/dwindle/authorized_keys";
 
-    pub const METHODS: &[russh::MethodKind] = &[russh::MethodKind::PublicKey];
+    pub const METHODS: &[russh::MethodKind] = &[russh::MethodKind::PublicKey, russh::MethodKind::Password];
+
+    /// Not that, but what may be tried, as things are now: a password only while there is
+    /// one, so that a client doesn't ask for one there's no point in giving, and again after a
+    /// wrong one, as slowly as [`logins`] makes it.
+    pub fn reject() -> Auth {
+        let methods = if logins::has_password() { METHODS } else { &METHODS[..1] };
+        Auth::Reject { proceed_with_methods: Some(russh::MethodSet::from(methods)), partial_success: false }
+    }
+
+    /// The host key's fingerprint, for checking what a client is shown the first time: there
+    /// even while SSH is off, once the key's been made.
+    pub fn host_fingerprint() -> Option<String> {
+        static KNOWN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        if let Some(known) = KNOWN.get() {
+            return Some(known.clone());
+        }
+        let key = PrivateKey::read_openssh_file(HOST_KEY).ok()?;
+        Some(KNOWN.get_or_init(|| key.public_key().fingerprint(HashAlg::Sha256).to_string()).clone())
+    }
 
     pub fn host_key() -> io::Result<PrivateKey> {
         if let Ok(key) = PrivateKey::read_openssh_file(HOST_KEY) {
@@ -48,19 +68,22 @@ mod identity {
     }
 
     pub fn authorized(key: &PublicKey) -> bool {
-        let Ok(text) = std::fs::read_to_string(AUTHORIZED_KEYS) else {
-            log!("ssh: {AUTHORIZED_KEYS} unreadable; nobody can log in");
-            return false;
-        };
-        text.lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .filter_map(|l| PublicKey::from_openssh(l).ok())
-            .any(|k| k.key_data() == key.key_data())
+        logins::authorized(key)
     }
 
-    pub fn password_ok(_: &str) -> bool {
-        false
+    pub async fn password_ok(given: &str, peer: &str) -> bool {
+        match logins::check_password(given).await {
+            Checked::Right => true,
+            Checked::Wrong => {
+                log!("ssh: the wrong password from {peer}");
+                false
+            }
+            Checked::LockedOut => {
+                log!("ssh: a password from {peer} while locked out after wrong ones");
+                false
+            }
+            Checked::NoPassword => false,
+        }
     }
 }
 
@@ -74,6 +97,11 @@ mod identity {
     use super::*;
 
     pub const METHODS: &[russh::MethodKind] = &[russh::MethodKind::Password];
+
+    /// As russh does: a wrong password is the last for that connection.
+    pub fn reject() -> Auth {
+        Auth::reject()
+    }
 
     /// Easy to read off a screen and type: no 0, O, 1, l or I.
     const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
@@ -98,7 +126,7 @@ mod identity {
         false
     }
 
-    pub fn password_ok(given: &str) -> bool {
+    pub async fn password_ok(given: &str, _peer: &str) -> bool {
         let want = password().as_bytes();
         given.len() == want.len() && given.bytes().zip(want).fold(0, |acc, (a, b)| acc | (a ^ b)) == 0
     }
@@ -106,6 +134,8 @@ mod identity {
 
 #[cfg(not(feature = "persistence"))]
 pub use identity::password;
+#[cfg(feature = "persistence")]
+pub use identity::host_fingerprint;
 
 fn new_host_key() -> io::Result<PrivateKey> {
     let mut seed = [0u8; 32];
@@ -135,7 +165,30 @@ pub async fn serve(port: u16) -> io::Result<()> {
     });
     let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await?;
     log!("ssh: listening on port {port}");
-    Server.run_on_socket(config, &listener).await
+    let mut clients = Server;
+    let server = clients.run_on_socket(config, &listener);
+    let _off = TurnedOff(server.handle());
+    server.await
+}
+
+/// Whether to listen at all: in the main build, unless it's been turned off, when the shell
+/// is still there on a USB serial port, and in recovery. Recovery always listens.
+pub fn state() -> Option<()> {
+    #[cfg(feature = "persistence")]
+    return crate::settings::get(&crate::settings::keys::SSH_ENABLED).then_some(());
+    #[cfg(not(feature = "persistence"))]
+    Some(())
+}
+
+/// Says why to whoever's connected when the service stops, which ends their sessions with it:
+/// off means nobody's in.
+struct TurnedOff(russh::server::RunningServerHandle);
+
+impl Drop for TurnedOff {
+    fn drop(&mut self) {
+        log!("ssh: stopped listening, and ended every session");
+        self.0.shutdown("SSH has been turned off on this Kindle".to_owned());
+    }
 }
 
 #[derive(Clone)]
@@ -149,7 +202,7 @@ impl russh::server::Server for Server {
         log!("ssh: connection from {peer}");
         // Nobody wants a session cut off by an idle sleep.
         let hold = power::hold(format!("ssh {peer}")).awake();
-        Client { channels: HashMap::new(), unclaimed: HashMap::new(), hold }
+        Client { peer, channels: HashMap::new(), unclaimed: HashMap::new(), hold }
     }
 
     fn handle_session_error(&mut self, error: russh::Error) {
@@ -168,6 +221,7 @@ enum Chan {
 }
 
 struct Client {
+    peer: String,
     channels: HashMap<ChannelId, Chan>,
     /// Channels whose request has not arrived yet. SFTP, `log -f` and `cat` take
     /// theirs over; everything else drops it, since russh queues every
@@ -297,8 +351,13 @@ impl Client {
 impl russh::server::Handler for Client {
     type Error = russh::Error;
 
+    /// What a client asks first, to hear what it may try.
+    async fn auth_none(&mut self, _user: &str) -> Result<Auth, Self::Error> {
+        Ok(identity::reject())
+    }
+
     async fn auth_publickey_offered(&mut self, _user: &str, offer: PublicKeyOffer<'_>) -> Result<Auth, Self::Error> {
-        Ok(if identity::authorized(offer.public_key) { Auth::Accept } else { Auth::reject() })
+        Ok(if identity::authorized(offer.public_key) { Auth::Accept } else { identity::reject() })
     }
 
     async fn auth_publickey(&mut self, user: &str, key: VerifiedPublicKey<'_>) -> Result<Auth, Self::Error> {
@@ -306,16 +365,16 @@ impl russh::server::Handler for Client {
             log!("ssh: {user} logged in with {}", key.public_key.fingerprint(HashAlg::Sha256));
             Ok(Auth::Accept)
         } else {
-            Ok(Auth::reject())
+            Ok(identity::reject())
         }
     }
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
-        if identity::password_ok(password) {
+        if identity::password_ok(password, &self.peer).await {
             log!("ssh: {user} logged in with the password");
             Ok(Auth::Accept)
         } else {
-            Ok(Auth::reject())
+            Ok(identity::reject())
         }
     }
 

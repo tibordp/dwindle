@@ -94,4 +94,7 @@ pub enum Purpose {
     Password,
     Pin,
     Terminal,
+    /// An IPv4 address, with a prefix length or several of them: digits, dots, a slash and a
+    /// comma. Last, as what's sent to apps numbers them.
+    Address,
 }

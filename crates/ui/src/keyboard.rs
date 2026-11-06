@@ -95,13 +95,14 @@ fn chars(s: &str) -> Row {
 
 fn rows(purpose: Purpose, layer: Page) -> Vec<Row> {
     use Action::{Backspace, Char, Enter, Gap, Hide, Shift, Switch};
-    if matches!(purpose, Purpose::Number | Purpose::Pin) {
-        // A keypad, four keys wide. PINs are digits only.
+    if matches!(purpose, Purpose::Number | Purpose::Pin | Purpose::Address) {
+        // A keypad, four keys wide. PINs are digits only, and addresses have a slash for the
+        // prefix length where numbers have a minus.
         let pin = purpose == Purpose::Pin;
         let or_gap = |c: char| if pin { (Gap, 2.5) } else { (Char(c), 2.5) };
         let digits = |s: &str| s.chars().map(|c| (Char(c), 2.5)).collect::<Row>();
         let mut rows = vec![digits("123"), digits("456"), digits("789"), vec![(Hide, 2.5), (Char('0'), 2.5), or_gap(',')]];
-        rows[0].push(or_gap('-'));
+        rows[0].push(or_gap(if purpose == Purpose::Address { '/' } else { '-' }));
         rows[1].push(or_gap('.'));
         rows[2].push((Backspace, 2.5));
         rows[3].push((Enter, 2.5));
@@ -443,9 +444,20 @@ mod tests {
                 }
             }
         }
-        for row in rows(Purpose::Pin, Page::Letters) {
-            assert_eq!(row.iter().map(|(_, w)| w).sum::<f32>(), 10.0);
+        for purpose in [Purpose::Pin, Purpose::Number, Purpose::Address] {
+            for row in rows(purpose, Page::Letters) {
+                assert_eq!(row.iter().map(|(_, w)| w).sum::<f32>(), 10.0, "{purpose:?}");
+            }
         }
+    }
+
+    #[test]
+    fn an_address_keypad_has_what_an_address_and_its_prefix_take() {
+        let keys: Vec<Action> = rows(Purpose::Address, Page::Letters).into_iter().flatten().map(|(a, _)| a).collect();
+        for c in "0123456789./,".chars() {
+            assert!(keys.contains(&Action::Char(c)), "{c}");
+        }
+        assert!(!keys.contains(&Action::Char('-')));
     }
 
     #[test]

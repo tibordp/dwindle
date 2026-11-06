@@ -942,7 +942,7 @@ fn every_icon_is_centred_across_its_tile() {
     let icons = [
         Icon::Home, on(true), on(false), Icon::Wifi { on: false, connected: false }, Icon::Gear, Icon::Power, Icon::Back, Icon::Pen(8), Icon::Eraser,
         Icon::Trash, Icon::Pulse, Icon::Squares, Icon::Pencil, Icon::Sun, Icon::Moon, Icon::Clock, Icon::World, Icon::Server, Icon::Tablet, Icon::Tag,
-        Icon::Battery, Icon::Usb, Icon::Info, Icon::Forward, Icon::Calculator, Icon::Calendar, Icon::Notes, Icon::QrCode, Icon::Gamepad, Icon::Divide, Icon::Times, Icon::Minus,
+        Icon::Battery, Icon::Usb, Icon::Info, Icon::Key, Icon::Forward, Icon::Calculator, Icon::Calendar, Icon::Notes, Icon::QrCode, Icon::Gamepad, Icon::Divide, Icon::Times, Icon::Minus,
         Icon::Plus, Icon::Equals, Icon::Backspace,
     ];
     for icon in icons {
@@ -1335,4 +1335,33 @@ mod selecting {
         let out = ui.output();
         assert!(out.last().unwrap().contains('!'), "{out:?}");
     }
+}
+
+#[test]
+fn a_detail_wraps_only_on_to_the_lines_it_is_given_and_needs() {
+    let height = |detail: &str, lines: usize| {
+        let root: Element<()> = column([list_item("key").detail(detail.to_owned()).detail_lines(lines).on_press(()).into()]).into();
+        let mut ui = Ui::new(root, W, H);
+        ui.render();
+        let mut order = Vec::new();
+        ui.tree.focusables(&mut order);
+        ui.tree.find(order[0]).unwrap().size.h
+    };
+    let long = "SHA256:+DiY3wvvV6TuJJhbpZisF/0uLz3kV8bZaqyPptEK13EBUiG7JV+9Zxzt ".repeat(3);
+    assert_eq!(height("short", 2), height("short", 1));
+    assert!(height(&long, 2) > height(&long, 1));
+    assert!(height(&long, 9) > height(&long, 2));
+}
+
+#[test]
+fn text_that_keeps_its_lines_is_as_tall_whatever_it_says() {
+    let height = |said: &str| {
+        let root: Element<()> = column([text(said.to_owned()).keep_lines(3).into(), button("below").on_press(()).into()]).into();
+        let mut ui = Ui::new(root, W, H);
+        ui.render();
+        centre(&ui, 0).y
+    };
+    let long = "words that go on for a while ".repeat(20);
+    assert_eq!(height(""), height("short"));
+    assert_eq!(height("short"), height(&long));
 }

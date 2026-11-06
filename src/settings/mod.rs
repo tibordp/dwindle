@@ -19,7 +19,7 @@ pub mod keys;
 mod store;
 
 use std::borrow::Cow;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -87,6 +87,71 @@ impl Type for Text {
 
     fn format(&self) -> String {
         self.0.clone().into_owned()
+    }
+}
+
+/// A password kept as no more than its Argon2id hash, in PHC form, or `none`.
+#[cfg(feature = "persistence")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PasswordHash(pub Option<String>);
+
+#[cfg(feature = "persistence")]
+impl Type for PasswordHash {
+    fn parse(text: &str) -> Result<PasswordHash, String> {
+        if text == "none" {
+            return Ok(PasswordHash(None));
+        }
+        crate::admin::logins::Phc::parse(text).ok_or("that isn't an Argon2id hash: ssh password sets one from the password")?;
+        Ok(PasswordHash(Some(text.to_owned())))
+    }
+
+    fn format(&self) -> String {
+        self.0.clone().unwrap_or_else(|| "none".to_owned())
+    }
+}
+
+/// An IPv4 address and how long its network's prefix is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StaticAddress {
+    pub ip: Ipv4Addr,
+    pub prefix: u8,
+}
+
+impl StaticAddress {
+    pub fn mask(&self) -> Ipv4Addr {
+        Ipv4Addr::from(u32::MAX.checked_shl(32 - u32::from(self.prefix)).unwrap_or(0))
+    }
+}
+
+/// `192.168.0.64/24`, or without the length `192.168.0.64`, which is taken as /24, as most
+/// home networks are; `auto` (or nothing) for none, which is to say DHCP.
+impl Type for Option<StaticAddress> {
+    fn parse(text: &str) -> Result<Self, String> {
+        if text.is_empty() || text == "auto" {
+            return Ok(None);
+        }
+        let (ip, prefix) = text.split_once('/').unwrap_or((text, "24"));
+        let ip = ip.parse().map_err(|_| format!("{ip:?} isn't an IPv4 address"))?;
+        let prefix = prefix.parse().ok().filter(|p| *p <= 32).ok_or_else(|| format!("{prefix:?} isn't a prefix length, 0 to 32"))?;
+        Ok(Some(StaticAddress { ip, prefix }))
+    }
+
+    fn format(&self) -> String {
+        self.map_or("auto".into(), |a| format!("{}/{}", a.ip, a.prefix))
+    }
+}
+
+/// An IPv4 address, or `none` (or nothing).
+impl Type for Option<Ipv4Addr> {
+    fn parse(text: &str) -> Result<Self, String> {
+        if text.is_empty() || text == "none" {
+            return Ok(None);
+        }
+        text.parse().map(Some).map_err(|_| format!("{text:?} isn't an IPv4 address"))
+    }
+
+    fn format(&self) -> String {
+        self.map_or("none".into(), |ip| ip.to_string())
     }
 }
 

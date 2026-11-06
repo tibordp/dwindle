@@ -35,6 +35,7 @@ haze
 haze-moon
 home
 info-circle
+key
 layout-grid
 minus
 moon

@@ -42,7 +42,7 @@ feature, new or existing. If so, it has to manage without whatever's left out.
 
 | Feature | Without it |
 |---|---|
-| `persistence` | `/var/local` isn't mounted. Settings live in memory, at their defaults. The log is memory and the kernel's. No entropy seed, no `authorized_keys`, and no `clean`. |
+| `persistence` | `/var/local` isn't mounted. Settings live in memory, at their defaults. The log is memory and the kernel's. No entropy seed, no `authorized_keys` or SSH password of its own, and no `clean`. |
 | `apps` | Only its home page, the status page, settings and Wi-Fi, all in PID 1. No launcher or other apps, no processes or system API, no `dwindle_buffer` module, no user store, printing, VNC or HTTPS. |
 | `sleep` | It never suspends. |
 | `timezones` | Everything's UTC, and the tz database isn't in the binary. |

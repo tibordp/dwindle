@@ -10,9 +10,13 @@ use dwindle_ui::text::{FontClass, TextStyle};
 use dwindle_ui::theme;
 use dwindle_ui::widget::{Element, Keyed};
 use dwindle_ui::widgets::{Icon, button, checkbox, column, dialog, expand, icon_button, list_item, modal, page, row, scroll, slider, text, text_input};
+#[cfg(feature = "persistence")]
+use russh::keys::PublicKey;
 
 use super::sheet::{LIGHT_STEPS, level_of, step_of};
 use super::status::later;
+#[cfg(feature = "persistence")]
+use crate::admin::logins;
 use crate::net::wifi::{self, nl80211::Bss, wpa::Rsn};
 use crate::power::{self, backlight};
 use crate::settings::{self, Key, keys};
@@ -48,48 +52,75 @@ impl Timeout {
 }
 
 /// A setting edited as text.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Field {
     Hostname,
     TimeServer,
     #[cfg(feature = "apps")]
     VncPassword,
+    Nameservers,
+    /// A remembered network's fixed address, by the network's settings name.
+    Address(String),
+    /// Where a remembered network's fixed address sends what's not on it.
+    Router(String),
 }
 
 impl Field {
-    fn path(self) -> &'static str {
+    fn path(&self) -> String {
         match self {
-            Field::Hostname => keys::HOSTNAME.path,
-            Field::TimeServer => keys::TIME_SERVER.path,
+            Field::Hostname => keys::HOSTNAME.path.to_owned(),
+            Field::TimeServer => keys::TIME_SERVER.path.to_owned(),
             #[cfg(feature = "apps")]
-            Field::VncPassword => keys::VNC_PASSWORD.path,
+            Field::VncPassword => keys::VNC_PASSWORD.path.to_owned(),
+            Field::Nameservers => keys::NAMESERVERS.path.to_owned(),
+            Field::Address(name) => keys::WIFI_ADDRESS.path.replace('*', name),
+            Field::Router(name) => keys::WIFI_ROUTER.path.replace('*', name),
         }
     }
 
-    fn title(self) -> &'static str {
+    fn title(&self) -> &'static str {
         match self {
             Field::Hostname => "Device name",
             Field::TimeServer => "Time server",
             #[cfg(feature = "apps")]
             Field::VncPassword => "VNC password",
+            Field::Nameservers => "Name servers",
+            Field::Address(_) => "Address",
+            Field::Router(_) => "Router",
         }
     }
 
-    fn explanation(self) -> &'static str {
+    fn explanation(&self) -> &'static str {
         match self {
             Field::Hostname => "What it's called on the network, as NAME.local.",
             Field::TimeServer => "Where the clock is set from, or off to leave it alone.",
             #[cfg(feature = "apps")]
             Field::VncPassword => "What a VNC client has to give, or nothing to not ask. Only its first 8 characters count, as that's all VNC can use.",
+            Field::Nameservers => "Where names are looked up, instead of where the network says, with DHCP or a fixed address alike. Commas between several; nothing for the network's own.",
+            Field::Address(_) => "A fixed address on this network, as 192.168.0.64/24, or nothing to have the network give one by DHCP. Without a length, it's /24.",
+            Field::Router(_) => "With a fixed address, where everything not on this network goes, or nothing to reach only this network.",
         }
     }
 
-    fn current(self) -> String {
+    /// What the field starts with: what's set, with nothing for none, as saving nothing
+    /// goes back to that.
+    fn current(&self) -> String {
         match self {
             Field::Hostname => net::hostname(),
             Field::TimeServer => settings::get(&keys::TIME_SERVER).0.into_owned(),
             #[cfg(feature = "apps")]
             Field::VncPassword => settings::get(&keys::VNC_PASSWORD).0.into_owned(),
+            Field::Nameservers => settings::get(&keys::NAMESERVERS).0.iter().map(|ip| ip.to_string()).collect::<Vec<_>>().join(", "),
+            Field::Address(name) => settings::get_at(&keys::WIFI_ADDRESS, &[name]).map(|a| format!("{}/{}", a.ip, a.prefix)).unwrap_or_default(),
+            Field::Router(name) => settings::get_at(&keys::WIFI_ROUTER, &[name]).map(|ip| ip.to_string()).unwrap_or_default(),
+        }
+    }
+
+    /// Which keyboard it takes.
+    fn purpose(&self) -> Purpose {
+        match self {
+            Field::Nameservers | Field::Address(_) | Field::Router(_) => Purpose::Address,
+            _ => Purpose::Text,
         }
     }
 }
@@ -99,6 +130,8 @@ enum Page {
     Root,
     Wifi,
     Join(String),
+    /// A remembered network, by name.
+    Network(String),
     Power,
     ChooseTimeout(Timeout),
     Time,
@@ -113,6 +146,15 @@ enum Page {
     Printer,
     #[cfg(feature = "apps")]
     Vnc,
+    #[cfg(feature = "persistence")]
+    Ssh,
+    #[cfg(feature = "persistence")]
+    SshPassword,
+    #[cfg(feature = "https")]
+    GitHub,
+    /// Keys found somewhere, to add.
+    #[cfg(feature = "persistence")]
+    NewKeys,
 }
 
 /// A network in range, as many APs as have its name reduced to the strongest.
@@ -148,6 +190,8 @@ enum Asking {
     Forget(String),
     /// A computer may be using the drive that would go, to become this.
     Eject(usb::Mode),
+    #[cfg(feature = "persistence")]
+    RemoveKey(PublicKey),
     Problem(String),
 }
 
@@ -167,6 +211,14 @@ struct State {
     input: String,
     show_passphrase: bool,
     asking: Option<Asking>,
+    /// Keys found to add, and where.
+    #[cfg(feature = "persistence")]
+    new_keys: Vec<PublicKey>,
+    #[cfg(feature = "persistence")]
+    new_from: String,
+    /// Looking for keys or hashing a password, which take a moment.
+    #[cfg(feature = "persistence")]
+    busy: bool,
 }
 
 impl State {
@@ -204,6 +256,30 @@ enum Msg {
     VncOn(bool),
     #[cfg(feature = "apps")]
     VncLocalOnly(bool),
+    #[cfg(feature = "persistence")]
+    SshOn(bool),
+    #[cfg(feature = "persistence")]
+    KeysFromClipboard,
+    #[cfg(feature = "persistence")]
+    KeysFromStore,
+    #[cfg(feature = "https")]
+    KeysFromGitHub,
+    /// Keys found, and where, or why not.
+    #[cfg(feature = "persistence")]
+    FoundKeys(String, Result<Vec<PublicKey>, String>),
+    #[cfg(feature = "persistence")]
+    AddKeys,
+    #[cfg(feature = "persistence")]
+    AddedKeys(Result<(), String>),
+    #[cfg(feature = "persistence")]
+    AskRemoveKey(PublicKey),
+    #[cfg(feature = "persistence")]
+    RemoveKey(PublicKey),
+    /// A new password, or none.
+    #[cfg(feature = "persistence")]
+    SetPassword(Option<String>),
+    #[cfg(feature = "persistence")]
+    PasswordSet(Result<(), String>),
 }
 
 fn look() -> Task<Msg> {
@@ -271,7 +347,8 @@ impl Component for Settings {
             Msg::Input(text) => s.input = text,
             Msg::ShowPassphrase(show) => s.show_passphrase = show,
             Msg::Join(ssid) => {
-                s.stack.pop();
+                // Back to the list, which says how joining goes, from its page too.
+                s.stack.retain(|p| !matches!(p, Page::Join(_) | Page::Network(_)));
                 s.joining = true;
                 let passphrase = std::mem::take(&mut s.input);
                 return Update::task(Task::future(async move {
@@ -292,8 +369,10 @@ impl Component for Settings {
             Msg::AskForget(ssid) => s.asking = Some(Asking::Forget(ssid)),
             Msg::Forget(ssid) => {
                 s.asking = None;
-                if let Err(e) = wifi::forget(Some(ssid.as_bytes())) {
-                    s.asking = Some(Asking::Problem(e.to_string()));
+                match wifi::forget(Some(ssid.as_bytes())) {
+                    // Its page goes with it.
+                    Ok(_) => s.stack.retain(|p| *p != Page::Network(ssid.clone())),
+                    Err(e) => s.asking = Some(Asking::Problem(e.to_string())),
                 }
             }
             Msg::Dismiss => s.asking = None,
@@ -310,7 +389,7 @@ impl Component for Settings {
                 // Back past however deep the choosing went.
                 s.stack.retain(|p| !matches!(p, Page::Regions | Page::Zones(_)));
             }
-            Msg::Save(field) => match settings::write(|tx| tx.set_text(field.path(), s.input.trim())) {
+            Msg::Save(field) => match settings::write(|tx| tx.set_text(&field.path(), s.input.trim())) {
                 Ok(_) => {
                     s.stack.pop();
                 }
@@ -345,6 +424,107 @@ impl Component for Settings {
             Msg::VncLocalOnly(on) => {
                 settings::set(&keys::VNC_LOCAL_ONLY, on);
             }
+            #[cfg(feature = "persistence")]
+            Msg::SshOn(on) => {
+                settings::set(&keys::SSH_ENABLED, on);
+            }
+            #[cfg(feature = "persistence")]
+            Msg::KeysFromClipboard => {
+                return Update::task(Task::future(async {
+                    let found = match crate::ui::clipboard(None).await {
+                        Ok(text) => {
+                            let keys = logins::parse(&text);
+                            if keys.is_empty() { Err(NO_KEY_ON_THE_CLIPBOARD.to_owned()) } else { Ok(keys) }
+                        }
+                        Err(e) => Err(format!("Couldn't read the clipboard: {e}")),
+                    };
+                    Msg::FoundKeys("On the clipboard".to_owned(), found)
+                }));
+            }
+            #[cfg(feature = "persistence")]
+            Msg::KeysFromStore => {
+                return Update::task(Task::future(async {
+                    let found = tokio::task::spawn_blocking(logins::from_store).await.unwrap_or_else(|e| Err(e.to_string()));
+                    Msg::FoundKeys("On the store".to_owned(), found)
+                }));
+            }
+            #[cfg(feature = "https")]
+            Msg::KeysFromGitHub => {
+                s.busy = true;
+                let user = s.input.trim().to_owned();
+                return Update::task(Task::future(async move {
+                    let found = logins::from_github(&user).await;
+                    Msg::FoundKeys(format!("At github.com/{user}"), found)
+                }));
+            }
+            #[cfg(feature = "persistence")]
+            Msg::FoundKeys(from, found) => {
+                s.busy = false;
+                match found {
+                    Ok(keys) => {
+                        s.new_keys = keys;
+                        s.new_from = from;
+                        // Back from here goes to the list, not to where they were found.
+                        s.stack.retain(|p| !matches!(p, Page::NewKeys));
+                        #[cfg(feature = "https")]
+                        s.stack.retain(|p| !matches!(p, Page::GitHub));
+                        s.stack.push(Page::NewKeys);
+                    }
+                    Err(why) => s.asking = Some(Asking::Problem(why)),
+                }
+            }
+            #[cfg(feature = "persistence")]
+            Msg::AddKeys => {
+                s.busy = true;
+                let keys = s.new_keys.clone();
+                return Update::task(Task::future(async move {
+                    let added = tokio::task::spawn_blocking(move || logins::add(&keys)).await;
+                    Msg::AddedKeys(match added {
+                        Ok(Ok(_)) => Ok(()),
+                        Ok(Err(e)) => Err(format!("Couldn't add them: {e}")),
+                        Err(e) => Err(e.to_string()),
+                    })
+                }));
+            }
+            #[cfg(feature = "persistence")]
+            Msg::AddedKeys(result) => {
+                s.busy = false;
+                match result {
+                    Ok(()) => {
+                        s.stack.retain(|p| !matches!(p, Page::NewKeys));
+                        s.new_keys.clear();
+                    }
+                    Err(why) => s.asking = Some(Asking::Problem(why)),
+                }
+            }
+            #[cfg(feature = "persistence")]
+            Msg::AskRemoveKey(key) => s.asking = Some(Asking::RemoveKey(key)),
+            #[cfg(feature = "persistence")]
+            Msg::RemoveKey(key) => {
+                s.asking = None;
+                if let Err(e) = logins::remove(&key) {
+                    s.asking = Some(Asking::Problem(format!("Couldn't remove it: {e}")));
+                }
+            }
+            #[cfg(feature = "persistence")]
+            Msg::SetPassword(password) => {
+                s.busy = true;
+                s.input.clear();
+                return Update::task(Task::future(async move {
+                    let set = tokio::task::spawn_blocking(move || logins::set_password(password.as_deref())).await;
+                    Msg::PasswordSet(set.unwrap_or_else(|e| Err(e.to_string())))
+                }));
+            }
+            #[cfg(feature = "persistence")]
+            Msg::PasswordSet(result) => {
+                s.busy = false;
+                match result {
+                    Ok(()) => {
+                        s.stack.retain(|p| !matches!(p, Page::SshPassword));
+                    }
+                    Err(why) => s.asking = Some(Asking::Problem(why)),
+                }
+            }
             Msg::SetUsbDone(result) => {
                 if let Err(e) = result {
                     s.asking = Some(Asking::Problem(format!("Couldn't change USB: {e}")));
@@ -359,6 +539,7 @@ impl Component for Settings {
             Page::Root => ("Settings".to_owned(), root_page()),
             Page::Wifi => ("Wi-Fi".to_owned(), wifi_page(s)),
             Page::Join(ssid) => (ssid.clone(), join_page(s, ssid)),
+            Page::Network(ssid) => (ssid.clone(), network_page(ssid)),
             Page::Power => ("Display & power".to_owned(), power_page()),
             Page::ChooseTimeout(which) => (which.title().to_owned(), timeout_page(*which)),
             Page::Time => ("Time".to_owned(), time_page()),
@@ -366,13 +547,21 @@ impl Component for Settings {
             Page::Regions => ("Time zone".to_owned(), regions_page()),
             #[cfg(feature = "timezones")]
             Page::Zones(region) => (region.clone(), zones_page(region)),
-            Page::Edit(field) => (field.title().to_owned(), edit_page(s, *field)),
+            Page::Edit(field) => (field.title().to_owned(), edit_page(s, field)),
             Page::Device => ("Device".to_owned(), device_page()),
             Page::Usb => ("USB".to_owned(), usb_page()),
             #[cfg(feature = "apps")]
             Page::Printer => ("Printer".to_owned(), printer_page()),
             #[cfg(feature = "apps")]
             Page::Vnc => ("Remote screen".to_owned(), vnc_page()),
+            #[cfg(feature = "persistence")]
+            Page::Ssh => ("SSH".to_owned(), ssh_page()),
+            #[cfg(feature = "persistence")]
+            Page::SshPassword => ("SSH password".to_owned(), ssh_password_page(s)),
+            #[cfg(feature = "https")]
+            Page::GitHub => ("Keys from GitHub".to_owned(), github_page(s)),
+            #[cfg(feature = "persistence")]
+            Page::NewKeys => ("Add keys".to_owned(), new_keys_page(s)),
         };
         let heading = TextStyle::new(FontClass::Sans, theme::LARGE).bold();
         let header: Element<Msg> = if s.stack.is_empty() {
@@ -391,6 +580,11 @@ impl Component for Settings {
                 .title("Stop being a drive?")
                 .button("Wait", Msg::Dismiss)
                 .primary("Stop", Msg::SetUsb(*mode)),
+            #[cfg(feature = "persistence")]
+            Asking::RemoveKey(key) => dialog(format!("{} ({}) won't be able to log in any more.", logins::name(key), logins::fingerprint(key)))
+                .title("Remove this key?")
+                .button("Keep", Msg::Dismiss)
+                .primary("Remove", Msg::RemoveKey(key.clone())),
             Asking::Problem(why) => dialog(why.clone()).primary("OK", Msg::Dismiss),
         });
         modal(page(s.stack.len() as u64, content), asking).into()
@@ -416,6 +610,8 @@ fn root_page() -> Element<Msg> {
         entry(Icon::Printer, "Printer", if settings::get(&keys::PRINT_ENABLED) { "on".to_owned() } else { "off".to_owned() }, Page::Printer),
         #[cfg(feature = "apps")]
         entry(Icon::ScreenShare, "Remote screen", if crate::vnc::state().is_some() { "on".to_owned() } else { "off".to_owned() }, Page::Vnc),
+        #[cfg(feature = "persistence")]
+        entry(Icon::Key, "SSH", ssh_summary(), Page::Ssh),
     ])
 }
 
@@ -491,11 +687,153 @@ fn vnc_page() -> Element<Msg> {
     .into()
 }
 
+/// What a viewer's paste or the shell's `clipboard` puts there, when it isn't a key.
+#[cfg(feature = "persistence")]
+const NO_KEY_ON_THE_CLIPBOARD: &str = "There's no public key on the clipboard. Pasting in a VNC viewer puts one there, as does the shell's clipboard command.";
+
+/// Who can log in, briefly, for the list of pages.
+#[cfg(feature = "persistence")]
+fn ssh_summary() -> String {
+    let keys = match logins::keys() {
+        Ok(keys) if keys.len() == 1 => "1 key".to_owned(),
+        Ok(keys) => format!("{} keys", keys.len()),
+        Err(_) => "the keys can't be read".to_owned(),
+    };
+    match (settings::get(&keys::SSH_ENABLED), logins::has_password()) {
+        (false, _) => "off".to_owned(),
+        (true, true) => format!("{keys} and a password"),
+        (true, false) => keys,
+    }
+}
+
+#[cfg(feature = "persistence")]
+fn ssh_page() -> Element<Msg> {
+    let keys = logins::keys();
+    let password = logins::has_password();
+    let address = net::address(wifi::IFNAME).map_or_else(|| format!("{}.local", net::hostname()), |ip| ip.to_string());
+    let any = keys.as_ref().is_ok_and(|k| !k.is_empty());
+    let on = settings::get(&keys::SSH_ENABLED);
+    let said = match (on, any, password) {
+        (false, ..) => "SSH is off: nothing listens on port 22.".to_owned(),
+        (true, true, true) => format!("ssh root@{address} takes these keys, and the password."),
+        (true, true, false) => format!("ssh root@{address} takes these keys."),
+        (true, false, true) => format!("ssh root@{address} takes the password, and no key yet."),
+        (true, false, false) => format!("Nothing can log in with ssh root@{address} yet: add a key, or set a password."),
+    };
+    let action = |icon, title: &str, detail: &str, msg| list_item(title.to_owned()).icon(icon).detail(detail.to_owned()).on_press(msg).into();
+    let mut parts: Vec<Element<Msg>> = vec![
+        checkbox("SSH", on).on_toggle(Msg::SshOn).into(),
+        column([
+            text(said).keep_lines(2).into(),
+            // What a client shows the first time, to check against.
+            text(match crate::admin::ssh::host_fingerprint() {
+                Some(fingerprint) => format!("Host key {fingerprint}"),
+                None => "Host key: made when SSH first starts".to_owned(),
+            })
+            .style(theme::small())
+            .keep_lines(2)
+            .into(),
+        ])
+        .into(),
+        list_item("Password").icon(Icon::Eye).detail(if password { "set" } else { "none" }).on_press(Msg::Open(Page::SshPassword)).into(),
+        action(Icon::Clipboard, "Add from the clipboard", "copied there, or pasted in a VNC viewer", Msg::KeysFromClipboard),
+    ];
+    #[cfg(feature = "https")]
+    parts.push(action(Icon::World, "Add from GitHub", "the keys GitHub shows for a user", Msg::Open(Page::GitHub)));
+    parts.push(action(Icon::Folder, "Add from the store", ".pub files copied there over USB", Msg::KeysFromStore));
+    parts.push(text("Keys").style(theme::body().bold()).into());
+    let listed: Vec<Element<Msg>> = match keys {
+        Ok(keys) if keys.is_empty() => vec![text("None yet.").into()],
+        Ok(keys) => keys
+            .into_iter()
+            .map(|key| {
+                let fingerprint = logins::fingerprint(&key);
+                list_item(logins::name(&key)).icon(Icon::Key).detail(fingerprint.clone()).detail_lines(2).on_press(Msg::AskRemoveKey(key)).key(fingerprint)
+            })
+            .collect(),
+        Err(e) => vec![text(format!("Couldn't read them: {e}")).lines(2).into()],
+    };
+    parts.push(expand(scroll(column(listed))).into());
+    column(parts).spacing(theme::SPACE_M).into()
+}
+
+#[cfg(feature = "persistence")]
+fn ssh_password_page(s: &State) -> Element<Msg> {
+    let set = Msg::SetPassword(Some(s.input.clone()));
+    // An empty one is there to be had, but only by saying so: never by Enter on a field
+    // left empty.
+    let empty = s.input.is_empty();
+    let save = match (s.busy, empty) {
+        (true, _) => "Saving…",
+        (false, true) => "Save an empty password",
+        (false, false) => "Save",
+    };
+    column([
+        text("SSH takes it as well as keys, which are better: anyone who can reach this Kindle can guess at a password, though each wrong one makes them wait longer.")
+            .lines(3)
+            .into(),
+        secret_input(s, "New password", (!empty).then(|| set.clone())),
+        checkbox("Show the password", s.show_passphrase).on_toggle(Msg::ShowPassphrase).into(),
+        button(save).primary().enabled(!s.busy).on_press(set).into(),
+        button("Remove the password").enabled(logins::has_password() && !s.busy).on_press(Msg::SetPassword(None)).into(),
+    ])
+    .spacing(theme::SPACE_M)
+    .into()
+}
+
+#[cfg(feature = "https")]
+fn github_page(s: &State) -> Element<Msg> {
+    let ready = !s.input.trim().is_empty() && !s.busy;
+    let input = text_input(&s.input).placeholder("GitHub user name").on_change(Msg::Input);
+    column([
+        text("Whose public keys to add, as GitHub shows them to anyone at github.com/USER.keys.").lines(2).into(),
+        if ready { input.on_submit(Msg::KeysFromGitHub) } else { input }.into(),
+        button(if s.busy { "Looking…" } else { "Look" }).primary().enabled(ready).on_press(Msg::KeysFromGitHub).into(),
+    ])
+    .spacing(theme::SPACE_M)
+    .into()
+}
+
+#[cfg(feature = "persistence")]
+fn new_keys_page(s: &State) -> Element<Msg> {
+    let there = logins::keys().unwrap_or_default();
+    let is_there = |key: &PublicKey| there.iter().any(|k| k.key_data() == key.key_data());
+    let new = s.new_keys.iter().filter(|k| !is_there(k)).count();
+    let label = match new {
+        0 if s.new_keys.len() == 1 => "It's here already".to_owned(),
+        0 => "They're all here already".to_owned(),
+        1 => "Add the key".to_owned(),
+        n => format!("Add {n} keys"),
+    };
+    let listed = s.new_keys.iter().map(|key| {
+        let fingerprint = logins::fingerprint(key);
+        let detail = if is_there(key) { format!("{fingerprint}, here already") } else { fingerprint.clone() };
+        list_item(logins::name(key)).icon(Icon::Key).detail(detail).detail_lines(2).key(fingerprint)
+    });
+    column([
+        text(format!("{}, to let log in:", s.new_from)).into(),
+        button(label).primary().enabled(new > 0 && !s.busy).on_press(Msg::AddKeys).into(),
+        expand(scroll(column(listed))).into(),
+    ])
+    .spacing(theme::SPACE_M)
+    .into()
+}
+
+/// A field for a passphrase or password, hidden unless it's been asked to be shown.
+fn secret_input(s: &State, placeholder: &str, on_submit: Option<Msg>) -> Element<Msg> {
+    let input = text_input(&s.input).placeholder(placeholder.to_owned()).purpose(Purpose::Password).secret(!s.show_passphrase).on_change(Msg::Input);
+    match on_submit {
+        Some(msg) => input.on_submit(msg),
+        None => input,
+    }
+    .into()
+}
+
 fn wifi_page(s: &State) -> Element<Msg> {
     let status = wifi::status();
     let on = status != wifi::Status::Off;
     let remembered = wifi::remembered();
-    let mut parts: Vec<Element<Msg>> = vec![checkbox("Wi-Fi", on).on_toggle(Msg::WifiOn).into()];
+    let mut parts: Vec<Element<Msg>> = vec![checkbox("Wi-Fi", on).on_toggle(Msg::WifiOn).into(), nameservers_item()];
     parts.push(text(status.to_string()).lines(2).into());
     if s.joining {
         parts.push(text("Working out the key…").into());
@@ -506,6 +844,21 @@ fn wifi_page(s: &State) -> Element<Msg> {
     if on {
         parts.push(button(if s.scanning { "Looking…" } else { "Look again" }).on_press(Msg::Scan).enabled(!s.scanning).into());
     }
+    let joined = match &status {
+        wifi::Status::Connected { ssid, .. } => Some(ssid.as_str()),
+        _ => None,
+    };
+    // What's said of a remembered one besides its signal: whether it's the one joined, and
+    // its fixed address if it has one.
+    let remembered_detail = |ssid: &str| {
+        let mut said = vec![if joined == Some(ssid) { "joined" } else { "remembered" }.to_owned()];
+        if let Some(address) = settings::get_at(&keys::WIFI_ADDRESS, &[&settings::name(ssid.as_bytes())]) {
+            said.push(format!("at {}/{}", address.ip, address.prefix));
+        }
+        said.join(", ")
+    };
+    // One row a network, in range or not: in range by signal, then the remembered ones that
+    // aren't. A remembered one opens its own page, wherever it is; another is joined.
     let mut items: Vec<Element<Msg>> = s
         .found
         .iter()
@@ -514,31 +867,67 @@ fn wifi_page(s: &State) -> Element<Msg> {
             let signal = wifi::nl80211::signal(f.signal);
             let detail = match (f.usable, known) {
                 (false, _) => format!("{signal} dBm, not WPA2: can't be joined"),
-                (true, true) => format!("{signal} dBm, remembered"),
+                (true, true) => format!("{signal} dBm, {}", remembered_detail(&f.ssid)),
                 (true, false) => format!("{signal} dBm"),
             };
             let item = list_item(f.ssid.clone()).icon(Icon::Wifi { on: f.usable, connected: true }).detail(detail);
-            let item = if f.usable { item.on_press(Msg::Open(Page::Join(f.ssid.clone()))) } else { item };
+            let item = match (known, f.usable) {
+                (true, _) => item.on_press(Msg::Open(Page::Network(f.ssid.clone()))),
+                (false, true) => item.on_press(Msg::Open(Page::Join(f.ssid.clone()))),
+                (false, false) => item,
+            };
             item.key(&f.ssid)
         })
         .collect();
-    for ssid in &remembered {
-        items.push(list_item(ssid.clone()).icon(Icon::Wifi { on: true, connected: true }).detail("remembered: tap to forget").on_press(Msg::AskForget(ssid.clone())).key(("forget", ssid)));
+    for ssid in remembered.iter().filter(|r| !s.found.iter().any(|f| &f.ssid == *r)) {
+        // Only a look that found something says what isn't there.
+        let detail = if on && !s.found.is_empty() { format!("{}, not in range", remembered_detail(ssid)) } else { remembered_detail(ssid) };
+        items.push(list_item(ssid.clone()).icon(Icon::Wifi { on: true, connected: true }).detail(detail).on_press(Msg::Open(Page::Network(ssid.clone()))).key(ssid));
     }
     parts.push(expand(scroll(column(items))).into());
     column(parts).spacing(theme::SPACE_S).into()
 }
 
+/// Where names are looked up: for every network, whatever its address.
+fn nameservers_item() -> Element<Msg> {
+    let chosen = settings::get(&keys::NAMESERVERS).0;
+    let detail = if chosen.is_empty() { "the network's own".to_owned() } else { chosen.iter().map(|ip| ip.to_string()).collect::<Vec<_>>().join(", ") };
+    list_item("Name servers").icon(Icon::Server).detail(detail).on_press(Msg::Open(Page::Edit(Field::Nameservers))).into()
+}
+
+/// A remembered network: how it gets its address, and forgetting it.
+fn network_page(ssid: &str) -> Element<Msg> {
+    let name = settings::name(ssid.as_bytes());
+    let address = settings::get_at(&keys::WIFI_ADDRESS, &[&name]);
+    let router = settings::get_at(&keys::WIFI_ROUTER, &[&name]);
+    let no_names = settings::get(&keys::NAMESERVERS).0.is_empty();
+    let said = match address {
+        None => "Its address comes from the network, by DHCP, as do its router and name servers.".to_owned(),
+        Some(_) if no_names => "A fixed address. Nothing can be looked up by name on it until name servers are set below.".to_owned(),
+        Some(a) => format!("Always at {}/{} on this network, with no DHCP.", a.ip, a.prefix),
+    };
+    let address_detail = address.map_or("automatic, by DHCP".to_owned(), |a| format!("{}/{}", a.ip, a.prefix));
+    let router_detail = match (address, router) {
+        (None, _) => "from DHCP".to_owned(),
+        (Some(_), None) => "none: only this network".to_owned(),
+        (Some(_), Some(ip)) => ip.to_string(),
+    };
+    column([
+        text(said).keep_lines(2).into(),
+        list_item("Passphrase").icon(Icon::Key).detail("only its key is kept: give it again to join now").on_press(Msg::Open(Page::Join(ssid.to_owned()))).into(),
+        list_item("Address").icon(Icon::Tag).detail(address_detail).on_press(Msg::Open(Page::Edit(Field::Address(name.clone())))).into(),
+        list_item("Router").icon(Icon::Forward).detail(router_detail).on_press(Msg::Open(Page::Edit(Field::Router(name)))).into(),
+        nameservers_item(),
+        button("Forget this network").on_press(Msg::AskForget(ssid.to_owned())).into(),
+    ])
+    .spacing(theme::SPACE_M)
+    .into()
+}
+
 fn join_page(s: &State, ssid: &str) -> Element<Msg> {
     column([
         text("It's only remembered once it works.").into(),
-        text_input(&s.input)
-            .placeholder("Passphrase")
-            .purpose(Purpose::Password)
-            .secret(!s.show_passphrase)
-            .on_change(Msg::Input)
-            .on_submit(Msg::Join(ssid.to_owned()))
-            .into(),
+        secret_input(s, "Passphrase", Some(Msg::Join(ssid.to_owned()))),
         checkbox("Show the passphrase", s.show_passphrase).on_toggle(Msg::ShowPassphrase).into(),
         button("Join").primary().enabled((8..=63).contains(&s.input.len())).on_press(Msg::Join(ssid.to_owned())).into(),
     ])
@@ -613,11 +1002,11 @@ fn zones_page(region: &str) -> Element<Msg> {
     }))
 }
 
-fn edit_page(s: &State, field: Field) -> Element<Msg> {
+fn edit_page(s: &State, field: &Field) -> Element<Msg> {
     column([
         text(field.explanation()).into(),
-        text_input(&s.input).on_change(Msg::Input).on_submit(Msg::Save(field)).into(),
-        button("Save").primary().on_press(Msg::Save(field)).into(),
+        text_input(&s.input).purpose(field.purpose()).on_change(Msg::Input).on_submit(Msg::Save(field.clone())).into(),
+        button("Save").primary().on_press(Msg::Save(field.clone())).into(),
     ])
     .spacing(theme::SPACE_M)
     .into()
@@ -673,5 +1062,29 @@ mod tests {
         save("root", State::default());
         save("printer", State { stack: vec![Page::Printer], ..State::default() });
         save("vnc", State { stack: vec![Page::Vnc], ..State::default() });
+        save("ssh", State { stack: vec![Page::Ssh], ..State::default() });
+        settings::set(&keys::SSH_ENABLED, false);
+        save("ssh-off", State { stack: vec![Page::Ssh], ..State::default() });
+        settings::set(&keys::SSH_ENABLED, true);
+        save("network-dhcp", State { stack: vec![Page::Wifi, Page::Network("Home".into())], ..State::default() });
+        let home = settings::name(b"Home");
+        let away = settings::name(b"Away");
+        settings::write(|tx| {
+            tx.set_at(&keys::WIFI_PMK, &[&home], Some([1; 32]));
+            tx.set_at(&keys::WIFI_PMK, &[&away], Some([2; 32]));
+        })
+        .unwrap();
+        let found = |ssid: &str, signal| Found { ssid: ssid.into(), signal: Some(signal), usable: true };
+        save("wifi", State { stack: vec![Page::Wifi], found: vec![found("Home", -48), found("Neighbours", -60)], ..State::default() });
+        settings::write(|tx| tx.set_at(&keys::WIFI_ADDRESS, &[&home], Some(settings::StaticAddress { ip: [192, 168, 0, 64].into(), prefix: 24 }))).unwrap();
+        save("network-fixed", State { stack: vec![Page::Wifi, Page::Network("Home".into())], ..State::default() });
+        let field = Field::Address(home.clone());
+        save("network-address", State { stack: vec![Page::Wifi, Page::Network("Home".into()), Page::Edit(field.clone())], input: field.current(), ..State::default() });
+        settings::write(|tx| [&home, &away].iter().for_each(|n| tx.reset(&format!("/wifi/networks/{n}")))).unwrap();
+        save("ssh-password", State { stack: vec![Page::Ssh, Page::SshPassword], input: "hunter22".into(), ..State::default() });
+        save("github", State { stack: vec![Page::Ssh, Page::GitHub], input: "octocat".into(), ..State::default() });
+        let ed25519 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl alice@laptop";
+        let new_keys = logins::parse(ed25519);
+        save("new-keys", State { stack: vec![Page::Ssh, Page::NewKeys], new_keys, new_from: "At github.com/alice".into(), ..State::default() });
     }
 }

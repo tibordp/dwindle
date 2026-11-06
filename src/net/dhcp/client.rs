@@ -22,6 +22,8 @@ pub struct Lease {
     pub dns: Vec<Ipv4Addr>,
     pub server: Ipv4Addr,
     pub duration: Duration,
+    /// Not from DHCP at all, but the network's fixed address: it never runs out.
+    pub fixed: bool,
 }
 
 impl Lease {
@@ -92,6 +94,7 @@ pub(super) fn lease(ack: Message, server: Ipv4Addr) -> Lease {
         dns: ack.dns,
         server,
         duration: Duration::from_secs(ack.lease_secs.unwrap_or(3600).max(60) as u64),
+        fixed: false,
     }
 }
 

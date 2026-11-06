@@ -107,6 +107,12 @@ commands:
                       on stdin and stays out of sight and the log
                       (read -s p; echo \"$p\" | ssh kindle wifi join SSID)
   wifi forget [SSID]  forget SSID, or every network, leaving it if joined
+  wifi address SSID [auto | ADDRESS[/LENGTH] [ROUTER]]
+                      how SSID gets its address, or have it ask for one by DHCP
+                      (auto) or take a fixed one, /24 unless told, and send what
+                      isn't on that network to ROUTER; name servers are
+                      /net/nameservers, whichever it is (settings /net/nameservers
+                      1.1.1.1,9.9.9.9)
   wifi on|off         turn the radio on or off, also across reboots
   insmod PATH [ARG..] load a module; PATH is relative to /lib/modules/<release>
   rmmod NAME          unload a module
@@ -126,6 +132,29 @@ commands:
 ";
 
 #[cfg(feature = "persistence")]
+const HELP_SSH: &str = "  ssh                 who can log in over SSH: the keys, numbered, and whether
+                      there's a password
+  ssh add [github USER | store]
+                      let the keys on stdin log in (ssh kindle ssh add <
+                      ~/.ssh/id_ed25519.pub), or GitHub's for USER, or those in
+                      *.pub and authorized_keys at the top of the user store
+  ssh remove N|FINGERPRINT
+                      stop a key logging in
+  ssh password [PASSWORD]
+                      have SSH take a password as well as keys, kept only as a
+                      hash; without PASSWORD it comes on stdin and stays out of
+                      sight (read -s p; echo \"$p\" | ssh kindle ssh password).
+                      Any password will do, '' too. Wrong ones lock everyone out
+                      for longer each time, up to a minute, so keys are better
+  ssh password --off  only keys, again
+  ssh on|off          whether SSH listens at all, also across reboots. Off ends
+                      every session, this one too; the shell is still on USB as a
+                      serial port (usb serial), and in recovery
+";
+#[cfg(not(feature = "persistence"))]
+const HELP_SSH: &str = "";
+
+#[cfg(feature = "persistence")]
 const HELP_CLEAN: &str = "  clean [--delete]    what stock and the jailbreak left on the disk, and nothing here
                       uses; removes it if told to
 ";
@@ -140,7 +169,7 @@ starting with a space stays out of it), and the usual Ctrl keys edit.
 ";
 
 fn help() -> String {
-    format!("{HELP}{HELP_CLEAN}{HELP_WORDS}")
+    format!("{HELP}{HELP_SSH}{HELP_CLEAN}{HELP_WORDS}")
 }
 
 /// Every command, for completion; as in [`help`].
@@ -149,7 +178,10 @@ const COMMANDS: &[&str] = &[
     #[cfg(feature = "persistence")]
     "clean",
     "clipboard", "cpu", "date", "dmesg", "fetch", "help", "insmod", "install", "light", "log", "ls", "power",
-    "poweroff", "ps", "reboot", "rmmod", "screen", "services", "settings", "status", "stay", "suspend", "udc", "usb", "wifi", "write",
+    "poweroff", "ps", "reboot", "rmmod", "screen", "services", "settings", 
+    #[cfg(feature = "persistence")]
+    "ssh",
+    "status", "stay", "suspend", "udc", "usb", "wifi", "write",
 ];
 
 /// Files and directories whose path starts with `partial`, relative to
@@ -203,6 +235,14 @@ pub(super) fn complete(words: &[String], partial: &str) -> Vec<String> {
         ["cpu"] => power::cpufreq().map(|f| f.governors).unwrap_or_default(),
         ["insmod"] => return files(partial, &Path::new("/lib/modules").join(sys::uname_release())),
         ["light"] => words(&["off"]),
+        #[cfg(feature = "persistence")]
+        ["ssh"] => words(&["add", "remove", "password", "on", "off"]),
+        #[cfg(feature = "persistence")]
+        ["ssh", "add"] => words(&["github", "store"]),
+        #[cfg(feature = "persistence")]
+        ["ssh", "remove"] => super::logins::keys().unwrap_or_default().iter().map(super::logins::fingerprint).collect(),
+        #[cfg(feature = "persistence")]
+        ["ssh", "password"] => words(&["--off"]),
         ["log"] => words(&["-f"]),
         ["power"] => words(&["dim", "sleep", "usb-sleep"]),
         ["power", _] => words(&["never"]),
@@ -215,7 +255,9 @@ pub(super) fn complete(words: &[String], partial: &str) -> Vec<String> {
         }
         ["settings", "reset", ..] => return setting_paths(partial),
         ["settings", rest @ ..] if rest.len() % 2 == 0 => return setting_paths(partial),
-        ["wifi"] => words(&["scan", "join", "forget", "on", "off"]),
+        ["wifi"] => words(&["scan", "join", "forget", "address", "on", "off"]),
+        ["wifi", "address"] => wifi::remembered(),
+        ["wifi", "address", _] => words(&["auto"]),
         ["wifi", "forget"] => settings::children("/wifi/networks")
             .iter()
             .filter_map(|n| settings::unname(n))
@@ -296,6 +338,7 @@ fn loggable(line: &str, words: &[String]) -> String {
     let hidden = match w.as_slice() {
         ["wifi", "join", _, _] => vec![3],
         ["clipboard", _, ..] => (1..w.len()).collect(),
+        ["ssh", "password", p] if *p != "--off" => vec![2],
         ["settings", first, ..] if first.starts_with('/') => (2..w.len()).step_by(2).filter(|&i| settings::secret(w[i - 1])).collect(),
         _ => vec![],
     };
@@ -310,7 +353,7 @@ fn loggable(line: &str, words: &[String]) -> String {
 pub fn wants_stdin(line: &str) -> bool {
     let words = words(line).unwrap_or_default();
     let w: Vec<&str> = words.iter().map(String::as_str).collect();
-    matches!(w.as_slice(), ["install"] | ["install", _] | ["wifi", "join", _] | ["clipboard", "-"])
+    matches!(w.as_slice(), ["install"] | ["install", _] | ["wifi", "join", _] | ["clipboard", "-"] | ["ssh", "add"] | ["ssh", "password"])
 }
 
 /// The file a command wants sent as it's read, which the transport does if it can.
@@ -477,6 +520,8 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
             ["--delete"] => blocking(|| super::clean::run(true)).await.map(Output::ok),
             _ => Ok(Output::err("usage: clean [--delete]\n".into())),
         },
+        #[cfg(feature = "persistence")]
+        "ssh" => Ok(ssh_command(&args, stdin).await),
         "ps" => Ok(Output::ok(ps())),
         "services" => match args.as_slice() {
             [] => Ok(Output::ok(services())),
@@ -634,6 +679,103 @@ fn power_command(args: &[&str]) -> Output {
     }
     power::set_policy(policy);
     Output::ok(format!("{key}: {}\n", value.map_or("never".into(), |d| format!("after {}s idle", d.as_secs()))))
+}
+
+/// `ssh`: who can log in over SSH, and changing that.
+#[cfg(feature = "persistence")]
+async fn ssh_command(args: &[&str], stdin: &[u8]) -> Output {
+    use super::logins;
+    use russh::keys::PublicKey;
+
+    async fn add(found: Result<Vec<PublicKey>, String>) -> Output {
+        let found = match found {
+            Ok(found) => found,
+            Err(e) => return Output::err(format!("ssh add: {e}\n")),
+        };
+        let count = found.len();
+        match blocking(move || logins::add(&found)).await {
+            Ok(0) => Output::ok(format!("{} already here\n", if count == 1 { "that key's" } else { "those keys are all" })),
+            Ok(1) => Output::ok("added a key\n".into()),
+            Ok(n) => Output::ok(format!("added {n} keys\n")),
+            Err(e) => Output::err(format!("ssh add: {e}\n")),
+        }
+    }
+
+    match args {
+        [] => match blocking(logins::keys).await {
+            Ok(keys) => {
+                let mut out = String::new();
+                if keys.is_empty() {
+                    out.push_str("no keys can log in\n");
+                } else {
+                    out.push_str("these keys can log in:\n");
+                }
+                for (i, key) in keys.iter().enumerate() {
+                    let _ = writeln!(out, "{:>3}  {}  {}", i + 1, logins::fingerprint(key), logins::name(key));
+                }
+                out.push_str(if logins::has_password() { "and so can the password\n" } else { "and there's no password\n" });
+                Output::ok(out)
+            }
+            Err(e) => Output::err(format!("ssh: {}: {e}\n", logins::AUTHORIZED_KEYS)),
+        },
+        ["add"] => {
+            let keys = logins::parse(&String::from_utf8_lossy(stdin));
+            let found = if keys.is_empty() { Err("no key on stdin (ssh kindle ssh add < ~/.ssh/id_ed25519.pub)".to_owned()) } else { Ok(keys) };
+            add(found).await
+        }
+        #[cfg(feature = "https")]
+        ["add", "github", user] => add(logins::from_github(user).await).await,
+        ["add", "store"] => add(blocking(|| Ok(logins::from_store())).await.unwrap_or_else(|e| Err(e.to_string()))).await,
+        ["remove", which] => {
+            let which = which.to_string();
+            let removed = blocking(move || {
+                let keys = logins::keys()?;
+                let bare = |f: &str| f.trim_start_matches("SHA256:").to_owned();
+                let key = match which.parse::<usize>() {
+                    Ok(n) => keys.get(n.wrapping_sub(1)),
+                    Err(_) => keys.iter().find(|k| bare(&logins::fingerprint(k)) == bare(&which)),
+                };
+                match key {
+                    Some(key) => logins::remove(key).map(|_| Some(format!("removed {}\n", logins::name(key)))),
+                    None => Ok(None),
+                }
+            });
+            match removed.await {
+                Ok(Some(said)) => Output::ok(said),
+                Ok(None) => Output::err("ssh remove: no such key; ssh lists them\n".into()),
+                Err(e) => Output::err(format!("ssh remove: {e}\n")),
+            }
+        }
+        [state @ ("on" | "off")] => {
+            let on = *state == "on";
+            match settings::write(|tx| tx.set(&settings::keys::SSH_ENABLED, on)) {
+                Ok(_) if on => Output::ok("SSH on\n".into()),
+                // Over SSH, this may be the last of it to arrive.
+                Ok(_) => Output::ok("SSH off: every session ends, and the shell is on USB as a serial port, and in recovery\n".into()),
+                Err(e) => Output::err(format!("ssh {state}: {e}\n")),
+            }
+        }
+        ["password", "--off"] => match blocking(|| Ok(logins::set_password(None))).await {
+            Ok(Ok(())) => Output::ok("no password now: only keys can log in\n".into()),
+            Ok(Err(e)) => Output::err(format!("ssh password: {e}\n")),
+            Err(e) => Output::err(format!("ssh password: {e}\n")),
+        },
+        ["password", given @ ..] if given.len() <= 1 => {
+            let password = match given.first() {
+                Some(given) => given.to_string(),
+                None if !stdin.is_empty() => String::from_utf8_lossy(stdin).trim_end_matches(['\r', '\n']).to_owned(),
+                // Nothing on stdin is nothing given, as at a prompt; an empty password is
+                // there for the asking, as ''.
+                None => return Output::err("ssh password: no password; give it on stdin (read -s p; echo \"$p\" | ssh kindle ssh password), or '' for an empty one\n".into()),
+            };
+            match blocking(move || Ok(logins::set_password(Some(&password)))).await {
+                Ok(Ok(())) => Output::ok("SSH takes the password now, as well as keys\n".into()),
+                Ok(Err(e)) => Output::err(format!("ssh password: {e}\n")),
+                Err(e) => Output::err(format!("ssh password: {e}\n")),
+            }
+        }
+        _ => Output::err("usage: ssh [add [github USER | store] | remove N|FINGERPRINT | password [PASSWORD | --off] | on | off]\n".into()),
+    }
 }
 
 fn settings_command(args: &[&str]) -> Output {
@@ -820,7 +962,41 @@ async fn wifi_command(args: &[&str], stdin: &[u8]) -> Output {
             ([], _) => "no networks remembered\n".into(),
             (names, _) => format!("forgot {}\n", names.join(", ")),
         }),
-        _ => return Output::err("usage: wifi [scan | join SSID [PASSPHRASE] | forget [SSID] | on | off]\n".into()),
+        ["address", ssid, how @ ..] if how.len() <= 2 => {
+            use settings::Type as _;
+            let name = settings::name(ssid.as_bytes());
+            let set = match how {
+                [] => None,
+                ["auto"] => Some((None, None)),
+                [address, router @ ..] => match (Option::<settings::StaticAddress>::parse(address), router.first().map(|r| Option::<std::net::Ipv4Addr>::parse(r))) {
+                    (Ok(address), None) => Some((address, None)),
+                    (Ok(address), Some(Ok(router))) => Some((address, router)),
+                    (Err(e), _) | (_, Some(Err(e))) => return Output::err(format!("wifi address: {e}\n")),
+                },
+            };
+            if let Some((address, router)) = set {
+                let written = settings::write(|tx| {
+                    tx.set_at(&settings::keys::WIFI_ADDRESS, &[&name], address);
+                    tx.set_at(&settings::keys::WIFI_ROUTER, &[&name], router);
+                });
+                if let Err(e) = written {
+                    return Output::err(format!("wifi address: {e}\n"));
+                }
+            }
+            let address = settings::get_at(&settings::keys::WIFI_ADDRESS, &[&name]);
+            let router = settings::get_at(&settings::keys::WIFI_ROUTER, &[&name]);
+            Ok(match address {
+                None => format!("{ssid}: an address by DHCP\n"),
+                Some(a) => format!(
+                    "{ssid}: {}/{} via {}{}\n",
+                    a.ip,
+                    a.prefix,
+                    router.map_or("nothing".to_owned(), |r| r.to_string()),
+                    if settings::get(&settings::keys::NAMESERVERS).0.is_empty() { "; no name servers, until /net/nameservers has some" } else { "" }
+                ),
+            })
+        }
+        _ => return Output::err("usage: wifi [scan | join SSID [PASSPHRASE] | forget [SSID] | address SSID [auto | ADDRESS[/LENGTH] [ROUTER]] | on | off]\n".into()),
     };
     match result {
         Ok(text) => Output::ok(text),
@@ -959,6 +1135,15 @@ mod tests {
         assert_eq!(log("wifi join Home"), "wifi join Home");
         assert_eq!(log("settings /power/dim 30 /wifi/networks/Home/pmk 00"), "settings /power/dim 30 /wifi/networks/Home/pmk (hidden)");
         assert_eq!(log("settings /power/dim  30"), "settings /power/dim  30");
+        assert_eq!(log("ssh password 'correct horse'"), "ssh password (hidden)");
+        assert_eq!(log("ssh password --off"), "ssh password --off");
+        assert_eq!(log("ssh password off"), "ssh password (hidden)");
+    }
+
+    #[test]
+    fn ssh_takes_keys_and_a_password_on_stdin() {
+        assert!(wants_stdin("ssh add") && wants_stdin("ssh password"));
+        assert!(!wants_stdin("ssh add github someone") && !wants_stdin("ssh password 'correct horse'") && !wants_stdin("ssh password --off"));
     }
 
     #[test]

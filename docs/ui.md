@@ -312,7 +312,7 @@ pub enum Key {
   shortcuts). A widget can consume everything, so Tab and Escape never
   escape it.
 - **The keyboard is coupled to fields only by a purpose hint**: text,
-  number, email, URL, password, PIN or terminal. It chooses the layout and
+  number, email, URL, password, PIN, terminal or IPv4 address. It chooses the layout and
   never sees the text.
 
 ### Focus
@@ -602,7 +602,10 @@ Widgets:
 - **Text field:** a box with a 2 px border, 4 px while focused; a 3 px ink
   cursor that never blinks; inverted selection; placeholder in mid.
 - **List item:** a full-width row at least 8 mm tall with a light
-  separator; pressed inverted.
+  separator; pressed inverted. Its detail is one line, or more if asked, for
+  what has to be seen whole, like a key's fingerprint.
+- **Text** that changes in place can keep the height of all the lines it may
+  take, so that nothing below it moves when it says less.
 
 ## The on-screen keyboard
 
@@ -611,7 +614,8 @@ Widgets:
 - Shift capitalizes the next letter; a double tap (within 400 ms) is caps
   lock. `?123` switches to a page with every other ASCII symbol.
 - **Layouts follow the purpose hint:** a keypad four keys wide for numbers
-  (with `-`, `.` and `,`) and for PINs (digits only); `@` beside the space
+  (with `-`, `.` and `,`), for addresses (`/` in place of `-`, for a prefix
+  length) and for PINs (digits only); `@` beside the space
   bar for email, `/` for URLs; passwords never capitalize. A terminal gets
   the text layout.
 - Keys invert with a Feedback update while held and send on release, so
@@ -635,7 +639,8 @@ The screen can be seen and used over the network with VNC, if it's turned on in 
 with a password if it's been given one: main build only. It's a copy of what's sent to the panel, kept up
 only while the service is on, so it shows what the panel shows, and a viewer costs the
 panel nothing. Its pointer is one finger, so no pinching, and its keyboard goes to the app
-in front. It keeps the system awake while connected, as an SSH session does. It can listen
+in front, and what the viewer pastes goes on the clipboard, for anything to paste. It keeps
+the system awake while connected, as an SSH session does. It can listen
 only on the Kindle itself instead, to be reached through an SSH tunnel. A landscape app
 turns the view and the pointer with it, for a client that can take a change of size. The
 system's own layers come sideways over one, as they do on the device held that way.

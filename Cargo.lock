@@ -526,6 +526,8 @@ name = "dwindle"
 version = "0.1.0"
 dependencies = [
  "aes",
+ "argon2",
+ "base64ct",
  "des 0.8.1",
  "dwindle-api",
  "dwindle-apps",

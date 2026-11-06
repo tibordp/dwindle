@@ -22,15 +22,17 @@ const TAP_SHOWN: Duration = Duration::from_millis(150);
 pub struct Text {
     spans: Vec<Span>,
     max_lines: Option<usize>,
+    /// Whether it takes the height of all `max_lines`, however few it fills.
+    keep_lines: bool,
     selectable: bool,
 }
 
 pub fn text(s: impl Into<String>) -> Text {
-    Text { spans: vec![Span::new(s, theme::body())], max_lines: None, selectable: false }
+    Text { spans: vec![Span::new(s, theme::body())], max_lines: None, keep_lines: false, selectable: false }
 }
 
 pub fn rich(spans: impl IntoIterator<Item = Span>) -> Text {
-    Text { spans: spans.into_iter().collect(), max_lines: None, selectable: false }
+    Text { spans: spans.into_iter().collect(), max_lines: None, keep_lines: false, selectable: false }
 }
 
 impl Text {
@@ -44,6 +46,14 @@ impl Text {
     /// At most `n` lines, the last ending in "…" if cut.
     pub fn lines(mut self, n: usize) -> Self {
         self.max_lines = Some(n);
+        self
+    }
+
+    /// At most `n` lines, always as tall as `n` of them: for text that changes in place, so
+    /// that what's below it stays where it is.
+    pub fn keep_lines(mut self, n: usize) -> Self {
+        self.max_lines = Some(n);
+        self.keep_lines = true;
         self
     }
 
@@ -80,7 +90,20 @@ impl<M: 'static> Widget<M> for Text {
             s.selection = None;
         }
         let l = &s.cached.as_ref().unwrap().2;
-        c.constrain(Size::new(l.width(), l.height()))
+        let height = match self.max_lines.filter(|_| self.keep_lines) {
+            Some(n) => {
+                // A line's height, from a line of this style if there's none to go by.
+                let line = if l.lines() > 0 && l.height() > 0 {
+                    l.height() as f32 / l.lines() as f32
+                } else {
+                    let style = self.spans.first().map_or_else(theme::body, |s| s.style);
+                    cx.fonts.layout(&[Span::new("X", style)], None, Some(1)).height() as f32
+                };
+                (line * n as f32).ceil() as i32
+            }
+            None => l.height(),
+        };
+        c.constrain(Size::new(l.width(), height))
     }
 
     fn paint(&self, tree: &Tree, cx: &mut PaintCx, p: &mut Painter) {
@@ -539,17 +562,25 @@ impl<M: 'static> Widget<M> for Checkbox<M> {
 pub struct ListItem<M> {
     title: String,
     detail: Option<String>,
+    detail_lines: usize,
     icon: Option<Icon>,
     on_press: Option<M>,
 }
 
 pub fn list_item<M: Clone + Send + 'static>(title: impl Into<String>) -> ListItem<M> {
-    ListItem { title: title.into(), detail: None, icon: None, on_press: None }
+    ListItem { title: title.into(), detail: None, detail_lines: 1, icon: None, on_press: None }
 }
 
 impl<M: Clone + Send + 'static> ListItem<M> {
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
+        self
+    }
+
+    /// How many lines the detail may wrap on to, if it doesn't fit on one: for something
+    /// that has to be seen whole, like a fingerprint. It takes only the lines it needs.
+    pub fn detail_lines(mut self, lines: usize) -> Self {
+        self.detail_lines = lines.max(1);
         self
     }
 
@@ -595,7 +626,7 @@ impl<M: Clone + Send + 'static> Widget<M> for ListItem<M> {
         let width = c.bounded_width().map(|w| (w - self.text_at() - theme::SPACE_M) as f32);
         let title = cx.fonts.layout(&[Span::new(&self.title, TextStyle { grey: ink, ..theme::body() })], width, Some(1));
         let quiet = if pressed { theme::LIGHT } else { theme::DARK };
-        let detail = self.detail.as_ref().map(|d| cx.fonts.layout(&[Span::new(d, TextStyle { grey: quiet, ..theme::small() })], width, Some(1)));
+        let detail = self.detail.as_ref().map(|d| cx.fonts.layout(&[Span::new(d, TextStyle { grey: quiet, ..theme::small() })], width, Some(self.detail_lines)));
         let h = title.height() + detail.as_ref().map_or(0, |d| d.height()) + 2 * theme::SPACE_S;
         let w = c.bounded_width().unwrap_or(title.width() + self.text_at() + theme::SPACE_M);
         s.texts = Some((pressed, title, detail));

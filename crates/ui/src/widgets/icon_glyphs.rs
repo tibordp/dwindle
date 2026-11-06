@@ -28,6 +28,7 @@ pub const HAZE: char = '\u{efaa}';
 pub const HAZE_MOON: char = '\u{faf8}';
 pub const HOME: char = '\u{eac1}';
 pub const INFO_CIRCLE: char = '\u{eac5}';
+pub const KEY: char = '\u{eac7}';
 pub const LAYOUT_GRID: char = '\u{edba}';
 pub const MINUS: char = '\u{eaf2}';
 pub const MOON: char = '\u{eaf8}';
