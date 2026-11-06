@@ -19,6 +19,9 @@ for option in $(grep -o -E '^CONFIG_[A-Z0-9_]+=[^ ]*' /in/kernel.config); do
 done
 # How uname -v tells it's ours: "#1 PREEMPT dwindle <commit>".
 export KBUILD_BUILD_USER=dwindle KBUILD_BUILD_HOST=kindle KBUILD_BUILD_VERSION=1 KBUILD_BUILD_TIMESTAMP="dwindle $BUILD"
+# mkcompile_h keeps compile.h when only the version line differs, which would keep the first
+# build's commit there.
+rm -f include/generated/compile.h
 # Emulated make now and then loses track of a child; it carries on from where it was.
 for try in 1 2 3; do make -j"$(nproc)" zImage > /tmp/kernel.log 2>&1 && break; done || { tail -30 /tmp/kernel.log; exit 1; }
 cp arch/arm/boot/zImage /out/zImage
