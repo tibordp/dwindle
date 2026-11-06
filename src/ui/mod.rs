@@ -146,7 +146,7 @@ pub struct Shell {
     pub power: SystemLayer,
     /// What's shown in place of an app in front that stopped by itself, given what it's
     /// called.
-    pub stopped: fn(&'static str, Option<String>) -> Element<Request>,
+    pub stopped: fn(&'static str, Option<String>, bool) -> Element<Request>,
     /// What asks which of these apps should have the file with this name.
     pub choosing: Chooser,
 }
@@ -454,6 +454,31 @@ enum Msg {
     #[cfg_attr(not(feature = "apps"), allow(dead_code))]
     /// An app in a process of its own has gone, or `started` never got going, and `why`.
     Ended { layer: LayerId, why: String, started: bool },
+    /// Kiosk mode: what it is, after `Some` sets it, to an app or off.
+    Kiosk(Option<Option<String>>, Reply<Option<&'static str>>),
+}
+
+/// One app kept in front for the rest of this boot, with no way to another from the screen, and
+/// started again whenever it stops, sooner the longer it ran. Only the shell sets it or ends it,
+/// which says there's a way back in that isn't the screen.
+struct Kiosk {
+    app: usize,
+    /// Stops in a row, each soon after the last start.
+    failures: u32,
+    /// When it last started.
+    since: Duration,
+    /// When it's to start again, after stopping.
+    restart_at: Option<Duration>,
+}
+
+/// Having run this long, an app that stops starts again at once.
+const KIOSK_SETTLED: Duration = Duration::from_secs(60);
+const KIOSK_MOST_WAIT: Duration = Duration::from_secs(60);
+
+/// How long to wait before starting again after `failures` quick stops: 1, 2, 4… up to a minute,
+/// so that one that can't run doesn't refresh the panel all day.
+fn kiosk_wait(failures: u32) -> Duration {
+    Duration::from_secs(1u64 << failures.min(6)).min(KIOSK_MOST_WAIT)
 }
 
 static TX: OnceLock<Sender<Msg>> = OnceLock::new();
@@ -729,7 +754,7 @@ struct Host {
     sheet: Overlay,
     power: Overlay,
     edge: TopEdge,
-    stopped: fn(&'static str, Option<String>) -> Element<Request>,
+    stopped: fn(&'static str, Option<String>, bool) -> Element<Request>,
     chooser: Chooser,
     choosing: Option<Choosing>,
     /// The apps to go back to, the last being the app that opened what's in front. They
@@ -747,6 +772,7 @@ struct Host {
     clipboard: String,
     /// The layer each finger went down on.
     fingers: Vec<(u32, LayerId)>,
+    kiosk: Option<Kiosk>,
 }
 
 /// Runs the screen on the calling thread: opens the panel and the
@@ -777,7 +803,7 @@ pub fn run(fb_path: &str, touch_path: &'static str, shell: Shell, runtime: tokio
     let sleep_screen = c.add_layer(screen, 100);
     let edge = TopEdge::default();
     let apps = shell.apps.into_iter().map(|app| Slot { app, layer: None, stopped: false }).collect();
-    let mut host = Host { c, runtime, tx, apps, front: 0, sleep_screen, keyboard, sheet, power, edge, stopped: shell.stopped, chooser: shell.choosing, choosing: None, back: Vec::new(), going_down: None, showing_asleep: None, covered: false, clipboard: String::new(), fingers: Vec::new() };
+    let mut host = Host { c, runtime, tx, apps, front: 0, sleep_screen, keyboard, sheet, power, edge, stopped: shell.stopped, chooser: shell.choosing, choosing: None, back: Vec::new(), going_down: None, showing_asleep: None, covered: false, clipboard: String::new(), fingers: Vec::new(), kiosk: None };
     if !host.apps.is_empty() {
         host.bring_to_front(0, clock::since_boot());
     }
@@ -795,8 +821,12 @@ impl Host {
             if self.showing_asleep.as_ref().is_some_and(|(_, by)| now >= *by) {
                 self.shown_asleep(now);
             }
+            if self.kiosk.as_ref().and_then(|k| k.restart_at).is_some_and(|at| now >= at) {
+                self.restart_kiosk(now);
+            }
             let next = self.c.tick(now);
-            let next = [next, self.going_down.as_ref().map(|(_, by)| *by), self.showing_asleep.as_ref().map(|(_, by)| *by)].into_iter().flatten().min();
+            let restart = self.kiosk.as_ref().and_then(|k| k.restart_at);
+            let next = [next, self.going_down.as_ref().map(|(_, by)| *by), self.showing_asleep.as_ref().map(|(_, by)| *by), restart].into_iter().flatten().min();
             let msg = match next {
                 Some(at) => match rx.recv_timeout(at.saturating_sub(now)) {
                     Ok(m) => m,
@@ -850,6 +880,19 @@ impl Host {
                 }
             }
             Msg::System(action) => self.system(action, now),
+            Msg::ToggleSheet(reply) if self.kiosk.is_some() => drop(reply.send(Err(io::Error::other("there's no sheet in kiosk mode")))),
+            Msg::Switch(_, reply) if self.kiosk.is_some() => drop(reply.send(Err(io::Error::other("in kiosk mode: kiosk off first")))),
+            Msg::Kiosk(change, reply) => {
+                let result = match change {
+                    None => Ok(()),
+                    Some(None) => {
+                        self.leave_kiosk(now);
+                        Ok(())
+                    }
+                    Some(Some(name)) => self.enter_kiosk(&name, now),
+                };
+                let _ = reply.send(result.map(|()| self.kiosk.as_ref().map(|k| self.apps[k.app].app.name)));
+            }
             Msg::ToggleSheet(reply) => {
                 if self.c.is_visible(self.sheet.id) {
                     self.close_sheet();
@@ -980,6 +1023,15 @@ impl Host {
                         self.hide_keyboard();
                         self.show_stopped((!started).then_some(why), now);
                     }
+                    if let Some(kiosk) = self.kiosk.as_mut().filter(|k| k.app == i) {
+                        if now.saturating_sub(kiosk.since) >= KIOSK_SETTLED {
+                            kiosk.failures = 0;
+                        }
+                        let wait = kiosk_wait(kiosk.failures);
+                        kiosk.failures += 1;
+                        kiosk.restart_at = Some(now + wait);
+                        log!("ui: kiosk: starting {} again in {}s", self.apps[i].app.name, wait.as_secs());
+                    }
                 }
             }
         }
@@ -991,13 +1043,49 @@ impl Host {
         let screen = self.c.screen();
         let (id, surface) = self.c.add_layer(screen, 0);
         let (input, rx) = tmpsc::unbounded_channel();
+        let kiosk = self.kiosk.as_ref().is_some_and(|k| k.app == self.front);
         let slot = &mut self.apps[self.front];
-        run_here(&self.runtime, Who::App(id), (self.stopped)(slot.app.label, not_started), surface, rx, true, self.tx.clone(), |r| Some(Msg::System(r)));
+        run_here(&self.runtime, Who::App(id), (self.stopped)(slot.app.label, not_started, kiosk), surface, rx, true, self.tx.clone(), |r| Some(Msg::System(r)));
         slot.layer = Some(Layer { id, input, pid: Arc::default() });
         slot.stopped = true;
         self.c.set_visible(id, true, Kind::Full);
         self.c.wait_for(&[id], now);
         self.c.focus(Some(id));
+    }
+
+    /// Puts app `name` in front for the rest of this boot, with no way to another from the
+    /// screen: no sheet, the top edge the app's, and its own asking to go elsewhere ignored.
+    fn enter_kiosk(&mut self, name: &str, now: Duration) -> io::Result<()> {
+        let i = self.apps.iter().position(|s| s.app.name == name).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no app {name:?}")))?;
+        self.close_sheet();
+        if self.choosing.is_some() {
+            self.not_chosen();
+        }
+        self.forget_back();
+        self.show(i, now);
+        self.kiosk = Some(Kiosk { app: i, failures: 0, since: now, restart_at: None });
+        log!("ui: kiosk: {name}, until the next boot");
+        Ok(())
+    }
+
+    fn leave_kiosk(&mut self, now: Duration) {
+        let Some(kiosk) = self.kiosk.take() else { return };
+        // What says it'll start again by itself would say so wrongly now.
+        self.stop_showing_stopped(kiosk.app);
+        log!("ui: kiosk: off");
+        self.system(Request::Home, now);
+        if self.front == kiosk.app && self.apps[kiosk.app].layer.is_none() {
+            self.bring_to_front(kiosk.app, now);
+        }
+    }
+
+    fn restart_kiosk(&mut self, now: Duration) {
+        let Some(kiosk) = self.kiosk.as_mut() else { return };
+        kiosk.restart_at = None;
+        kiosk.since = now;
+        let i = kiosk.app;
+        self.stop_showing_stopped(i);
+        self.bring_to_front(i, now);
     }
 
     fn front_id(&self) -> Option<LayerId> {
@@ -1055,6 +1143,10 @@ impl Host {
     }
 
     fn system(&mut self, request: Request, now: Duration) {
+        // In kiosk mode, nothing on the screen goes anywhere else.
+        if self.kiosk.is_some() && matches!(request, Request::Home | Request::Back | Request::Open(_)) {
+            return log!("ui: kiosk: {request:?} ignored");
+        }
         match request {
             Request::Home => {
                 self.close_sheet();
@@ -1082,6 +1174,10 @@ impl Host {
                 }
             }
             Request::Reopen => {
+                if let Some(kiosk) = self.kiosk.as_mut() {
+                    kiosk.restart_at = None;
+                    kiosk.since = now;
+                }
                 let front = self.front;
                 self.stop_showing_stopped(front);
                 self.bring_to_front(front, now);
@@ -1175,6 +1271,10 @@ impl Host {
 
     /// A file for whichever app takes it.
     fn open_file(&mut self, from: &str, name: String, file: OwnedFd, reply: Reply<()>, now: Duration) {
+        if self.kiosk.is_some() {
+            let _ = reply.send(Err(io::Error::other("there's only the one app in kiosk mode")));
+            return;
+        }
         // An app behind others doesn't get to take over the screen.
         if self.apps.get(self.front).is_none_or(|s| s.app.name != from) {
             let _ = reply.send(Err(io::Error::other("it isn't in front")));
@@ -1315,7 +1415,8 @@ impl Host {
             touch::Phase::Up => TouchPhase::Up,
         };
         let touch = Touch { finger: t.finger as u32, at: Point::new(t.x, t.y), phase };
-        if self.c.is_visible(self.sheet.id) || self.c.is_visible(self.power.id) {
+        // In kiosk mode the top edge is the app's like the rest.
+        if self.c.is_visible(self.sheet.id) || self.c.is_visible(self.power.id) || self.kiosk.is_some() {
             return self.deliver(touch);
         }
         match self.edge.touch(touch) {
@@ -1507,6 +1608,11 @@ pub async fn switch(name: &str) -> io::Result<()> {
     request(|r| Msg::Switch(name.to_owned(), r)).await
 }
 
+/// Kiosk mode's app, after `change` sets it to one, or turns it off with `Some(None)`.
+pub async fn kiosk(change: Option<Option<String>>) -> io::Result<Option<&'static str>> {
+    request(|r| Msg::Kiosk(change, r)).await
+}
+
 /// Shows the whole screen again, with a flash.
 pub async fn redraw() -> io::Result<()> {
     request(Msg::Redraw).await
@@ -1613,6 +1719,12 @@ impl power::Step for Screen {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_kiosk_waits_longer_each_time_up_to_a_minute() {
+        let waits: Vec<u64> = (0..9).map(|n| kiosk_wait(n).as_secs()).collect();
+        assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
+    }
 
     #[test]
     fn an_empty_battery_is_drawn_in_the_middle_and_empty() {

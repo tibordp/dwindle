@@ -1,6 +1,6 @@
 //! What's shown in place of an app that stopped by itself, or couldn't start, and why. It
 //! waits to be asked to start it again, so an app that can't get going doesn't go round and
-//! round.
+//! round: but for a kiosk's, which starts again by itself, and has no way home.
 
 use dwindle_ui::component::{Component, Update, component};
 use dwindle_ui::theme;
@@ -13,6 +13,7 @@ struct Stopped {
     label: &'static str,
     /// Why, if it never started.
     not_started: Option<String>,
+    kiosk: bool,
 }
 
 impl Component for Stopped {
@@ -33,8 +34,19 @@ impl Component for Stopped {
             }
             .style(theme::title())
             .into(),
-            text(self.not_started.clone().unwrap_or_else(|| "Anything it hadn't saved is gone.".into())).into(),
-            row([button("Reopen").on_press(Request::Reopen).into(), button("Home").on_press(Request::Home).into()]).spacing(theme::SPACE_M).into(),
+            text(match (&self.not_started, self.kiosk) {
+                (Some(why), _) => why.clone(),
+                (None, true) => "It starts again by itself in a moment.".to_owned(),
+                (None, false) => "Anything it hadn't saved is gone.".to_owned(),
+            })
+            .into(),
+            if self.kiosk {
+                row([button("Reopen").on_press(Request::Reopen).into()])
+            } else {
+                row([button("Reopen").on_press(Request::Reopen).into(), button("Home").on_press(Request::Home).into()])
+            }
+            .spacing(theme::SPACE_M)
+            .into(),
             expand(space(0, 0)).into(),
         ])
         .spacing(theme::SPACE_L)
@@ -44,6 +56,6 @@ impl Component for Stopped {
     }
 }
 
-pub fn root(label: &'static str, not_started: Option<String>) -> Element<Request> {
-    component(Stopped { label, not_started })
+pub fn root(label: &'static str, not_started: Option<String>, kiosk: bool) -> Element<Request> {
+    component(Stopped { label, not_started, kiosk })
 }

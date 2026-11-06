@@ -168,6 +168,14 @@ const HELP_CLEAN: &str = "  clean [--delete]    what stock and the jailbreak lef
 #[cfg(not(feature = "persistence"))]
 const HELP_CLEAN: &str = "";
 
+#[cfg(feature = "apps")]
+const HELP_KIOSK: &str = "  kiosk [APP | off]   keep APP in front until the next boot, with no sheet and no way
+                      to another app from the screen, and start it again whenever it
+                      stops; only this turns it off
+";
+#[cfg(not(feature = "apps"))]
+const HELP_KIOSK: &str = "";
+
 #[cfg(feature = "kexec")]
 const HELP_KEXEC: &str = "  kexec PATH [CMDLINE] boot the zImage at PATH in place of this kernel, straight into
                       main with no shim, with this one's command line unless given one
@@ -183,7 +191,7 @@ starting with a space stays out of it), and the usual Ctrl keys edit.
 ";
 
 fn help() -> String {
-    format!("{HELP}{HELP_SSH}{HELP_CLEAN}{HELP_KEXEC}{HELP_WORDS}")
+    format!("{HELP}{HELP_SSH}{HELP_CLEAN}{HELP_KEXEC}{HELP_KIOSK}{HELP_WORDS}")
 }
 
 /// Every command, for completion; as in [`help`].
@@ -194,6 +202,8 @@ const COMMANDS: &[&str] = &[
     "clipboard", "cpu", "date", "dmesg", "fetch", "help", "insmod", "install",
     #[cfg(feature = "kexec")]
     "kexec",
+    #[cfg(feature = "apps")]
+    "kiosk",
     "light", "log", "ls", "power",
     "poweroff", "ps", "reboot", "rmmod", "screen", "services", "settings", 
     #[cfg(feature = "persistence")]
@@ -244,6 +254,8 @@ pub(super) fn complete(words: &[String], partial: &str) -> Vec<String> {
     let options = match w.as_slice() {
         [] => words(COMMANDS),
         ["app"] => ui::names().iter().map(|n| n.to_string()).collect(),
+        #[cfg(feature = "apps")]
+        ["kiosk"] => ui::names().iter().map(|n| n.to_string()).chain(["off".to_owned()]).collect(),
         ["services"] => vec!["stop".into(), "start".into()],
         ["services", "stop" | "start"] => service::reports().iter().map(|r| r.name.to_string()).collect(),
         ["cat" | "ls" | "write"] | ["screen", "dump"] => return files(partial, Path::new("/")),
@@ -541,6 +553,21 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
         },
         #[cfg(feature = "persistence")]
         "ssh" => Ok(ssh_command(&args, stdin).await),
+        #[cfg(feature = "apps")]
+        "kiosk" => {
+            let change = match args.as_slice() {
+                [] => None,
+                ["off"] => Some(None),
+                [app] => Some(Some(app.to_string())),
+                _ => return Output::err("usage: kiosk [APP | off]\n".into()),
+            };
+            ui::kiosk(change).await.map(|app| {
+                Output::ok(match app {
+                    Some(app) => format!("kiosk: {app}, until the next boot or kiosk off\n"),
+                    None => "no kiosk\n".to_owned(),
+                })
+            })
+        }
         #[cfg(feature = "kexec")]
         "kexec" => match args.as_slice() {
             [path, cmdline @ ..] => {

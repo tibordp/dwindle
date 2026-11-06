@@ -199,6 +199,21 @@ what they painted to stay up, through suspend too.
   holding it for a second offers the power menu, over whatever is on screen.
   Held for very long, the hardware resets the device, however stuck it is.
 
+### Kiosk mode
+
+`kiosk APP` in the shell keeps one app in front until the next boot, or until `kiosk off`; only
+the shell turns it on or off, and it isn't saved anywhere.
+
+- The top edge's swipe doesn't open the sheet, so touches there go straight to the app. The
+  app's own Home, Back and Open requests are ignored, opening a file in another app is refused,
+  and so are `app NAME` and `screen sheet` from the shell.
+- If the app stops, its page says it starts again by itself, with Reopen and no Home. It does
+  after 1 s, then twice as long each time, at most a minute; a run of a minute or more starts
+  the count again.
+- The power button is unchanged: it suspends, and held offers the power menu. Anyone holding the
+  Kindle can still power it off or reboot it into recovery; kiosk isn't physical security.
+- `kiosk off` goes back to the launcher, as Home does.
+
 ### Suspend
 
 By default a sleep screen covers everything, as most apps' last picture would soon

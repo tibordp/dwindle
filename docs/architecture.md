@@ -498,7 +498,8 @@ lock it holds across `fork`, and the reaper hands the status to whoever's waitin
 **Ending by itself** reaches the relay as the socket closing. `Msg::Ended` removes the layer,
 and if the app was in front, a page says it stopped, offering to reopen it. It doesn't reopen
 by itself, so an app that can't start doesn't go round and round. Behind others, it simply starts
-afresh next time.
+afresh next time. In kiosk mode it does reopen by itself, after a wait that doubles each time, from
+1 s to a minute (see [the UI](ui.md#kiosk-mode)).
 
 ### What's between them
 
@@ -763,7 +764,7 @@ and a notice.
 
 | What | What happens |
 |---|---|
-| An app panics or crashes | it alone is gone; the log says how; the page offers to reopen it |
+| An app panics or crashes | it alone is gone; the log says how; the page offers to reopen it, or in kiosk mode it starts again by itself |
 | An app hangs in front | the compositor stops waiting for it after a second; a swipe and Home stops it, killing it if need be |
 | An app sends nonsense | it's killed |
 | An app holds something when it dies | PID 1 lets go of it |

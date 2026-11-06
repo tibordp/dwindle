@@ -42,8 +42,6 @@ in any order, and being here doesn't mean it's decided.
 
 ## The screen
 
-- **A kiosk app claiming the top edge**, so that the swipe doesn't open the sheet. The way out is
-  then SSH, which fits the shell being the admin interface.
 - **Signage:** something that stays up asleep and updates itself on a schedule, as the calendar
   and weather apps do.
 
