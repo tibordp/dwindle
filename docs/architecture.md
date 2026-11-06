@@ -317,6 +317,15 @@ This is how Calendar's date moves at midnight with the screen untouched and no o
 It sets a waking timer, wakes quietly, repaints into its buffer, calls `show_asleep`, which
 releases the panel for one full refresh and holds it again, then drops its `Wake`.
 
+**A battery at its last** powers it off. The kernel sends `BATTERY=critical` at 3.2 V, or on the
+PMIC's own critical signal, once and only off the charger, after waiting out a dip, and the uevent
+thread takes it to the power controller. With external power there anyway it stays on, as the
+gauge may be wrong; otherwise it goes down as for a power off, with an empty battery and nothing
+else on the screen, which stays there. It isn't armed, so the next boot is recovery: a battery
+that only reads empty can't keep main from coming up forever. Recovery does the same. Plugging a
+charger into a Kindle that's off turns it on, so that's into recovery too. Whether the PMIC's
+alert wakes it from sleep for this isn't known, and nothing of ours wakes it to look.
+
 ## Notices and settings
 
 **`changes`** is one tokio broadcast channel of a small enum: `Supply`, `Lid`, `Light`,

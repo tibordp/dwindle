@@ -445,7 +445,7 @@ enum Msg {
     /// answered once it's on the panel.
     ShowAsleep(Reply<()>),
     /// The system is going down, for this reason; answered once that's on the panel.
-    GoingDown(&'static str, Sender<()>),
+    GoingDown(Exit, Sender<()>),
     Resume,
     /// An app in front wants this file opened by whichever app takes it.
     #[cfg_attr(not(feature = "apps"), allow(dead_code))]
@@ -951,8 +951,8 @@ impl Host {
                     let _ = reply.send(Ok(()));
                 }
             }
-            Msg::GoingDown(message, done) => {
-                self.going_down(message, now);
+            Msg::GoingDown(exit, done) => {
+                self.going_down(exit, now);
                 let _ = done.send(());
             }
             Msg::Resume => {
@@ -1112,10 +1112,13 @@ impl Host {
     }
 
     /// The last thing on the panel, which nothing gets past.
-    fn going_down(&mut self, message: &str, now: Duration) {
+    fn going_down(&mut self, exit: Exit, now: Duration) {
         let screen = self.c.screen();
         let (id, surface) = self.c.add_layer(screen, 200);
-        paint_message(&mut surface.lock().unwrap(), message);
+        match exit {
+            Exit::BatteryEmpty => paint_empty_battery(&mut surface.lock().unwrap()),
+            _ => paint_message(&mut surface.lock().unwrap(), exit.message()),
+        }
         self.c.set_visible(id, true, Kind::Full);
         self.c.flush(now);
         self.c.panel().wait_idle();
@@ -1409,6 +1412,20 @@ fn paint_message(s: &mut Surface, message: &str) {
     fonts.draw(&mut p, &text, at);
 }
 
+/// An empty battery in the middle of the screen, which stays there while it's off: why it is,
+/// in any language.
+fn paint_empty_battery(s: &mut Surface) {
+    let width = s.width.min(s.height) * 2 / 5;
+    let (height, line) = (width / 2, width / 18);
+    let at = Point::new((s.width - width) / 2, (s.height - height) / 2);
+    let mut p = s.painter();
+    p.fill(dwindle_ui::theme::PAPER);
+    p.fill_rect(Rect::new(at.x, at.y, width, height), dwindle_ui::theme::INK);
+    p.fill_rect(Rect::new(at.x + line, at.y + line, width - 2 * line, height - 2 * line), dwindle_ui::theme::PAPER);
+    let nub = height * 2 / 5;
+    p.fill_rect(Rect::new(at.x + width, at.y + (height - nub) / 2, line * 2, nub), dwindle_ui::theme::INK);
+}
+
 /// What's on the panel while the system sleeps: nothing that could go out of date.
 fn paint_sleep_screen(s: &mut Surface, name: &str) {
     let mut fonts = Fonts::new();
@@ -1568,7 +1585,7 @@ pub async fn show_asleep() -> io::Result<()> {
 /// Shows that the system is going down, and that it's on the panel before it does.
 pub fn going_down(exit: Exit) {
     let (done, wait) = mpsc::channel();
-    if send(Msg::GoingDown(exit.message(), done)).is_ok() {
+    if send(Msg::GoingDown(exit, done)).is_ok() {
         let _ = wait.recv();
     }
 }
@@ -1596,6 +1613,21 @@ impl power::Step for Screen {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn an_empty_battery_is_drawn_in_the_middle_and_empty() {
+        let mut s = Surface::new(1072, 1448, 0);
+        paint_empty_battery(&mut s);
+        let (mid_x, mid_y) = (s.width / 2, s.height / 2);
+        assert_eq!(s.get(mid_x, mid_y), dwindle_ui::theme::PAPER, "empty inside");
+        assert_eq!(s.get(10, 10), dwindle_ui::theme::PAPER, "nothing else on the screen");
+        let width = 1072 * 2 / 5;
+        let left = (1072 - width) / 2;
+        assert_eq!(s.get(left + 2, mid_y), dwindle_ui::theme::INK, "its outline");
+        assert_eq!(s.get(left + width + 10, mid_y), dwindle_ui::theme::INK, "its terminal");
+        assert_eq!(s.get(left + width + 10, mid_y - width / 4 + 5), dwindle_ui::theme::PAPER, "narrower than the battery");
+    }
+
     use super::*;
 
     const TEXT: &[Export] = &[Export { interface: dwindle_api::open::NAME, kinds: &["txt", "md"] }];

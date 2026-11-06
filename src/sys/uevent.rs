@@ -119,6 +119,11 @@ fn handle(msg: &[u8]) {
         changes::notify(Change::Supply);
     }
 
+    // The kernel says so once, and only off the charger, after waiting out a dip.
+    if env.get("BATTERY") == Some(&"critical") {
+        power::battery_critical();
+    }
+
     if let Some(lid) = env.get("HALLSENSOR") {
         log!("lid {lid}");
         changes::notify(Change::Lid);

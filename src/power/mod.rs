@@ -281,6 +281,19 @@ pub fn activity() {
 
 /// A `power_supply` uevent: USB power may have come or gone, which counts
 /// as someone being here.
+/// The battery's at its last, as the kernel tells it at 3.2 V or the PMIC's say: off now,
+/// cleanly, rather than have the power go mid-write. Not on external power, whatever it says.
+pub fn battery_critical() {
+    if usb_power().unwrap_or(false) {
+        return crate::log!("power: the battery's critical, but there's external power, so staying on");
+    }
+    crate::log!("power: the battery's critical: powering off");
+    let spawned = std::thread::Builder::new().name("battery".into()).spawn(|| crate::service::shutdown(crate::service::Exit::BatteryEmpty, "the battery is empty"));
+    if let Err(e) = spawned {
+        crate::log!("power: going down: {e}");
+    }
+}
+
 pub fn supply_changed() {
     global().send(Msg::Supply);
 }

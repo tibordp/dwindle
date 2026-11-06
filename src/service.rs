@@ -42,6 +42,9 @@ enum Run {
 pub enum Exit {
     Reboot,
     PowerOff,
+    /// Off, unarmed, as the kernel says the battery's at its last: the next boot is recovery,
+    /// so that a battery that only seems empty can't keep main from ever coming up.
+    BatteryEmpty,
     /// Into the kernel already loaded, which boots as a reboot would.
     #[cfg(feature = "kexec")]
     Kexec,
@@ -52,6 +55,8 @@ impl Exit {
     pub fn message(self) -> &'static str {
         match self {
             Exit::PowerOff => "Powered off",
+            // Shown as a picture, not in words.
+            Exit::BatteryEmpty => "",
             Exit::Reboot if sys::armed() => "Restarting",
             Exit::Reboot => "Restarting into recovery",
             #[cfg(feature = "kexec")]
@@ -443,7 +448,7 @@ pub fn shutdown(exit: Exit, why: &str) -> ! {
     process::kill_all();
     match exit {
         Exit::Reboot => control::bail(why),
-        Exit::PowerOff => control::power_off(why),
+        Exit::PowerOff | Exit::BatteryEmpty => control::power_off(why),
         #[cfg(feature = "kexec")]
         Exit::Kexec => {
             crate::usb::let_go_for_kexec();
