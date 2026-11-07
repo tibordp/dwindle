@@ -165,6 +165,7 @@ starts the service table, and the main thread parks for good.
  crates/sim           a Mac window that behaves like the panel; depends only on dwindle-ui
  crates/api           dwindle-api: what apps ask of the system, the wire format, HTTPS, rasters
  crates/apps          dwindle-apps: the apps in processes of their own
+ crates/ext3          dwindle-ext3: makes an empty ext3 filesystem; std only, used by nothing yet
  .  (src/)            dwindle: PID 1 and the binary
 
  dwindle ──► dwindle-apps ──► dwindle-api
