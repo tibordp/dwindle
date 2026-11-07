@@ -47,6 +47,7 @@ feature, new or existing. If so, it has to manage without whatever's left out.
 | `sleep` | It never suspends. |
 | `timezones` | Everything's UTC, and the tz database isn't in the binary. |
 | `kexec` | No `kexec` in the shell, and no booting into our kernel at boot: recovery stays on Amazon's, with IPv4 only. |
+| `chroots` | No chroots, nor the cgroup hierarchy or devpts. |
 
 As a backstop, `scripts/kindle.sh build` fails if the recovery binary mentions
 `/var/local` or `authorized_keys`.

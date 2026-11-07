@@ -1,0 +1,302 @@
+//! What runs as `dwindle chroot-helper …` in a new process, to put it in a chroot and become
+//! the program asked for. Starting a chroot, it makes a mount namespace, mounts the image from
+//! the loop device it's given and the manifest under it, and `pivot_root`s in, leaving nothing
+//! of the Kindle's in there. Joining one, it `setns`es into the namespace it's given. Then it
+//! goes in the chroot's cgroup, becomes the user, and execs.
+//!
+//! fd 3 is the loop device or the namespace. fd 4 is how it tells PID 1 what went wrong: it
+//! closes at the exec, so PID 1 reading nothing means it ran.
+
+use std::ffi::{CString, OsStr};
+use std::fs;
+use std::io::{self, Write as _};
+use std::os::fd::FromRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::Path;
+
+use crate::sys::{self, process};
+
+const NAMESPACE_OR_LOOP: i32 = 3;
+const SAY: i32 = 4;
+/// As an app: a little behind what's on screen and in PID 1. They get no limit on memory, as
+/// much in a distro reserves more than it uses; they go first when it runs out.
+const NICE: libc::c_int = 5;
+const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+struct Start {
+    device: String,
+    filesystem: String,
+    readonly: bool,
+    staging: String,
+}
+
+#[derive(Default)]
+struct Args {
+    tasks: String,
+    start: Option<Start>,
+    mounts: Vec<[String; 4]>,
+    user: Option<String>,
+    groups: Vec<u32>,
+    env: Vec<String>,
+    command: Vec<String>,
+}
+
+/// Tells PID 1 why, and ends.
+fn fail(why: impl std::fmt::Display) -> ! {
+    let mut say = unsafe { fs::File::from_raw_fd(SAY) };
+    let _ = write!(say, "{why}");
+    std::process::exit(126)
+}
+
+fn parse(args: &[String]) -> Option<Args> {
+    let mut parsed = Args::default();
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        let mut next = || it.next().cloned();
+        match arg.as_str() {
+            "--name" => drop(next()?),
+            "--tasks" => parsed.tasks = next()?,
+            "--join" => {}
+            "--start" => {
+                parsed.start = Some(Start { device: next()?, filesystem: next()?, readonly: next()? == "ro", staging: next()? });
+            }
+            "--mount" => parsed.mounts.push([next()?, next()?, next()?, next()?]),
+            "--root" => parsed.user = None,
+            "--user" => parsed.user = Some(next()?),
+            "--group" => parsed.groups.push(next()?.parse().ok()?),
+            "--env" => parsed.env.push(next()?),
+            "--" => {
+                parsed.command = it.cloned().collect();
+                break;
+            }
+            _ => return None,
+        }
+    }
+    Some(parsed)
+}
+
+pub fn main(args: &[String]) -> ! {
+    process::close_others(&[NAMESPACE_OR_LOOP, SAY]);
+    sys::log::to_stderr_only();
+    unsafe { libc::fcntl(SAY, libc::F_SETFD, libc::FD_CLOEXEC) };
+    let Some(args) = parse(args) else { fail("the helper was given what it doesn't understand") };
+    // Opened while dwindle's paths can still be reached.
+    let tasks = fs::OpenOptions::new().write(true).open(&args.tasks).unwrap_or_else(|e| fail(format!("{}: {e}", args.tasks)));
+    match &args.start {
+        Some(start) => enter_new(start, &args.mounts).unwrap_or_else(|e| fail(e)),
+        None => {
+            if unsafe { libc::setns(NAMESPACE_OR_LOOP, libc::CLONE_NEWNS) } != 0 {
+                fail(format!("joining its namespace: {}", io::Error::last_os_error()));
+            }
+        }
+    }
+    unsafe { libc::close(NAMESPACE_OR_LOOP) };
+    // In the cgroup only now, so that nothing joins the namespace this came from.
+    if let Err(e) = (&tasks).write_all(std::process::id().to_string().as_bytes()) {
+        fail(format!("joining its cgroup: {e}"));
+    }
+    drop(tasks);
+    become_user(&args)
+}
+
+/// A namespace of its own, holding the image and the manifest's mounts and nothing else.
+fn enter_new(start: &Start, mounts: &[[String; 4]]) -> io::Result<()> {
+    if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
+        return Err(context("a mount namespace", io::Error::last_os_error()));
+    }
+    let root = Path::new(&start.staging);
+    let flags = if start.readonly { libc::MS_RDONLY } else { 0 };
+    sys::mount(&start.device, &start.staging, &start.filesystem, flags, None).map_err(|e| context(&format!("mounting {}", start.device), e))?;
+    for [kind, source, target, readonly] in mounts {
+        let at = root.join(target.trim_start_matches('/'));
+        mount_one(kind, source, &at, readonly == "ro", !start.readonly).map_err(|e| context(&format!("{kind} on {target}"), e))?;
+    }
+    // The old root goes on top of the new one, and comes off again, leaving the new one. On
+    // 3.0, "." after the pivot is still the new root underneath, so the old one is reached
+    // through a descriptor kept from before, as runc does.
+    let old_root = fs::File::open("/")?;
+    std::env::set_current_dir(root)?;
+    let dot = CString::new(".").unwrap();
+    if unsafe { libc::syscall(libc::SYS_pivot_root, dot.as_ptr(), dot.as_ptr()) } != 0 {
+        return Err(context("pivot_root", io::Error::last_os_error()));
+    }
+    if unsafe { libc::fchdir(std::os::fd::AsRawFd::as_raw_fd(&old_root)) } != 0 || unsafe { libc::umount2(dot.as_ptr(), libc::MNT_DETACH) } != 0 {
+        return Err(context("letting go of the old root", io::Error::last_os_error()));
+    }
+    drop(old_root);
+    std::env::set_current_dir("/")
+}
+
+fn context(what: &str, e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("{what}: {e}"))
+}
+
+/// Makes sure there's a directory, or a file to bind a file onto, at `at`. On a read-only
+/// image, it has to be there already.
+fn make_room(at: &Path, directory: bool, writable: bool) -> io::Result<()> {
+    match fs::symlink_metadata(at) {
+        // A link would be followed out of the image.
+        Ok(m) if m.file_type().is_symlink() && writable => fs::remove_file(at)?,
+        Ok(m) if m.file_type().is_symlink() => return Err(io::Error::other("it's a link, on a read-only image")),
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && writable => {}
+        Err(e) => return Err(e),
+    }
+    if directory {
+        fs::create_dir_all(at)
+    } else {
+        if let Some(parent) = at.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(at, b"")
+    }
+}
+
+fn mount_one(kind: &str, source: &str, at: &Path, readonly: bool, writable: bool) -> io::Result<()> {
+    let target = at.to_string_lossy();
+    let ro = if readonly { libc::MS_RDONLY } else { 0 };
+    let common = libc::MS_NOSUID | libc::MS_NODEV;
+    match kind {
+        "proc" => {
+            make_room(at, true, writable)?;
+            sys::mount("proc", &target, "proc", common | libc::MS_NOEXEC | ro, None)
+        }
+        "sysfs" => {
+            make_room(at, true, writable)?;
+            sys::mount("sysfs", &target, "sysfs", common | libc::MS_NOEXEC | ro, None)
+        }
+        "tmpfs" => {
+            make_room(at, true, writable)?;
+            sys::mount("tmpfs", &target, "tmpfs", common | ro, Some(source))
+        }
+        "dev" => {
+            make_room(at, true, writable)?;
+            sys::mount("tmpfs", &target, "tmpfs", libc::MS_NOSUID, Some("mode=755"))?;
+            make_dev(at)
+        }
+        "bind" => {
+            let directory = fs::metadata(source)?.is_dir();
+            make_room(at, directory, writable)?;
+            sys::mount(source, &target, "", libc::MS_BIND | libc::MS_REC, None)?;
+            if readonly {
+                sys::mount("", &target, "", libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY, None)?;
+            }
+            Ok(())
+        }
+        _ => Err(io::Error::other("no such kind of mount")),
+    }
+}
+
+/// A `/dev` with what programs expect and nothing of the Kindle's: no disks.
+fn make_dev(dev: &Path) -> io::Result<()> {
+    for (name, major, minor) in [("null", 1, 3), ("zero", 1, 5), ("full", 1, 7), ("random", 1, 8), ("urandom", 1, 9), ("tty", 5, 0), ("ptmx", 5, 2)] {
+        let path = dev.join(name);
+        let path_c = CString::new(path.as_os_str().as_bytes()).unwrap();
+        if unsafe { libc::mknod(path_c.as_ptr(), libc::S_IFCHR | 0o666, libc::makedev(major, minor)) } != 0 {
+            return Err(context(name, io::Error::last_os_error()));
+        }
+        // Not as the umask has it.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o666))?;
+    }
+    fs::create_dir(dev.join("pts"))?;
+    sys::mount("/dev/pts", &dev.join("pts").to_string_lossy(), "", libc::MS_BIND, None)?;
+    fs::create_dir(dev.join("shm"))?;
+    sys::mount("tmpfs", &dev.join("shm").to_string_lossy(), "tmpfs", libc::MS_NOSUID | libc::MS_NODEV, Some("mode=1777"))?;
+    for (name, to) in [("fd", "/proc/self/fd"), ("stdin", "/proc/self/fd/0"), ("stdout", "/proc/self/fd/1"), ("stderr", "/proc/self/fd/2")] {
+        symlink(to, dev.join(name))?;
+    }
+    Ok(())
+}
+
+/// A user as `/etc/passwd` has them.
+struct User {
+    name: String,
+    uid: u32,
+    gid: u32,
+    home: String,
+    shell: String,
+}
+
+fn passwd(f: impl Fn(&User) -> bool) -> Option<User> {
+    let text = fs::read_to_string("/etc/passwd").ok()?;
+    text.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split(':').collect();
+        let [name, _, uid, gid, _, home, shell] = fields.as_slice() else { return None };
+        let user = User { name: name.to_string(), uid: uid.parse().ok()?, gid: gid.parse().ok()?, home: home.to_string(), shell: shell.to_string() };
+        f(&user).then_some(user)
+    })
+}
+
+/// The groups `/etc/group` puts `user` in, besides their own.
+fn groups_of(user: &str) -> Vec<u32> {
+    let text = fs::read_to_string("/etc/group").unwrap_or_default();
+    text.lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split(':').collect();
+            let [_, _, gid, members] = fields.as_slice() else { return None };
+            members.split(',').any(|m| m == user).then(|| gid.parse().ok())?
+        })
+        .collect()
+}
+
+fn become_user(args: &Args) -> ! {
+    let user = match &args.user {
+        Some(name) => passwd(|u| &u.name == name).unwrap_or_else(|| fail(format!("there's no user {name} in its /etc/passwd"))),
+        None => passwd(|u| u.uid == 0).unwrap_or(User { name: "root".into(), uid: 0, gid: 0, home: "/root".into(), shell: "/bin/sh".into() }),
+    };
+    let mut groups = vec![user.gid];
+    groups.extend(groups_of(&user.name));
+    groups.extend(&args.groups);
+    groups.sort_unstable();
+    groups.dedup();
+    let _ = fs::write("/proc/self/oom_score_adj", "1000");
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, NICE);
+        if libc::setgroups(groups.len() as _, groups.as_ptr()) != 0 || libc::setgid(user.gid) != 0 || libc::setuid(user.uid) != 0 {
+            fail(format!("becoming {}: {}", user.name, io::Error::last_os_error()));
+        }
+    }
+    let shell = if user.shell.is_empty() { "/bin/sh".to_owned() } else { user.shell.clone() };
+    let mut env = vec![
+        format!("HOME={}", user.home),
+        format!("USER={}", user.name),
+        format!("LOGNAME={}", user.name),
+        format!("SHELL={shell}"),
+        format!("PATH={PATH}"),
+    ];
+    env.extend(args.env.iter().cloned());
+    if std::env::set_current_dir(&user.home).is_err() {
+        let _ = std::env::set_current_dir("/");
+    }
+    // With nothing to run, the shell, as a login shell: its name with a - in front.
+    let (program, argv): (String, Vec<String>) = match args.command.split_first() {
+        Some((first, _)) => (first.clone(), args.command.clone()),
+        None => {
+            let base = Path::new(&shell).file_name().map_or("sh".into(), |b| b.to_string_lossy().into_owned());
+            (shell.clone(), vec![format!("-{base}")])
+        }
+    };
+    let path = find(&program).unwrap_or_else(|| fail(format!("{program}: not found in the chroot")));
+    let c = |s: &str| CString::new(s).unwrap_or_else(|_| fail("an argument has a NUL in it"));
+    let path_c = CString::new(path.as_os_str().as_bytes()).unwrap();
+    let argv_c: Vec<CString> = argv.iter().map(|a| c(a)).collect();
+    let env_c: Vec<CString> = env.iter().map(|e| c(e)).collect();
+    let mut argv_p: Vec<*const libc::c_char> = argv_c.iter().map(|a| a.as_ptr()).collect();
+    argv_p.push(std::ptr::null());
+    let mut env_p: Vec<*const libc::c_char> = env_c.iter().map(|e| e.as_ptr()).collect();
+    env_p.push(std::ptr::null());
+    unsafe { libc::execve(path_c.as_ptr(), argv_p.as_ptr(), env_p.as_ptr()) };
+    let e = io::Error::last_os_error();
+    let mut say = unsafe { fs::File::from_raw_fd(SAY) };
+    let _ = write!(say, "{program}: {e}");
+    std::process::exit(127)
+}
+
+/// Where `program` is: as given if it has a `/`, else the first of `PATH`'s that's there.
+fn find(program: &str) -> Option<std::path::PathBuf> {
+    if program.contains('/') {
+        return Some(program.into());
+    }
+    PATH.split(':').map(|dir| Path::new(dir).join(OsStr::new(program))).find(|p| fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+}

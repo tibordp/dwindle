@@ -86,7 +86,44 @@ pub const SSH_PASSWORD: Key<super::PasswordHash> =
 
 pub const WIFI_ENABLED: Key<bool> = Key::new("/wifi/enabled", true, "whether the Wi-Fi radio is on");
 
+#[cfg(feature = "chroots")]
+pub const CHROOT_IMAGE: Key<Text> =
+    Key::new("/chroots/*/image", Text(Cow::Borrowed("")), "the chroot's image, ext3 or squashfs, by its path here, such as /var/run/store/Chroots/alpine.ext3");
+
+#[cfg(feature = "chroots")]
+pub const CHROOT_WRITABLE: Key<bool> = Key::new("/chroots/*/writable", true, "whether the chroot's image is mounted read-write; a squashfs one never is");
+
+#[cfg(feature = "chroots")]
+pub const CHROOT_USER: Key<Text> =
+    Key::new("/chroots/*/user", Text(Cow::Borrowed("")), "whom programs run as in the chroot when nobody says, by name in its /etc/passwd; root if none");
+
+#[cfg(feature = "chroots")]
+pub const CHROOT_MOUNT_SOURCE: Key<Text> = Key::new(
+    "/chroots/*/mounts/*/source",
+    Text(Cow::Borrowed("")),
+    "what's mounted: proc, sys, dev, tmp, resolv, hostname, localtime or store, or a path here to bind",
+);
+
+#[cfg(feature = "chroots")]
+pub const CHROOT_MOUNT_TARGET: Key<Text> =
+    Key::new("/chroots/*/mounts/*/target", Text(Cow::Borrowed("")), "where in the chroot, if not where its source usually goes");
+
+#[cfg(feature = "chroots")]
+pub const CHROOT_MOUNT_READONLY: Key<bool> = Key::new("/chroots/*/mounts/*/readonly", false, "whether the chroot can only read it");
+
 pub(super) static ALL: &[&dyn Entry] = &[
+    #[cfg(feature = "chroots")]
+    &CHROOT_IMAGE,
+    #[cfg(feature = "chroots")]
+    &CHROOT_WRITABLE,
+    #[cfg(feature = "chroots")]
+    &CHROOT_USER,
+    #[cfg(feature = "chroots")]
+    &CHROOT_MOUNT_SOURCE,
+    #[cfg(feature = "chroots")]
+    &CHROOT_MOUNT_TARGET,
+    #[cfg(feature = "chroots")]
+    &CHROOT_MOUNT_READONLY,
     &HOSTNAME,
     &NAMESERVERS,
     &TIME_SERVER,

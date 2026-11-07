@@ -176,6 +176,21 @@ const HELP_KIOSK: &str = "  kiosk [APP | off]   keep APP in front until the next
 #[cfg(not(feature = "apps"))]
 const HELP_KIOSK: &str = "";
 
+#[cfg(feature = "chroots")]
+const HELP_CHROOT: &str = "  chroot              each chroot: its image, and what's running in it
+  chroot add NAME IMAGE
+                      a chroot from the ext3 or squashfs image at IMAGE, a whole path,
+                      with the usual mounts (settings /chroots/NAME)
+  chroot run NAME [-u USER | --root] [--] [CMD..]
+                      run CMD in it, or the user's shell, with nothing on its stdin,
+                      and say what it wrote once it's ended, and how; as the
+                      chroot's user unless told
+  chroot stop NAME    stop everything in it
+  chroot remove NAME  forget a stopped chroot, keeping its image
+";
+#[cfg(not(feature = "chroots"))]
+const HELP_CHROOT: &str = "";
+
 #[cfg(feature = "kexec")]
 const HELP_KEXEC: &str = "  kexec PATH [CMDLINE] boot the zImage at PATH in place of this kernel, straight into
                       main with no shim, with this one's command line unless given one
@@ -191,12 +206,14 @@ starting with a space stays out of it), and the usual Ctrl keys edit.
 ";
 
 fn help() -> String {
-    format!("{HELP}{HELP_SSH}{HELP_CLEAN}{HELP_KEXEC}{HELP_KIOSK}{HELP_WORDS}")
+    format!("{HELP}{HELP_SSH}{HELP_CLEAN}{HELP_CHROOT}{HELP_KEXEC}{HELP_KIOSK}{HELP_WORDS}")
 }
 
 /// Every command, for completion; as in [`help`].
 const COMMANDS: &[&str] = &[
     "app", "arm", "battery", "cat",
+    #[cfg(feature = "chroots")]
+    "chroot",
     #[cfg(feature = "persistence")]
     "clean",
     "clipboard", "cpu", "date", "dmesg", "fetch", "help", "insmod", "install",
@@ -256,6 +273,12 @@ pub(super) fn complete(words: &[String], partial: &str) -> Vec<String> {
         ["app"] => ui::names().iter().map(|n| n.to_string()).collect(),
         #[cfg(feature = "apps")]
         ["kiosk"] => ui::names().iter().map(|n| n.to_string()).chain(["off".to_owned()]).collect(),
+        #[cfg(feature = "chroots")]
+        ["chroot"] => words(&["add", "run", "stop", "remove"]),
+        #[cfg(feature = "chroots")]
+        ["chroot", "run" | "stop" | "remove"] => crate::chroots::all().into_iter().map(|c| c.name).collect(),
+        #[cfg(feature = "chroots")]
+        ["chroot", "add", _] => return files(partial, Path::new("/")),
         ["services"] => vec!["stop".into(), "start".into()],
         ["services", "stop" | "start"] => service::reports().iter().map(|r| r.name.to_string()).collect(),
         ["cat" | "ls" | "write"] | ["screen", "dump"] => return files(partial, Path::new("/")),
@@ -553,6 +576,8 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
         },
         #[cfg(feature = "persistence")]
         "ssh" => Ok(ssh_command(&args, stdin).await),
+        #[cfg(feature = "chroots")]
+        "chroot" => Ok(chroot_command(&args).await),
         #[cfg(feature = "apps")]
         "kiosk" => {
             let change = match args.as_slice() {
@@ -744,6 +769,76 @@ fn power_command(args: &[&str]) -> Output {
 }
 
 /// `ssh`: who can log in over SSH, and changing that.
+#[cfg(feature = "chroots")]
+async fn chroot_command(args: &[&str]) -> Output {
+    use crate::chroots::{self, Who};
+    let result = match args {
+        [] => Ok(Output::ok(chroot_list())),
+        ["add", name, image] => {
+            let (name, image) = (name.to_string(), image.to_string());
+            blocking(move || chroots::add(&name, &image)).await.map(|()| Output::ok(String::new()))
+        }
+        ["remove", name] => chroots::remove(name).map(|()| Output::ok(String::new())),
+        ["stop", name] => {
+            let name = name.to_string();
+            blocking(move || chroots::stop(&name)).await.map(|n| Output::ok(format!("stopped {n} processes\n")))
+        }
+        ["run", name, rest @ ..] => {
+            let (who, command) = match rest {
+                ["-u", user, command @ ..] => (Who::User(user.to_string()), command),
+                ["--root", command @ ..] => (Who::Root, command),
+                command => (Who::Default, command),
+            };
+            let command: Vec<String> = command.strip_prefix(&["--"]).unwrap_or(command).iter().map(|s| s.to_string()).collect();
+            chroot_run(name.to_string(), who, command).await
+        }
+        _ => return Output::err("usage: chroot [add NAME IMAGE | run NAME [-u USER | --root] [--] [CMD..] | stop NAME | remove NAME]\n".into()),
+    };
+    result.unwrap_or_else(|e| Output::err(format!("chroot: {e}\n")))
+}
+
+#[cfg(feature = "chroots")]
+fn chroot_list() -> String {
+    use crate::chroots;
+    let all = chroots::all();
+    if all.is_empty() {
+        return "no chroots: chroot add NAME IMAGE\n".into();
+    }
+    let mut out = String::new();
+    for c in all {
+        let tasks = chroots::tasks(&c.name);
+        let state = if tasks.is_empty() {
+            "stopped".to_owned()
+        } else {
+            let cpu = chroots::cpu(&c.name).map_or(String::new(), |d| format!(", {:.1}s of CPU", d.as_secs_f64()));
+            let device = chroots::loop_of(&c.image).map_or(String::new(), |d| format!(", on {d}"));
+            format!("running: {} {}{cpu}{device}", tasks.len(), if tasks.len() == 1 { "process" } else { "processes" })
+        };
+        let mode = if c.writable { "" } else { ", read-only" };
+        let _ = writeln!(out, "{}: {}{mode}\n  {state}", c.name, c.image);
+    }
+    out
+}
+
+/// Runs a command in a chroot, and says what it wrote, stdout and stderr together as they
+/// came, and how it ended. Its stdin is empty: SSH only gives a command what it's sent once
+/// that's ended, which would leave one typed at a terminal waiting.
+#[cfg(feature = "chroots")]
+async fn chroot_run(name: String, who: crate::chroots::Who, command: Vec<String>) -> std::io::Result<Output> {
+    use std::io::Read as _;
+    let (mut output, written) = std::io::pipe()?;
+    let both = written.try_clone()?;
+    let running = blocking(move || crate::chroots::spawn(&name, &who, &command, std::process::Stdio::null(), written.into(), both.into())).await?;
+    let bytes = blocking(move || {
+        let mut bytes = Vec::new();
+        output.read_to_end(&mut bytes).map(|_| bytes)
+    })
+    .await?;
+    let status = running.ended.await.map_err(std::io::Error::other)?.0;
+    let code = if libc::WIFEXITED(status) { libc::WEXITSTATUS(status) as u32 } else { 128 + libc::WTERMSIG(status) as u32 };
+    Ok(Output { bytes, status: code, after: After::Nothing })
+}
+
 #[cfg(feature = "persistence")]
 async fn ssh_command(args: &[&str], stdin: &[u8]) -> Output {
     use super::logins;

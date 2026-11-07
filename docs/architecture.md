@@ -192,6 +192,7 @@ empty in another process.
 | `print/`, `vnc/` | a network printer and a VNC server (main build) |
 | `ui/` | the host around the compositor, the panel, touch, and `child`: apps in processes |
 | `api.rs` | PID 1's side of `dwindle-api` |
+| `chroots/` | chroots, and `helper`: what a new process runs to go into one |
 | `apps/` | the table of apps, and those that stay in PID 1 |
 
 ## Builds
@@ -206,6 +207,7 @@ recovery binary mentions `/var/local` or `authorized_keys`.
 | `apps` | launcher, every other app, processes, the API, printing, VNC, HTTPS, the store | a home page, Status, Settings and Wi-Fi, all in PID 1 |
 | `sleep` | suspending | it never sleeps |
 | `timezones` | the tz database | UTC |
+| `chroots` | chroots, which need our kernel | none |
 
 Release builds are `armv7-unknown-linux-musleabihf`, static, with `panic = "abort"`, fat LTO
 and one codegen unit: the main binary is about 8.4 MB, recovery 5.7 MB, the shim under 6 KB.
@@ -666,7 +668,64 @@ recovery's lasts until reboot.
 file open on it. `api::stop_holders` then kills any app with a file open there that doesn't
 import the store, as it got that file from someone and doesn't get to keep a computer from
 having it. Apps that do import it might be writing, so they're left, and changing to a drive
-fails, saying something's using the store.
+fails, saying something's using the store. So does a running chroot whose image is on the store
+or whose manifest has it: its namespace isn't in PID 1's mounts, where the unmount looks, so
+the store asks first, and says which to stop.
+
+## Chroots
+
+A chroot is a Linux userland, such as Alpine's, that programs run in beside dwindle's own, much
+as WSL runs distros: the same kernel, a container that isn't very isolated, and the host's own
+userland next to them. They're the main build's, on our kernel only, which has the cgroups and
+the `setns` they need; elsewhere `chroot` says so.
+
+**A chroot is an entry in settings**, `/chroots/NAME/`: `image`, the path of an ext3 or squashfs
+image (told apart by their magic), `writable`, `user`, whom programs run as unless told (root
+if none), and `mounts/*/`, its manifest, a directory per mount with a `source`, a `target`
+(where that source usually goes, if not given) and `readonly`. `chroot add` makes one with every
+mount but the store's:
+
+| Source | Target | What it is |
+|---|---|---|
+| `proc` | `/proc` | a proc of its own |
+| `sys` | `/sys` | sysfs, read-only by default |
+| `dev` | `/dev` | a tmpfs with `null`, `zero`, `full`, `random`, `urandom`, `tty` and `ptmx`, dwindle's `/dev/pts`, a `shm` and the `fd` links: no disks |
+| `tmp` | `/tmp`, `/run` | tmpfs |
+| `resolv` | `/etc/resolv.conf` | dwindle's, so it follows Wi-Fi |
+| `hostname` | `/etc/hostname` | the Kindle's |
+| `localtime` | `/etc/localtime` | the time zone's TZif data; a zone given as a TZ string goes in `TZ` instead |
+| `store` | `/mnt/store` | the user store, with its group for what runs there |
+| a path | as given | any of dwindle's paths, bound |
+
+**Running is having a process in its cgroup**, `/var/run/cgroup/chroots/NAME`, with the freezer
+and CPU accounting. `chroots::spawn` runs `dwindle chroot-helper`, which ends by execing the
+program:
+
+- **The first** gets a free loop device from `loop1` to `loop7`, set to let go of the image by
+  itself once nothing has it. The helper makes a mount namespace, mounts the image and the
+  manifest on an empty directory under `/var/run/chroots`, and `pivot_root`s into it, leaving
+  nothing of the Kindle's in there. On 3.0 the old root is taken off through a descriptor kept
+  from before, as `umount(".")` after a pivot reaches the new root.
+- **Any other** opens `/proc/PID/ns/mnt` of a process from the cgroup, and the helper `setns`es
+  into it. The pid is checked to be in the cgroup still, after: one that came back as something
+  else wouldn't be. Starts and joins are one at a time.
+- Either way, the helper goes in the cgroup only then, becomes the user from the chroot's own
+  `/etc/passwd` and `/etc/group`, with `nice` 5 and `oom_score_adj` 1000 but no limit on memory,
+  and execs, in their home, with `HOME`, `USER`, `LOGNAME`, `SHELL` and `PATH`, or the user's
+  shell as a login shell if given nothing. Until the exec it can say what went wrong on a pipe
+  that closes at the exec, so `spawn` returns once the program is running, or with why not.
+
+**It ends by itself:** when the last process exits, the kernel takes the namespace down with
+all it had mounted, and the loop device lets go of the image. Nothing here notices or needs to.
+`chroots::stop` freezes the cgroup, kills everything in it, thaws it, and waits for it to be
+empty and the image let go of. Every chroot is stopped so before a reboot or power off.
+
+Root in a chroot is the Kindle's root, with every capability: what keeps it in there is only
+that its namespace holds nothing else. There's no PID namespace, so a chroot sees every process.
+Orphans come to PID 1 as any orphan does, and the reaper says nothing of them.
+
+`chroot run` takes no stdin, and gives back what the program wrote once it's ended:
+SSH only hands a command what it's sent once that's ended.
 
 ## Networking
 

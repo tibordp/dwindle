@@ -8,12 +8,12 @@
 
 use std::fs::File;
 use std::io;
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::changes::{self, Change};
+use crate::sys::looped;
 use crate::{log, sys};
 
 pub const DEVICE: &str = "/dev/mmcblk0p4";
@@ -21,9 +21,6 @@ pub const DEVICE: &str = "/dev/mmcblk0p4";
 /// computer's sake, so that's where the filesystem is, and mounting takes a device that
 /// starts there.
 const LOOP: &str = "/dev/loop0";
-const LOOP_SET_FD: libc::c_ulong = 0x4c00;
-const LOOP_CLR_FD: libc::c_ulong = 0x4c01;
-const LOOP_SET_INFO64: libc::c_ulong = 0x4c04;
 const SECTOR: u64 = 512;
 /// On a tmpfs, as the root filesystem stays read-only.
 const MOUNT: &str = "/var/run/store";
@@ -36,24 +33,6 @@ const OPTIONS: &str = "utf8,shortname=mixed,flush,uid=0,gid=1000,fmask=0007,dmas
 pub const GROUP: u32 = 1000;
 
 static MOUNTED: AtomicBool = AtomicBool::new(false);
-
-/// `struct loop_info64`, of which only these two fields mean anything here.
-#[repr(C)]
-struct LoopInfo {
-    device: u64,
-    inode: u64,
-    rdevice: u64,
-    offset: u64,
-    size_limit: u64,
-    number: u32,
-    encrypt_type: u32,
-    encrypt_key_size: u32,
-    flags: u32,
-    file_name: [u8; 64],
-    crypt_name: [u8; 64],
-    encrypt_key: [u8; 32],
-    init: [u64; 2],
-}
 
 /// Where the filesystem is in the disk starting with `sector`, as an offset and a size in
 /// bytes: in its first partition, if that's a FAT one. A computer may have formatted it as
@@ -75,24 +54,12 @@ fn attach() -> io::Result<()> {
     let (offset, size_limit) = filesystem_in(&sector);
     // Writable, or the filesystem would be read-only.
     let device = File::options().read(true).write(true).open(DEVICE)?;
-    let looped = File::options().read(true).write(true).open(LOOP)?;
-    ioctl(&looped, LOOP_SET_FD, device.as_raw_fd() as libc::c_ulong)?;
-    let info = LoopInfo { device: 0, inode: 0, rdevice: 0, offset, size_limit, number: 0, encrypt_type: 0, encrypt_key_size: 0, flags: 0, file_name: [0; 64], crypt_name: [0; 64], encrypt_key: [0; 32], init: [0; 2] };
-    ioctl(&looped, LOOP_SET_INFO64, &raw const info as libc::c_ulong).inspect_err(|_| {
-        let _ = ioctl(&looped, LOOP_CLR_FD, 0);
-    })
+    looped::attach(LOOP, &device, offset, size_limit, 0, "").map(drop)
 }
 
 /// Lets go of the partition.
 fn detach() -> io::Result<()> {
-    ioctl(&File::open(LOOP)?, LOOP_CLR_FD, 0)
-}
-
-fn ioctl(file: &File, request: libc::c_ulong, argument: libc::c_ulong) -> io::Result<()> {
-    if unsafe { libc::ioctl(file.as_raw_fd(), request as _, argument) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    looped::detach(LOOP)
 }
 
 /// Where it is, if it's there.
@@ -123,6 +90,12 @@ pub(crate) fn mount() -> io::Result<()> {
 pub(crate) fn unmount() -> io::Result<()> {
     if !MOUNTED.load(Ordering::SeqCst) {
         return Ok(());
+    }
+    // A chroot's namespace may have it, or its image on it, out of sight of the unmount
+    // here: it might be writing, as an app importing the store might.
+    #[cfg(feature = "chroots")]
+    if let [first, ..] = crate::chroots::holding_store().as_slice() {
+        return Err(io::Error::other(format!("the chroot {first} is using the user store: chroot stop {first} first")));
     }
     #[cfg_attr(not(feature = "apps"), allow(unused_mut))]
     let mut unmounted = sys::unmount(MOUNT);

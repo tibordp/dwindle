@@ -445,6 +445,10 @@ pub fn shutdown(exit: Exit, why: &str) -> ! {
     if let Some(table) = TABLE.get() {
         table.stop_hooks(exit);
     }
+    // Before what's on /var/local and the store goes: the kernel unmounts each chroot's image
+    // as its last process goes.
+    #[cfg(feature = "chroots")]
+    crate::chroots::stop_all();
     process::kill_all();
     match exit {
         Exit::Reboot => control::bail(why),

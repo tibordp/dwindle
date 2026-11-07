@@ -17,7 +17,7 @@ The recovery build doesn't use any of what's on `/var/local`: see
 | `mmcblk0p1` | 450 MiB | root filesystem, ext3, stock's until `clean` | mounted by the kernel (`root=/dev/mmcblk0p1 ro`); remounted rw only to write the files marked *rw* below |
 | `mmcblk0p2` | 64 MiB | the diags partition by name, but stock mounts it at `/usr/share/nh`, for what isn't known; ext3, with almost nothing on it | untouched |
 | `mmcblk0p3` | 64 MiB | `/var/local`, ext3 | mounted at `/var/local` (`MS_NOATIME`); all of dwindle's state |
-| `mmcblk0p4` | 3.0 GiB | stock's user store (books, documents), FAT | its FAT32 filesystem starts 8 KiB in, in a partition of its own; mounted at `/var/run/store` through `/dev/loop0` ([`store`](../src/store.rs)), except while offered raw to a computer when USB is set to be a drive, with `g_file_storage`; a computer ejecting it brings it back. Recovery doesn't mount it. What's printed to the Kindle is kept on it in `Printed/<time>-<job>/<page>.page` (grey, run-length packed, see [`raster`](../crates/api/src/raster.rs)), with `name.txt` for what the job called itself, written for each job (with `.spool-<job>` beside them while one's arriving). SSH keys are read from `*.pub` and `authorized_keys` at its top level when asked to in Settings or with `ssh add store` (any over 16 MiB is skipped, and named, as it can't be keys and would crowd PID 1), and never written there |
+| `mmcblk0p4` | 3.0 GiB | stock's user store (books, documents), FAT | its FAT32 filesystem starts 8 KiB in, in a partition of its own; mounted at `/var/run/store` through `/dev/loop0` ([`store`](../src/store.rs)), except while offered raw to a computer when USB is set to be a drive, with `g_file_storage`; a computer ejecting it brings it back. Recovery doesn't mount it. What's printed to the Kindle is kept on it in `Printed/<time>-<job>/<page>.page` (grey, run-length packed, see [`raster`](../crates/api/src/raster.rs)), with `name.txt` for what the job called itself, written for each job (with `.spool-<job>` beside them while one's arriving). SSH keys are read from `*.pub` and `authorized_keys` at its top level when asked to in Settings or with `ssh add store` (any over 16 MiB is skipped, and named, as it can't be keys and would crowd PID 1), and never written there. Chroots' images go in `Chroots/` by convention; any path will do |
 
 Before p1, in the raw area dwindle never touches:
 
@@ -132,7 +132,9 @@ command and the stall watcher: USB controller registers, which they read
 and, to clear the NAK bits, write), `/dev/mmcblk0p3` (mounted),
 `/dev/root` (remounted), `/dev/mmcblk0p4` and `/dev/loop0` (the user store),
 `/dev/ttyGS0` (the serial console), `/dev/gadget/fsl-usb2-udc` and its endpoints
-(the trackpad app), `/dev/dwindle-buffer` (an app's pixels), `/dev/dwindle-kexec` (`kexec`).
+(the trackpad app), `/dev/dwindle-buffer` (an app's pixels), `/dev/dwindle-kexec` (`kexec`),
+`/dev/loop1` to `/dev/loop7` (chroots' images), and `/dev/pts` (devpts, mounted at boot, mode
+620, group 5) with `/dev/ptmx` (made from sysfs as the rest are), bound into chroots.
 
 ## Kernel interfaces (`/proc`, `/sys`)
 
@@ -170,6 +172,16 @@ Not storage, but what dwindle hands to and reads from the kernel:
 - USB: `/sys/devices/platform/fsl-usb2-udc/gadget/gadget-lun0/file` (what the
   drive is backed by).
 - Firmware loading: `/sys<devpath>/{loading,data}`.
+
+## `/var/run` (a tmpfs)
+
+| Path | Use |
+|---|---|
+| `resolv.conf` | the name servers, as above |
+| `store/` | where the user store is mounted |
+| `cgroup/` | the cgroup hierarchy, freezer and cpuacct, mounted at boot on our kernel; `chroots/NAME/` for each chroot that's been run |
+| `chroots/NAME/` | empty: what a chroot's image is mounted on, in its own namespace only |
+| `chroots/hostname`, `chroots/localtime` | written as a chroot starts, and bound into it |
 
 ## Writes from the shell
 

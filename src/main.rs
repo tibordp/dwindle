@@ -60,6 +60,8 @@ fn main() {
         match args.split_first().map(|(first, rest)| (first.as_str(), rest)) {
             Some(("app", rest)) => ui::child::main(rest),
             Some(("app-check", [buffer])) => ui::child::check_confinement(buffer),
+            #[cfg(feature = "chroots")]
+            Some(("chroot-helper", rest)) => dwindle::chroots::helper::main(rest),
             _ => {}
         }
     }
@@ -224,6 +226,8 @@ fn boot() {
     log!("kernel {}, clock {}", sys::uname_release(), clock::format(clock::now()));
     net::keep_kernel_hostname();
     resolver::start();
+    #[cfg(feature = "chroots")]
+    dwindle::chroots::boot();
 
     if let Err(e) = uevent::spawn() {
         log!("uevent listener: {e}");

@@ -7,6 +7,7 @@ pub mod input;
 #[cfg(feature = "kexec")]
 pub mod kexec;
 pub mod log;
+pub mod looped;
 pub mod process;
 pub mod rng;
 pub mod udc;

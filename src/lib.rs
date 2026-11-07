@@ -32,6 +32,8 @@ pub mod admin;
 pub mod api;
 pub mod apps;
 pub mod changes;
+#[cfg(feature = "chroots")]
+pub mod chroots;
 pub mod net;
 pub mod power;
 #[cfg(feature = "apps")]

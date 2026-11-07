@@ -9,7 +9,6 @@ use std::sync::{LazyLock, Mutex};
 
 use tokio::sync::oneshot;
 
-use crate::log;
 
 /// What a process ended with, as `waitpid` says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,7 +89,8 @@ pub fn reaped(pid: u32, status: Status) {
         Some(told) => {
             let _ = told.send(status);
         }
-        None => log!("reaped pid {pid} ({status})"),
+        // An orphan, of a chroot's as often as not: nobody's waiting for it.
+        None => {}
     }
 }
 
