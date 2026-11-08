@@ -23,6 +23,11 @@ pub(super) struct OpenMenu {
     pressed: Option<usize>,
     /// Labels from the left, as in a list, rather than centred.
     left: bool,
+    /// What it was opened for, where the app was shifted to then, and what showed: to place
+    /// it again when the keyboard comes or goes.
+    request: MenuRequest,
+    shift: i32,
+    visible: Rect,
 }
 
 /// Where a menu this big goes: centred on `anchor`, above it if there's room, otherwise
@@ -35,7 +40,7 @@ fn place(anchor: Rect, width: i32, height: i32, visible: Rect) -> Point {
 }
 
 impl OpenMenu {
-    pub fn new(fonts: &mut Fonts, request: MenuRequest, visible: Rect) -> OpenMenu {
+    pub fn new(fonts: &mut Fonts, request: MenuRequest, visible: Rect, shift: i32) -> OpenMenu {
         let style = |grey| TextStyle { grey, ..theme::body() };
         let labels: Vec<(TextLayout, TextLayout)> = request
             .items
@@ -66,7 +71,20 @@ impl OpenMenu {
                 (ink, paper, r)
             })
             .collect();
-        OpenMenu { owner: request.owner, lets_through: !list, finger: None, area, items, pressed: None, left: list }
+        OpenMenu { owner: request.owner, lets_through: !list, finger: None, area, items, pressed: None, left: list, request, shift, visible }
+    }
+
+    /// The same menu, placed for what shows now and where the app is shifted to now; whether
+    /// that moved it.
+    pub fn place_again(&mut self, fonts: &mut Fonts, visible: Rect, shift: i32) -> bool {
+        if visible == self.visible && shift == self.shift {
+            return false;
+        }
+        let request = MenuRequest { anchor: self.request.anchor.offset(0, self.shift - shift), ..self.request.clone() };
+        let finger = self.finger;
+        *self = OpenMenu::new(fonts, request, visible, shift);
+        self.finger = finger;
+        true
     }
 
     #[cfg(test)]

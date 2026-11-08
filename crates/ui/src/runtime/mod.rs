@@ -132,7 +132,6 @@ impl<O: 'static> Ui<O> {
             return;
         }
         self.covered = covered;
-        self.close_menu();
         if covered == 0 {
             self.shift = 0;
         }
@@ -221,7 +220,7 @@ impl<O: 'static> Ui<O> {
         }
         if let Some(request) = shell.menu {
             let visible = Rect::new(0, 0, self.size.w, self.size.h - self.covered);
-            self.menu = Some(menu::OpenMenu::new(&mut self.fonts, request, visible));
+            self.menu = Some(menu::OpenMenu::new(&mut self.fonts, request, visible, self.shift));
             self.whole = true;
         }
         self.whole |= shell.whole;
@@ -427,6 +426,13 @@ impl<O: 'static> Ui<O> {
         self.tree.size = size;
         if std::mem::take(&mut self.reveal) {
             self.bring_into_view();
+        }
+        // The keyboard came or went: a menu that's open stays with what it's for.
+        let visible = Rect::new(0, 0, self.size.w, self.size.h - self.covered);
+        if let Some(menu) = &mut self.menu
+            && menu.place_again(&mut self.fonts, visible, self.shift)
+        {
+            self.whole = true;
         }
         let mut hints = std::mem::take(&mut self.hints);
         let dialog = self.tree.dialog().map(|r| r.offset(0, -self.shift));

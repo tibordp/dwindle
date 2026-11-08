@@ -1083,6 +1083,30 @@ mod selecting {
     }
 
     #[test]
+    fn a_menu_opened_as_the_keyboard_goes_stays_open() {
+        // Tapping the button takes focus from the field, so the keyboard goes as the menu opens.
+        let root: Element<u8> = column([
+            crate::widgets::icon_button(crate::widgets::Icon::More).menu([("Stop", 1), ("Remove", 2)]).into(),
+            text_input("").autofocus().into(),
+        ])
+        .into();
+        let mut ui = Ui::new(root, 600, 800);
+        ui.render();
+        ui.set_insets(300);
+        ui.render();
+        assert!(ui.purpose().is_some());
+        press(&mut ui, 10, 10, TouchPhase::Down, Duration::ZERO);
+        press(&mut ui, 10, 10, TouchPhase::Up, Duration::from_millis(50));
+        ui.render();
+        assert!(ui.purpose().is_none());
+        ui.set_insets(0);
+        ui.render();
+        assert_eq!(ui.menu_rects().len(), 2);
+        choose(&mut ui, 1, Duration::from_millis(100));
+        assert_eq!(ui.output(), [2]);
+    }
+
+    #[test]
     fn a_long_press_selects_a_word_and_offers_to_copy_it() {
         let root: Element<()> = column([space(0, 300).into(), text("hello world").selectable().into()]).into();
         let mut ui = Ui::new(root, 600, 800);

@@ -481,6 +481,7 @@ pub struct Shell {
     pub clipboard: Vec<ClipboardOp>,
 }
 
+#[derive(Clone)]
 pub struct MenuRequest {
     pub owner: NodeId,
     pub anchor: Rect,

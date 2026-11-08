@@ -19,11 +19,11 @@ use dwindle_api::chroot::{self, Chroot, Doing, Job, Listing, New, Room, Session 
 use dwindle_api::system::Request;
 use dwindle_term::{Term, grid};
 use dwindle_ui::component::{Component, Task, Update, component};
-use dwindle_ui::text::TextStyle;
+use dwindle_ui::text::{FontClass, TextStyle};
 use dwindle_ui::theme;
 use dwindle_ui::widget::{Element, Keyed};
 use dwindle_ui::widgets::{
-    Align, Icon, Track, button, card, checkbox, column, dialog, expand, grid as layout_grid, icon_button, list_item, meter, modal, page, row, scroll, space, text, text_input,
+    Align, Icon, Track, app_tile, button, card, checkbox, column, dialog, expand, grid as layout_grid, icon_button, list_item, meter, modal, page, row, scroll, space, text, text_input,
 };
 use tokio::io::unix::AsyncFd;
 use tokio::sync::Notify;
@@ -591,14 +591,25 @@ fn heading(s: &str) -> Element<Msg> {
     text(s).style(theme::small()).into()
 }
 
+/// A part of the home screen.
+fn section(s: &str) -> Element<Msg> {
+    text(s).style(TextStyle::new(FontClass::Sans, theme::LARGE).bold()).into()
+}
+
 /// The tabs open, the chroots, and dwindle's own prompt.
 fn home(state: &State) -> Element<Msg> {
     let mut content = vec![row([text("Terminal").style(theme::title()).into(), expand(space(0, 0)).into(), button("New").on_press(Msg::New).into()]).align(Align::Center).into()];
     if !state.sessions.is_empty() {
-        content.push(heading("Open"));
-        let tabs = state.sessions.iter().map(|s| button(tab_label(s)).on_press(Msg::Show(Some(s.id))).key(format!("tab {}", s.id)));
-        content.push(layout_grid([Track::Fr(1), Track::Fr(1), Track::Fr(1)], tabs).spacing(theme::SPACE_S).into());
+        content.push(section("Open"));
+        // Its name, and what the program says it's doing, if it says.
+        let tiles = state.sessions.iter().map(|s| {
+            let title = s.term.lock().map(|t| t.screen.title.clone()).unwrap_or_default();
+            let doing = if title == s.label { String::new() } else { title };
+            app_tile(Icon::Terminal, s.label.clone()).boxed().detail(doing).on_press(Msg::Show(Some(s.id))).key(format!("tab {}", s.id))
+        });
+        content.push(layout_grid([Track::Fr(1); 4], tiles).spacing(theme::SPACE_S).into());
     }
+    content.push(section("Chroots"));
     let mut cards: Vec<Element<Msg>> = Vec::new();
     for c in &state.listing.chroots {
         cards.push(chroot_card(c, state.job(&c.name)).key(format!("chroot {}", c.name)));
@@ -623,10 +634,15 @@ fn home(state: &State) -> Element<Msg> {
     column(content).spacing(theme::SPACE_M).padding(theme::SPACE_M).into()
 }
 
-fn tab_label(session: &Session) -> String {
+/// How many tabs the bar over a session shows, and how much of each one's name.
+const TABS_SHOWN: usize = 3;
+const TAB_CHARS: usize = 12;
+
+/// A session's title, or as much of it as `most` characters.
+fn tab_label(session: &Session, most: usize) -> String {
     let mut label = session.title();
-    if label.chars().count() > 18 {
-        label = label.chars().take(17).collect::<String>() + "…";
+    if label.chars().count() > most {
+        label = label.chars().take(most - 1).collect::<String>() + "…";
     }
     label
 }
@@ -815,10 +831,17 @@ fn new_page(state: &State) -> Element<Msg> {
 /// A bar to go between sessions, over the terminal.
 fn session_view(state: &State, session: &Session) -> Element<Msg> {
     let mut bar: Vec<Element<Msg>> = vec![icon_button(Icon::Back).on_press(Msg::Show(None)).into()];
-    for s in &state.sessions {
-        let tab = button(tab_label(s)).on_press(Msg::Show(Some(s.id)));
-        let tab = if s.id == session.id { tab.primary() } else { tab };
-        bar.push(tab.into());
+    // As many as fit side by side; past that, this one, and the rest in a menu.
+    let tab = |s: &Session| {
+        let tab = button(tab_label(s, TAB_CHARS)).on_press(Msg::Show(Some(s.id)));
+        if s.id == session.id { tab.primary() } else { tab }.into()
+    };
+    if state.sessions.len() <= TABS_SHOWN {
+        bar.extend(state.sessions.iter().map(tab));
+    } else {
+        bar.push(tab(session));
+        let others = state.sessions.iter().filter(|s| s.id != session.id).map(|s| (tab_label(s, TAB_CHARS * 2), Msg::Show(Some(s.id))));
+        bar.push(icon_button(Icon::More).menu(others).into());
     }
     bar.push(expand(space(0, 0)).into());
     bar.push(icon_button(Icon::Times).on_press(Msg::Close(session.id)).into());
