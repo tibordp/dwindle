@@ -1,0 +1,155 @@
+--- a/fs/proc/meminfo.c	2026-11-08 21:22:30
++++ b/fs/proc/meminfo.c	2026-11-08 21:23:10
+@@ -61,53 +61,10 @@
+ 	unsigned long pages[NR_LRU_LISTS];
+ 	int lru;
+ 
+-	unsigned long free = 0, total = 0, reserved = 0, sharedp = 0, sharedp_mapped = 0;
+-	unsigned long shared = 0, pcached = 0, slab = 0, shared_mapped = 0, user_pages = 0;
+-	unsigned long user_cache = 0, kernel_cache = 0;
+-	{
+-		int i;
+-		struct meminfo * mi = get_meminfo();
+-
+-
+-		for_each_bank (i, mi) {
+-			struct membank *bank = &mi->bank[i];
+-			unsigned int pfn1, pfn2;
+-			struct page *page, *end;
+-
+-			pfn1 = bank_pfn_start(bank);
+-			pfn2 = bank_pfn_end(bank);
+-
+-			page = pfn_to_page(pfn1);
+-			end  = pfn_to_page(pfn2 - 1) + 1;
+-
+-			do {
+-				total++;
+-				if (PageReserved(page))
+-					reserved++;
+-				else if (PageSwapCache(page))
+-					pcached++;
+-				else if (PageSlab(page))
+-					slab++;
+-				else if (!page_count(page))
+-					free++;
+-				else {
+-					shared += page_count(page) - 1;
+-					if (page_count(page) > 1)
+-						sharedp++;
+-					if (page_mapped(page)) {
+-						if (page_mapcount(page) > 1)
+-							sharedp_mapped++;
+-						shared_mapped += page_mapcount(page) - 1;
+-						user_pages++;
+-						if (page_mapping(page))
+-							user_cache++;
+-					} else if (page_mapping(page))
+-						kernel_cache++;
+-				}
+-				page++;
+-			} while (page < end);
+-		}
+-	}
++	unsigned long pagecache;
++	long available;
++	unsigned long wmark_low = 0;
++	struct zone *zone;
+ /*
+  * display in kilobytes.
+  */
+@@ -127,6 +84,21 @@
+ 
+ 	for (lru = LRU_BASE; lru < NR_LRU_LISTS; lru++)
+ 		pages[lru] = global_page_state(NR_LRU_BASE + lru);
++
++	/*
++	 * dwindle: MemAvailable, as 3.14 has it: free memory and what of the page cache and
++	 * reclaimable slab can be had back without swapping, short of the low watermarks.
++	 */
++	for_each_zone(zone)
++		wmark_low += zone->watermark[WMARK_LOW];
++	available = i.freeram - wmark_low;
++	pagecache = pages[LRU_ACTIVE_FILE] + pages[LRU_INACTIVE_FILE];
++	pagecache -= min(pagecache / 2, wmark_low);
++	available += pagecache;
++	available += global_page_state(NR_SLAB_RECLAIMABLE) -
++		     min(global_page_state(NR_SLAB_RECLAIMABLE) / 2, wmark_low);
++	if (available < 0)
++		available = 0;
+ 
+ 	/*
+ 	 * Tagged format, for easy grepping and expansion.
+@@ -134,6 +106,7 @@
+ 	seq_printf(m,
+ 		"MemTotal:       %8lu kB\n"
+ 		"MemFree:        %8lu kB\n"
++		"MemAvailable:   %8lu kB\n"
+ 		"Buffers:        %8lu kB\n"
+ 		"Cached:         %8lu kB\n"
+ 		"SwapCached:     %8lu kB\n"
+@@ -183,25 +156,10 @@
+ #ifdef CONFIG_TRANSPARENT_HUGEPAGE
+ 		"AnonHugePages:  %8lu kB\n"
+ #endif
+-		"=================================\n"
+-		"Total RAM:            %8lu kB\n" //, total
+-		"Free                  %8lu kB\n" //, free
+-		"reserved              %8lu kB\n" //, reserved
+-		"slab                  %8lu kB\n" //, slab
+-		"shared page count     %8lu\n"    //, shared
+-		"shared pages          %8lu kB\n"
+-		"swap cached           %8lu\n"    //, cached
+-		"dma reserved          %8lu kB\n"
+-		"mapped shared count   %8lu\n"
+-		"mapped shared         %8lu kB\n"
+-		"total user            %8lu kB\n"
+-		"RSS sum by tasks      %8lu\n"
+-		"RSS sum by page stats %8lu\n"
+-		"user cache            %8lu kB\n"
+-		"kernel cache          %8lu kB\n"
+-		"kernel total          %8lu kB (Reserved + Slab + PageTables + Dirty)\n",
++		,
+ 		K(i.totalram),
+ 		K(i.freeram),
++		K((unsigned long)available),
+ 		K(i.bufferram),
+ 		K(cached),
+ 		K(total_swapcache_pages),
+@@ -251,32 +209,14 @@
+ 		K(committed),
+ 		(unsigned long)VMALLOC_TOTAL >> 10,
+ 		vmi.used >> 10,
+-		vmi.largest_chunk >> 10,
++		vmi.largest_chunk >> 10
+ #ifdef CONFIG_MEMORY_FAILURE
+-		atomic_long_read(&mce_bad_pages) << (PAGE_SHIFT - 10),
++		,atomic_long_read(&mce_bad_pages) << (PAGE_SHIFT - 10)
+ #endif
+ #ifdef CONFIG_TRANSPARENT_HUGEPAGE
+-		K(global_page_state(NR_ANON_TRANSPARENT_HUGEPAGES) *
+-			HPAGE_PMD_NR),
++		,K(global_page_state(NR_ANON_TRANSPARENT_HUGEPAGES) *
++			HPAGE_PMD_NR)
+ #endif
+-		/*"=========================\n" */
+-		K(total),
+-		K(free),
+-		K(reserved),
+-		K(slab),
+-		shared,
+-		K(sharedp),
+-		pcached,
+-		K((unsigned long)dma_reserved_count),
+-		shared_mapped,
+-		K(sharedp_mapped),
+-		K(user_pages),
+-		(unsigned long)rss_sum_by_tasks(),
+-		user_pages + shared_mapped,
+-		K(user_cache),
+-		K(kernel_cache),
+-		K(reserved + slab + global_page_state(NR_PAGETABLE) +
+-				global_page_state(NR_FILE_DIRTY))
+ 		);
+ 
+ 	hugetlb_report_meminfo(m);

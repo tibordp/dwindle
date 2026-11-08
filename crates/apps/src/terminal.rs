@@ -142,8 +142,9 @@ struct State {
     shown: Option<u64>,
     next: u64,
     screen: Screen,
-    /// What's typed for the user on a chroot's settings.
+    /// What's typed for the user and the kernel release on a chroot's settings.
     user: String,
+    release: String,
     /// The chroot asked about removing.
     removing: Option<String>,
     form: Form,
@@ -189,6 +190,8 @@ enum Msg {
     Writable(bool),
     User(String),
     SaveUser,
+    Release(String),
+    SaveRelease,
     Mount(&'static str, bool),
     New,
     NewFrom(From),
@@ -298,6 +301,9 @@ impl Component for Terminal {
                     if let Some(c) = listing.chroots.iter().find(|c| c.name == *name) {
                         if state.chroot(name).is_none_or(|old| old.user != c.user) {
                             state.user = c.user.clone();
+                        }
+                        if state.chroot(name).is_none_or(|old| old.release != c.release) {
+                            state.release = c.release.clone();
                         }
                     } else {
                         state.screen = Screen::Home;
@@ -418,11 +424,14 @@ impl Component for Terminal {
             }
             Msg::Settings(name) => {
                 state.user = state.chroot(&name).map(|c| c.user.clone()).unwrap_or_default();
+                state.release = state.chroot(&name).map(|c| c.release.clone()).unwrap_or_default();
                 state.screen = Screen::Settings(name);
             }
             Msg::Writable(on) => return configure(state, Setting::Writable(on)),
             Msg::User(user) => state.user = user,
             Msg::SaveUser => return configure(state, Setting::User(state.user.trim().to_owned())),
+            Msg::Release(release) => state.release = release,
+            Msg::SaveRelease => return configure(state, Setting::Release(state.release.trim().to_owned())),
             Msg::Mount(source, on) => return configure(state, Setting::Mount(source.to_owned(), on)),
             Msg::New => {
                 state.form = Form::default();
@@ -526,6 +535,15 @@ fn configure(state: &mut State, setting: Setting) -> Update<Msg, Request> {
     let Screen::Settings(name) = &state.screen else { return Update::none() };
     let name = name.clone();
     Update::task(now(move || chroot::configure(&name, setting), |()| Msg::Done(None)))
+}
+
+/// The release of the kernel this runs on, as `uname -r` says it.
+fn kernel_release() -> String {
+    let mut name: libc::utsname = unsafe { std::mem::zeroed() };
+    if unsafe { libc::uname(&mut name) } != 0 {
+        return String::new();
+    }
+    unsafe { std::ffi::CStr::from_ptr(name.release.as_ptr()) }.to_string_lossy().into_owned()
 }
 
 /// A path on the store as someone looking at the store sees it.
@@ -719,7 +737,18 @@ fn settings(state: &State, c: &Chroot) -> Element<Msg> {
     for path in c.mounts.iter().filter(|m| m.starts_with('/')) {
         items.push(small(path.clone()));
     }
-    items.push(small("Changes to these take effect the next time it starts."));
+    items.push(heading("Kernel release"));
+    items.push(
+        row([
+            expand(text_input(&state.release).placeholder(kernel_release()).on_change(Msg::Release).on_submit(Msg::SaveRelease)).into(),
+            button("Save").enabled(state.release.trim() != c.release).on_press(Msg::SaveRelease).into(),
+        ])
+        .spacing(theme::SPACE_S)
+        .align(Align::Center)
+        .into(),
+    );
+    items.push(small("What uname says in it, for software that won't run on a kernel as old as this one. Leave it empty for the real one."));
+    items.push(small("Changes to mounts and the kernel release take effect the next time it starts."));
     if let Some(note) = &state.note {
         items.push(text(note.clone()).into());
     }

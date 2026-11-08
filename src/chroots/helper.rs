@@ -1,11 +1,14 @@
 //! What runs as `dwindle chroot-helper …` in a new process, to put it in a chroot and become
 //! the program asked for. Starting a chroot, it makes a mount namespace, mounts the image from
 //! the loop device it's given and the manifest under it, and `pivot_root`s in, leaving nothing
-//! of the Kindle's in there. Joining one, it `setns`es into the namespace it's given. Then it
-//! goes in the chroot's cgroup, becomes the user, and execs.
+//! of the Kindle's in there. It makes a UTS namespace too, where the kernel has them, with the
+//! hostname and, if the chroot says one, a kernel release of its own. Joining one, it `setns`es
+//! into the namespaces it's given. Then it goes in the chroot's cgroup, becomes the user, and
+//! execs.
 //!
-//! fd 3 is the loop device or the namespace. fd 4 is how it tells PID 1 what went wrong: it
-//! closes at the exec, so PID 1 reading nothing means it ran.
+//! fd 3 is the loop device or the mount namespace, and fd 5 the UTS namespace when joining one
+//! that has it. fd 4 is how it tells PID 1 what went wrong: it closes at the exec, so PID 1
+//! reading nothing means it ran.
 
 use std::ffi::{CString, OsStr};
 use std::fs;
@@ -19,6 +22,7 @@ use crate::sys::{self, process};
 
 const NAMESPACE_OR_LOOP: i32 = 3;
 const SAY: i32 = 4;
+const UTS: i32 = 5;
 /// As an app: a little behind what's on screen and in PID 1. They get no limit on memory, as
 /// much in a distro reserves more than it uses; they go first when it runs out.
 const NICE: libc::c_int = 5;
@@ -29,6 +33,9 @@ struct Start {
     filesystem: String,
     readonly: bool,
     staging: String,
+    hostname: String,
+    /// What `uname -r` says in it, if not the kernel's own.
+    release: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -41,6 +48,8 @@ enum Job {
 struct Args {
     tasks: String,
     start: Option<Start>,
+    /// Joining, there's a UTS namespace to join as well.
+    join_uts: bool,
     mounts: Vec<[String; 4]>,
     user: Option<String>,
     groups: Vec<u32>,
@@ -68,9 +77,12 @@ fn parse(args: &[String]) -> Option<Args> {
             "--name" => drop(next()?),
             "--tasks" => parsed.tasks = next()?,
             "--join" => {}
+            "--join-uts" => parsed.join_uts = true,
             "--start" => {
-                parsed.start = Some(Start { device: next()?, filesystem: next()?, readonly: next()? == "ro", staging: next()? });
+                parsed.start = Some(Start { device: next()?, filesystem: next()?, readonly: next()? == "ro", staging: next()?, hostname: String::new(), release: None });
             }
+            "--hostname" => parsed.start.as_mut()?.hostname = next()?,
+            "--release" => parsed.start.as_mut()?.release = Some(next()?),
             "--mount" => parsed.mounts.push([next()?, next()?, next()?, next()?]),
             "--root" => parsed.user = None,
             "--user" => parsed.user = Some(next()?),
@@ -90,7 +102,7 @@ fn parse(args: &[String]) -> Option<Args> {
 }
 
 pub fn main(args: &[String]) -> ! {
-    process::close_others(&[NAMESPACE_OR_LOOP, SAY]);
+    process::close_others(&[NAMESPACE_OR_LOOP, SAY, UTS]);
     sys::log::to_stderr_only();
     unsafe { libc::fcntl(SAY, libc::F_SETFD, libc::FD_CLOEXEC) };
     let Some(args) = parse(args) else { fail("the chroot helper got arguments it doesn't understand") };
@@ -107,9 +119,16 @@ pub fn main(args: &[String]) -> ! {
             if unsafe { libc::setns(NAMESPACE_OR_LOOP, libc::CLONE_NEWNS) } != 0 {
                 fail(format!("joining the chroot's namespace: {}", io::Error::last_os_error()));
             }
+            if args.join_uts && unsafe { libc::setns(UTS, libc::CLONE_NEWUTS) } != 0 {
+                fail(format!("joining the chroot's UTS namespace: {}", io::Error::last_os_error()));
+            }
         }
     }
     unsafe { libc::close(NAMESPACE_OR_LOOP) };
+    // Only if it was given one: otherwise fd 5 may be something it's opened since.
+    if args.join_uts {
+        unsafe { libc::close(UTS) };
+    }
     // In the cgroup only now, so that nothing joins the namespace this came from.
     if let Err(e) = (&tasks).write_all(std::process::id().to_string().as_bytes()) {
         fail(format!("joining the chroot's cgroup: {e}"));
@@ -159,6 +178,7 @@ fn enter_new(start: &Start, mounts: &[[String; 4]]) -> io::Result<()> {
     if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
         return Err(context("creating a mount namespace", io::Error::last_os_error()));
     }
+    own_uts(start)?;
     let root = Path::new(&start.staging);
     let flags = if start.readonly { libc::MS_RDONLY } else { 0 };
     // Amazon's kernel has ext3 default to data=writeback, after which a reset can leave a file
@@ -186,6 +206,27 @@ fn enter_new(start: &Start, mounts: &[[String; 4]]) -> io::Result<()> {
     }
     drop(old_root);
     std::env::set_current_dir("/")
+}
+
+/// A UTS namespace of its own, with the hostname, and the release if it's given one, written
+/// while dwindle's `/proc` can still be reached. A kernel without them leaves it in dwindle's,
+/// which is fine unless it was to have a release of its own.
+fn own_uts(start: &Start) -> io::Result<()> {
+    if unsafe { libc::unshare(libc::CLONE_NEWUTS) } != 0 {
+        let e = io::Error::last_os_error();
+        return match &start.release {
+            Some(_) => Err(context("giving it a kernel release of its own needs dwindle's kernel, with UTS namespaces", e)),
+            None => Ok(()),
+        };
+    }
+    let name = start.hostname.as_bytes();
+    if unsafe { libc::sethostname(name.as_ptr().cast(), name.len()) } != 0 {
+        return Err(context("setting the hostname", io::Error::last_os_error()));
+    }
+    if let Some(release) = &start.release {
+        fs::write("/proc/sys/kernel/osrelease", release).map_err(|e| context("setting the kernel release", e))?;
+    }
+    Ok(())
 }
 
 fn context(what: &str, e: io::Error) -> io::Error {

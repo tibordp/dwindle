@@ -54,6 +54,8 @@ pub struct Chroot {
     pub image: String,
     pub writable: bool,
     pub user: String,
+    /// What `uname -r` says in it: empty for the kernel's own.
+    pub release: String,
     pub mounts: Vec<Mount>,
 }
 
@@ -111,6 +113,12 @@ pub fn available() -> io::Result<()> {
     Ok(())
 }
 
+/// What a chroot's kernel release can be: what fits in `uname`'s field, as one word, since
+/// scripts use it as one, in paths and comparisons. Empty is the kernel's own.
+pub fn valid_release(release: &str) -> bool {
+    release.len() <= 64 && !release.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 /// What a chroot can be called: it's a directory name in several places.
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
@@ -145,6 +153,7 @@ pub fn get(name: &str) -> Option<Chroot> {
         image,
         writable: settings::get_at(&keys::CHROOT_WRITABLE, &[name]),
         user: settings::get_at(&keys::CHROOT_USER, &[name]).0.into_owned(),
+        release: settings::get_at(&keys::CHROOT_RELEASE, &[name]).0.into_owned(),
         mounts,
     })
 }
@@ -241,10 +250,16 @@ pub fn remove_stopping(name: &str, image: bool) -> io::Result<()> {
 /// Changes one of `name`'s settings; what it has mounted changes the next time it starts.
 pub fn configure(name: &str, setting: &dwindle_api::chroot::Setting) -> io::Result<()> {
     use dwindle_api::chroot::Setting;
+    if let Setting::Release(release) = setting
+        && !valid_release(release)
+    {
+        return Err(io::Error::other("a kernel release can be at most 64 characters, with no spaces"));
+    }
     let chroot = get(name).ok_or_else(|| io::Error::other(format!("no chroot named {name}")))?;
     settings::write(|tx| match setting {
         Setting::Writable(on) => tx.set_at(&keys::CHROOT_WRITABLE, &[name], *on),
         Setting::User(user) => tx.set_at(&keys::CHROOT_USER, &[name], Text(user.clone().into())),
+        Setting::Release(release) => tx.set_at(&keys::CHROOT_RELEASE, &[name], Text(release.clone().into())),
         Setting::Mount(source, on) => {
             let had: Vec<&Mount> = chroot.mounts.iter().filter(|m| m.source == *source).collect();
             if *on && had.is_empty() {
@@ -291,6 +306,7 @@ pub fn listing() -> dwindle_api::chroot::Listing {
                 used,
                 writable: c.writable,
                 user: c.user,
+                release: c.release,
                 mounts: c.mounts.into_iter().map(|m| m.source).collect(),
                 name: c.name,
                 image: c.image,
@@ -454,18 +470,26 @@ pub fn spawn(name: &str, who: &Who, what: What, terminal: Option<&str>, stdin: S
     fs::create_dir_all(group(name))?;
 
     let mut args: Vec<String> = vec!["chroot-helper".into(), "--name".into(), name.into(), "--tasks".into(), format!("{}/tasks", group(name))];
-    // What the helper gets as fd 3: the namespace to join, or the loop device to mount.
-    let (fd3, starting) = match joinable(name) {
-        Some(namespace) => {
+    // What the helper gets as fd 3: the namespace to join, or the loop device to mount; and as
+    // fd 5, the UTS namespace to join, if there's one.
+    let (fd3, uts, starting) = match joinable(name) {
+        Some((namespace, uts)) => {
             args.push("--join".into());
-            (namespace, false)
+            if uts.is_some() {
+                args.push("--join-uts".into());
+            }
+            (namespace, uts, false)
         }
         None => {
             let (device, kind, readonly, looped) = attach(&chroot)?;
             let staging = format!("{RUN}/{name}");
             let _ = fs::create_dir_all(&staging);
             args.extend(["--start".into(), device.into(), kind.kernel_name().into(), (if readonly { "ro" } else { "rw" }).into(), staging]);
-            (looped, true)
+            args.extend(["--hostname".into(), crate::net::hostname()]);
+            if !chroot.release.is_empty() {
+                args.extend(["--release".into(), chroot.release.clone()]);
+            }
+            (looped, None, true)
         }
     };
     let (ops, groups, env) = mounts(&chroot)?;
@@ -508,9 +532,12 @@ pub fn spawn(name: &str, who: &Who, what: What, terminal: Option<&str>, stdin: S
     let mut helper = Command::new("/proc/self/exe");
     helper.args(&args).env_clear().stdin(stdin).stdout(stdout).stderr(stderr);
     let (namespace_or_loop, said_fd) = (fd3.as_raw_fd(), said.as_raw_fd());
+    let uts_fd = uts.as_ref().map(|f| f.as_raw_fd());
     unsafe {
         helper.pre_exec(move || {
-            pass(&[(namespace_or_loop, 3), (said_fd, 4)])?;
+            let mut fds = vec![(namespace_or_loop, 3), (said_fd, 4)];
+            fds.extend(uts_fd.map(|fd| (fd, 5)));
+            pass(&fds)?;
             Ok(())
         });
     }
@@ -518,6 +545,7 @@ pub fn spawn(name: &str, who: &Who, what: What, terminal: Option<&str>, stdin: S
     drop(helper);
     drop(said);
     drop(fd3);
+    drop(uts);
     let mut why = String::new();
     ready.read_to_string(&mut why)?;
     if !why.is_empty() {
@@ -563,13 +591,16 @@ fn is_job(pid: u32) -> bool {
 /// The mount namespace of a process in the chroot, if there's one. A pid that's still in the
 /// cgroup after its namespace was opened was that process all along: one that ended and came
 /// back as something else wouldn't be in there.
-fn joinable(name: &str) -> Option<File> {
+fn joinable(name: &str) -> Option<(File, Option<File>)> {
     for pid in tasks(name) {
         if !is_job(pid)
             && let Ok(namespace) = File::open(format!("/proc/{pid}/ns/mnt"))
-            && tasks(name).contains(&pid)
         {
-            return Some(namespace);
+            // On a kernel without UTS namespaces, there's no such file, and nothing to join.
+            let uts = File::open(format!("/proc/{pid}/ns/uts")).ok();
+            if tasks(name).contains(&pid) {
+                return Some((namespace, uts));
+            }
         }
     }
     None
@@ -729,6 +760,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_release_is_one_word_that_fits_unames_field() {
+        assert!(valid_release(""));
+        assert!(valid_release("3.2.0-compatible-actually-3.0.35-lab126"));
+        assert!(!valid_release("3.2 (compatible)"));
+        assert!(!valid_release(&"3".repeat(65)));
+    }
+
+    #[test]
     fn names_are_what_can_be_a_directory_anywhere() {
         for good in ["alpine", "alpine-3.22", "my_box", "a"] {
             assert!(valid_name(good), "{good}");
@@ -745,6 +784,7 @@ mod tests {
             image: image.into(),
             writable: true,
             user: String::new(),
+            release: String::new(),
             mounts: sources.iter().map(|s| Mount { name: s.to_string(), source: s.to_string(), target: String::new(), readonly: false }).collect(),
         };
         assert!(uses_store(&chroot("/var/run/store/Chroots/a.ext3", &["proc"])));

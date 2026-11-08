@@ -55,6 +55,8 @@ pub struct Chroot {
     pub writable: bool,
     /// Whom a shell in it is, when nobody says: empty for root.
     pub user: String,
+    /// What `uname -r` says in it: empty for the kernel's own.
+    pub release: String,
     /// What of dwindle's it has, by source: `proc`, `store` and the rest, or a path.
     pub mounts: Vec<String>,
 }
@@ -101,6 +103,8 @@ pub enum Setting {
     User(String),
     /// Whether it has this of dwindle's, by source.
     Mount(String, bool),
+    /// What `uname -r` says in it, from when it next starts: empty for the kernel's own.
+    Release(String),
 }
 
 /// A chroot to make.

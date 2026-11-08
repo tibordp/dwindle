@@ -1,0 +1,121 @@
+diff -ru b/arch/arm/include/asm/unistd.h c/arch/arm/include/asm/unistd.h
+--- b/arch/arm/include/asm/unistd.h	2026-11-08 21:22:44
++++ c/arch/arm/include/asm/unistd.h	2026-11-08 21:23:48
+@@ -402,6 +402,7 @@
+ #define __NR_syncfs			(__NR_SYSCALL_BASE+373)
+ #define __NR_sendmmsg			(__NR_SYSCALL_BASE+374)
+ #define __NR_setns			(__NR_SYSCALL_BASE+375)
++#define __NR_getrandom			(__NR_SYSCALL_BASE+384)
+ 
+ /*
+  * The following SWIs are ARM private.
+diff -ru b/arch/arm/kernel/calls.S c/arch/arm/kernel/calls.S
+--- b/arch/arm/kernel/calls.S	2026-11-08 21:22:44
++++ c/arch/arm/kernel/calls.S	2026-11-08 21:23:48
+@@ -385,6 +385,16 @@
+ 		CALL(sys_syncfs)
+ 		CALL(sys_sendmmsg)
+ /* 375 */	CALL(sys_setns)
++/* dwindle: not here yet, but getrandom is (getrandom.patch). */
++		CALL(sys_ni_syscall)		/* process_vm_readv */
++		CALL(sys_ni_syscall)		/* process_vm_writev */
++		CALL(sys_ni_syscall)		/* kcmp */
++		CALL(sys_ni_syscall)		/* finit_module */
++/* 380 */	CALL(sys_ni_syscall)		/* sched_setattr */
++		CALL(sys_ni_syscall)		/* sched_getattr */
++		CALL(sys_ni_syscall)		/* renameat2 */
++		CALL(sys_ni_syscall)		/* seccomp */
++		CALL(sys_getrandom)
+ #ifndef syscalls_counted
+ .equ syscalls_padding, ((NR_syscalls + 3) & ~3) - NR_syscalls
+ #define syscalls_counted
+diff -ru b/drivers/char/random.c c/drivers/char/random.c
+--- b/drivers/char/random.c	2026-11-08 21:22:44
++++ c/drivers/char/random.c	2026-11-08 21:23:48
+@@ -248,6 +248,7 @@
+ #include <linux/percpu.h>
+ #include <linux/cryptohash.h>
+ #include <linux/fips.h>
++#include <linux/syscalls.h>
+ 
+ #ifdef CONFIG_GENERIC_HARDIRQS
+ # include <linux/irq.h>
+@@ -1002,7 +1003,7 @@
+ #endif
+ 
+ static ssize_t
+-random_read(struct file *file, char __user *buf, size_t nbytes, loff_t *ppos)
++_random_read(int nonblock, char __user *buf, size_t nbytes)
+ {
+ 	ssize_t n, retval = 0, count = 0;
+ 
+@@ -1022,7 +1023,7 @@
+ 			  n*8, (nbytes-n)*8);
+ 
+ 		if (n == 0) {
+-			if (file->f_flags & O_NONBLOCK) {
++			if (nonblock) {
+ 				retval = -EAGAIN;
+ 				break;
+ 			}
+@@ -1058,9 +1059,50 @@
+ }
+ 
+ static ssize_t
++random_read(struct file *file, char __user *buf, size_t nbytes, loff_t *ppos)
++{
++	return _random_read(file->f_flags & O_NONBLOCK, buf, nbytes);
++}
++
++static ssize_t
+ urandom_read(struct file *file, char __user *buf, size_t nbytes, loff_t *ppos)
+ {
+ 	return extract_entropy_user(&nonblocking_pool, buf, nbytes);
++}
++
++/*
++ * dwindle: getrandom(2), as 3.17 added it (upstream's c6e9d6f38894), with 5.6's
++ * GRND_INSECURE, which never waits. 3.0's pools don't say when they've been seeded: here
++ * that's the input pool having been credited 128 bits, which with entropy-no-debit.patch
++ * it only ever is once.
++ */
++#define GRND_NONBLOCK	0x0001
++#define GRND_RANDOM	0x0002
++#define GRND_INSECURE	0x0004
++
++static int seeded(void)
++{
++	return input_pool.entropy_count >= 128;
++}
++
++SYSCALL_DEFINE3(getrandom, char __user *, buf, size_t, count,
++		unsigned int, flags)
++{
++	if (flags & ~(GRND_NONBLOCK | GRND_RANDOM | GRND_INSECURE))
++		return -EINVAL;
++	if ((flags & GRND_INSECURE) && (flags & GRND_RANDOM))
++		return -EINVAL;
++	if (count > INT_MAX)
++		count = INT_MAX;
++	if (!(flags & GRND_INSECURE) && !seeded()) {
++		if (flags & GRND_NONBLOCK)
++			return -EAGAIN;
++		if (wait_event_interruptible(random_read_wait, seeded()))
++			return -ERESTARTSYS;
++	}
++	if (flags & GRND_RANDOM)
++		return _random_read(flags & GRND_NONBLOCK, buf, count);
++	return urandom_read(NULL, buf, count, NULL);
+ }
+ 
+ static unsigned int
+diff -ru b/include/linux/syscalls.h c/include/linux/syscalls.h
+--- b/include/linux/syscalls.h	2026-11-08 21:22:44
++++ c/include/linux/syscalls.h	2026-11-08 21:23:48
+@@ -847,4 +847,6 @@
+ 				      struct file_handle __user *handle,
+ 				      int flags);
+ asmlinkage long sys_setns(int fd, int nstype);
++asmlinkage long sys_getrandom(char __user *buf, size_t count,
++			      unsigned int flags);
+ #endif

@@ -16,7 +16,11 @@ memory an app can map but not truncate, so `src/ui/child.rs` needs `dwindle_buff
 | `dwindle_kexec.c` | kexec, for this kernel, which was built without it |
 | `build-kernel.sh` | builds our kernel; `kernel-in-container.sh` is its inside |
 | `kernel.config` | what our kernel changes in Amazon's config |
-| `mntns-setns.patch` | our kernel's one change to Amazon's source |
+| `mntns-setns.patch` | `setns()` for the mount namespace, in our kernel |
+| `uts-release.patch` | a UTS namespace's own kernel release, in our kernel |
+| `meminfo.patch` | `/proc/meminfo` without Amazon's additions, and with `MemAvailable` |
+| `getrandom.patch` | the `getrandom()` syscall, from 3.17 |
+| `entropy-no-debit.patch` | an entropy estimate that reading doesn't spend, as from 5.18 |
 
 Amazon's source isn't in this repository: it's 331 MB. `kernel/` is ignored by git, and
 holds it and what's built.
@@ -125,19 +129,41 @@ into recovery, as from any slot, and should the kernel not be able to run it, it
 `modules/build-kernel.sh` builds it, in a tree of its own in the same Docker volume, and leaves
 it in `kernel/out/zImage`. It's Amazon's config with `kernel.config` over it: IPv6, with none of
 its tunnels, as those change `MAX_HEADER`, which stock's modules were built with; cgroups v1 with
-the freezer and CPU accounting only; ext3's `security.*` extended attributes, where file
-capabilities (`setcap`) are kept, for chroots; and no initramfs. The cgroup fields come near the end of
+the freezer and CPU accounting only; UTS namespaces, and no others, as the network namespace
+changes `struct net`; ext3's `security.*` extended attributes, where file capabilities (`setcap`)
+are kept, for chroots; and no initramfs. The cgroup fields come near the end of
 `task_struct`, after anything a driver reaches; the scheduler's, memory's and cpusets' controllers
 would change structures before them, and are left out.
 
 `mntns-setns.patch` gives `setns()` the mount namespace, as 3.8 did (upstream's 8823c079): 3.0
-has the syscall and `/proc/PID/ns`, but only for the net, UTS and IPC namespaces, which the config
-leaves out. With it, a process can be started in another's mount namespace, through
+has the syscall and `/proc/PID/ns`, but only for the net, UTS and IPC namespaces, of which the
+config has only UTS. With it, a process can be started in another's mount namespace, through
 `/proc/PID/ns/mnt`, rather than forked from one already there. It changes no structure. On
 dwindle-black, a namespace whose root was a loop-mounted ext3 image `pivot_root`ed into was
 joined from outside, stayed up while any process was in it, and went with the last one, the loop
 device letting go of the image by itself and leaving it clean; the frozen state of a cgroup
-held across a suspend. The release stays `3.0.35-lab126`, which every module's vermagic has to match, so it's
+held across a suspend. `uts-release.patch` makes `/proc/sys/kernel/osrelease` writable in any UTS namespace but the
+kernel's own, where writing it is refused, so that a chroot can report another release to
+software that checks it: Debian's `libc6` package refuses to install on anything before 3.2,
+though its glibc runs on 3.0. Nothing upstream has this.
+
+Three more patches make it look more like the kernels that software expects:
+
+- `meminfo.patch` takes out what Amazon added to `/proc/meminfo`: lines that aren't
+  `Key: number`, which break parsers of it (rustup's, psutil's), after a walk over every page
+  of memory on each read. In their place is `MemAvailable`, as 3.14 added it: free memory, and
+  what of the page cache and reclaimable slab can be had back, short of the low watermarks.
+- `getrandom.patch` adds `getrandom()` as syscall 384, as 3.17 did, with 5.6's
+  `GRND_INSECURE`. It waits only until the input pool has first been credited 128 bits, which
+  dwindle's seed sees to early in a boot. 376 to 383, the syscalls in between, say `ENOSYS`.
+  Without it, crypto libraries fall back to `/dev/urandom`, and some (AWS-LC, in rustup) check
+  the entropy estimate first and wait while it's low.
+- `entropy-no-debit.patch` stops what's drawn from the input pool from spending its entropy
+  estimate, as 5.18 did. On 3.0, which mixes in few interrupts, every read of `/dev/urandom`
+  lowered it, so `/dev/random` blocked and the estimate looked low to anything that asked
+  (`RNDGETENTCNT`). The output pools still run down, so they go on reseeding from the input pool.
+
+The release stays `3.0.35-lab126`, which every module's vermagic has to match, so it's
 told apart by its build: `uname -v` is `#1 PREEMPT dwindle <commit>`, the commit being dwindle's,
 `-dirty` if the tree had changes, and `/proc/version` says `dwindle@kindle`.
 

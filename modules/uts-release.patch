@@ -1,0 +1,23 @@
+--- a/kernel/utsname_sysctl.c	2026-11-08 20:18:00
++++ b/kernel/utsname_sysctl.c	2026-11-08 20:18:00
+@@ -47,6 +47,11 @@
+ {
+ 	struct ctl_table uts_table;
+ 	int r;
++	/* dwindle: any UTS namespace but the kernel's own may claim another release, for
++	 * software that checks it, as Debian's glibc package does. */
++	if (write && table->data == init_uts_ns.name.release &&
++	    current->nsproxy->uts_ns == &init_uts_ns)
++		return -EPERM;
+ 	memcpy(&uts_table, table, sizeof(uts_table));
+ 	uts_table.data = get_uts(table, write);
+ 	r = proc_dostring(&uts_table,write,buffer,lenp, ppos);
+@@ -69,7 +74,7 @@
+ 		.procname	= "osrelease",
+ 		.data		= init_uts_ns.name.release,
+ 		.maxlen		= sizeof(init_uts_ns.name.release),
+-		.mode		= 0444,
++		.mode		= 0644,
+ 		.proc_handler	= proc_do_uts_string,
+ 	},
+ 	{

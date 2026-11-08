@@ -98,6 +98,13 @@ pub const CHROOT_USER: Key<Text> =
     Key::new("/chroots/*/user", Text(Cow::Borrowed("")), "default user in the chroot: a name from its /etc/passwd, or a uid like 1000 or 1000:1000; empty for root");
 
 #[cfg(feature = "chroots")]
+pub const CHROOT_RELEASE: Key<Text> = Key::new(
+    "/chroots/*/release",
+    Text(Cow::Borrowed("")),
+    "kernel release uname reports in the chroot, like 3.2.0, for software that checks it; empty for the real one",
+);
+
+#[cfg(feature = "chroots")]
 pub const CHROOT_SYSTEM: Key<Text> =
     Key::new("/chroots/*/system", Text(Cow::Borrowed("")), "OS name from the chroot's /etc/os-release, updated each time it runs; set by dwindle");
 
@@ -122,6 +129,8 @@ pub(super) static ALL: &[&dyn Entry] = &[
     &CHROOT_WRITABLE,
     #[cfg(feature = "chroots")]
     &CHROOT_USER,
+    #[cfg(feature = "chroots")]
+    &CHROOT_RELEASE,
     #[cfg(feature = "chroots")]
     &CHROOT_SYSTEM,
     #[cfg(feature = "chroots")]

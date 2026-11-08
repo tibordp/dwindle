@@ -10,6 +10,13 @@ cd /k/full
 sed -i 's/defined(@\(val\))/@\1/' kernel/timeconst.pl
 # setns() for the mount namespace, once: the tree stays between builds.
 grep -q mntns_operations fs/proc/namespaces.c || patch -p1 < /in/mntns-setns.patch
+# A UTS namespace's own kernel release, once.
+grep -q 'dwindle:' kernel/utsname_sysctl.c || patch -p1 < /in/uts-release.patch
+# /proc/meminfo as other kernels have it, with MemAvailable; getrandom(); and an entropy
+# estimate that reads don't spend. In this order, each once.
+grep -q 'dwindle: MemAvailable' fs/proc/meminfo.c || patch -p1 < /in/meminfo.patch
+grep -q 'SYSCALL_DEFINE3(getrandom' drivers/char/random.c || patch -p1 < /in/getrandom.patch
+grep -q "doesn't spend its estimate" drivers/char/random.c || patch -p1 < /in/entropy-no-debit.patch
 # Amazon's config, with ours over it: what's set in both is ours.
 grep -v -E "^(# )?($(grep -o -E 'CONFIG_[A-Z0-9_]+' /in/kernel.config | paste -sd '|'))[ =]" /in/config-3.0.35-lab126 > .config
 cat /in/kernel.config >> .config

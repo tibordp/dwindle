@@ -1,0 +1,19 @@
+--- c/drivers/char/random.c	2026-11-08 21:23:48
++++ d/drivers/char/random.c	2026-11-08 21:23:57
+@@ -795,7 +795,15 @@
+ 		if (r->limit && nbytes + reserved >= r->entropy_count / 8)
+ 			nbytes = r->entropy_count/8 - reserved;
+ 
+-		if (r->entropy_count / 8 >= nbytes + reserved)
++		/*
++		 * dwindle: what's drawn from the input pool doesn't spend its estimate, as on
++		 * 5.18. Once it's been seeded it stays so, and /dev/random and RNDGETENTCNT
++		 * say so, rather than dipping whenever /dev/urandom is read. The output pools
++		 * still run down, so that they go on taking in what comes into the input pool.
++		 */
++		if (r == &input_pool)
++			;
++		else if (r->entropy_count / 8 >= nbytes + reserved)
+ 			r->entropy_count -= nbytes*8;
+ 		else
+ 			r->entropy_count = reserved;

@@ -114,7 +114,9 @@ These are the decisions the rest follows from. Change one knowingly.
 ```
 
 **Our kernel** is Amazon's, built from their tarball with IPv6, cgroups v1 (the freezer and CPU
-accounting) and `setns` for mount namespaces (`modules/kernel.config`, `modules/mntns-setns.patch`),
+accounting), `setns` for mount namespaces, UTS namespaces whose kernel release can be set,
+a standard `/proc/meminfo` with `MemAvailable`, `getrandom()`, and an entropy estimate that
+reading doesn't spend (`modules/kernel.config` and the patches there),
 and no initramfs, and booted from theirs through our `dwindle_kexec` module (see
 [modules/README.md](../modules/README.md)). Main does that first, unless `uname -v` says it's
 already running on ours, or this boot came from a kexec already (`init=` on the command line).
@@ -711,9 +713,12 @@ program:
   `data=ordered,barrier=1`, where this kernel's default is neither: `writeback` can leave a file
   written just before a reset holding what its blocks had before, and without barriers the
   journal's order doesn't hold through a loop device, whose writes are only the image's pages
-  in the page cache until a flush, which it makes an `fsync` of the image.
-- **Any other** opens `/proc/PID/ns/mnt` of a process from the cgroup, and the helper `setns`es
-  into it. The pid is checked to be in the cgroup still, after: one that came back as something
+  in the page cache until a flush, which it makes an `fsync` of the image. On our kernel it makes
+  a UTS namespace too, with the Kindle's hostname, which the chroot can change without changing
+  the Kindle's, and the kernel release `/chroots/NAME/release` gives, if it gives one (see
+  `modules/uts-release.patch`). A chroot set to have one doesn't start on a kernel without them.
+- **Any other** opens `/proc/PID/ns/mnt` and `/proc/PID/ns/uts` of a process from the cgroup, and
+  the helper `setns`es into them. The pid is checked to be in the cgroup still, after: one that came back as something
   else wouldn't be. Starts and joins are one at a time.
 - Either way, the helper goes in the cgroup only then, becomes the user from the chroot's own
   `/etc/passwd` and `/etc/group` (a uid, or uid:gid, needs no entry there, and has home `/` and
