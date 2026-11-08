@@ -65,7 +65,7 @@ Three things about this hardware shape everything:
                           ┌─ dwindle app NAME …  (uid 10000+, its own folder) ─┐
                           │   the same tree loop, dwindle-api's client         │
                           │   sketch calculator widgets calendar notes weather │
-                          │   files paper qr snake                             │
+                          │   files paper qr snake browser                     │
                           └────────────────────────────────────────────────────┘
 ```
 
@@ -169,9 +169,11 @@ starts the service table, and the main thread parks for good.
  crates/apps          dwindle-apps: the apps in processes of their own
  crates/ext3          dwindle-ext3: makes an empty ext3 filesystem, for chroot create; std only
  crates/term          dwindle-term: a terminal's state from what a program writes, its keys, and its grid widget
+ crates/html          dwindle-html: HTML read into blocks of styled, linked text; knows nothing of the screen
  .  (src/)            dwindle: PID 1 and the binary
 
  dwindle ──► dwindle-apps ──► dwindle-api
+    │              ├────────► dwindle-html
     │              ├────────► dwindle-term ──► dwindle-ui
     │              └────────► dwindle-ui
     ├────────────────────────► dwindle-api
@@ -410,7 +412,7 @@ that everything goes out as one refresh and a stuck app can't freeze the screen.
  touch thread      cyttsp4 → corrected contacts; power::activity(); Msg::Touch
    │
  ui thread         top-edge check (a swipe down from the top opens the sheet, anything else
-   │               there is held until the finger lifts); the layer under the finger;
+   │               there is held until the finger stays put or lifts); the layer under the finger;
    │               Input::Touch
    ├── in PID 1 ───────────────┐
    └── elsewhere: relay ─ socket ─ reader task ─┐
@@ -460,6 +462,7 @@ Everything on screen is in the table in `apps/mod.rs`:
 | Weather | process | stop | repaint | clock, net, power, settings, system |
 | Files | process | stop | screen | changes, clock, open, power, store |
 | Paper | process | stop | repaint | changes, clock, power, print, store, system |
+| Browser | process | keep | screen | net, power |
 
 Notes and Widgets export `dwindle:open`. An empty imports list still leaves what takes no
 asking: reading the clock, its own folder, painting.
@@ -867,8 +870,9 @@ small, because it talks directly to netlink and ioctls.
   servers themselves.
 - **HTTPS** is rustls and webpki roots with hyper, in `dwindle-api`, one connection per request.
   Certificates are checked against the clock, so a clock far enough off fails, saying so. `get`
-  takes at most 4 MiB in 30 s, into memory; `download` writes what comes to where it's told, of
-  any size, as long as the server doesn't go quiet for 30 s.
+  takes at most 4 MiB in 30 s, into memory, as does `page`, which asks for HTML or text to show;
+  both say where a response came from after redirects, and its `Content-Type`. `download` writes
+  what comes to where it's told, of any size, as long as the server doesn't go quiet for 30 s.
 
 Nothing on the network gets an answer while the system sleeps.
 

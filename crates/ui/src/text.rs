@@ -64,12 +64,13 @@ pub struct TextStyle {
     pub size: f32,
     pub bold: bool,
     pub italic: bool,
+    pub underline: bool,
     pub grey: Grey,
 }
 
 impl TextStyle {
     pub const fn new(class: FontClass, size: f32) -> TextStyle {
-        TextStyle { class, size, bold: false, italic: false, grey: 0 }
+        TextStyle { class, size, bold: false, italic: false, underline: false, grey: 0 }
     }
 
     pub const fn bold(self) -> TextStyle {
@@ -78,6 +79,10 @@ impl TextStyle {
 
     pub const fn italic(self) -> TextStyle {
         TextStyle { italic: true, ..self }
+    }
+
+    pub const fn underline(self) -> TextStyle {
+        TextStyle { underline: true, ..self }
     }
 }
 
@@ -135,7 +140,7 @@ struct GlyphKey {
 /// What a layout is cached by.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct LayoutKey {
-    spans: Vec<(String, FontClass, u32, bool, bool, Grey)>,
+    spans: Vec<(String, FontClass, u32, bool, bool, bool, Grey)>,
     width: Option<u32>,
     max_lines: Option<usize>,
 }
@@ -209,6 +214,9 @@ impl Fonts {
             if s.italic {
                 b.push(StyleProperty::FontStyle(FontStyle::Italic), range.clone());
             }
+            if s.underline {
+                b.push(StyleProperty::Underline(true), range.clone());
+            }
             start = range.end;
         }
         let mut layout = b.build(&text);
@@ -222,7 +230,7 @@ impl Fonts {
     /// ends in "…".
     pub fn layout(&mut self, spans: &[Span], width: Option<f32>, max_lines: Option<usize>) -> TextLayout {
         let key = LayoutKey {
-            spans: spans.iter().map(|s| (s.text.clone(), s.style.class, s.style.size.to_bits(), s.style.bold, s.style.italic, s.style.grey)).collect(),
+            spans: spans.iter().map(|s| (s.text.clone(), s.style.class, s.style.size.to_bits(), s.style.bold, s.style.italic, s.style.underline, s.style.grey)).collect(),
             width: width.map(f32::to_bits),
             max_lines,
         };
@@ -344,7 +352,21 @@ impl Fonts {
     /// glyph positions are rounded to whole pixels.
     pub fn draw(&mut self, painter: &mut Painter, text: &TextLayout, at: Point) {
         let Fonts { scale, glyphs, curve, .. } = self;
-        draw_layout(scale, glyphs, curve, painter, &text.layout, at);
+        draw_layout(scale, glyphs, curve, painter, &text.layout, at, None);
+    }
+
+    /// Paints `text` as [`Self::draw`] does, all of it in `grey`: to show part of it
+    /// inverted, say.
+    pub fn draw_in(&mut self, painter: &mut Painter, text: &TextLayout, at: Point, grey: Grey) {
+        let Fonts { scale, glyphs, curve, .. } = self;
+        draw_layout(scale, glyphs, curve, painter, &text.layout, at, Some(grey));
+    }
+
+    /// Where the bytes `range` of the text `text` was laid out from are: a rectangle a line.
+    pub fn rects(text: &TextLayout, range: std::ops::Range<usize>) -> Vec<Rect> {
+        let start = Selection::from_byte_index(&text.layout, range.start, Affinity::Downstream);
+        let end = Selection::from_byte_index(&text.layout, range.end, Affinity::Upstream);
+        rects_of(start.extend(end.focus()).geometry(&text.layout))
     }
 }
 
@@ -355,12 +377,21 @@ fn draw_layout(
     painter: &mut Painter,
     layout: &Layout<Grey>,
     at: Point,
+    ink: Option<Grey>,
 ) {
     {
         for line in layout.lines() {
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(run) = item else { continue };
-                let grey = run.style().brush;
+                let grey = ink.unwrap_or(run.style().brush);
+                if run.style().underline.is_some() {
+                    // Below the baseline by a tenth of the size, as thick as a stroke of the text.
+                    let size = run.run().font_size();
+                    let thickness = (size / 16.0).round().max(2.0) as i32;
+                    let y = at.y + (run.baseline() + size / 10.0).round() as i32;
+                    let x = at.x + run.offset().round() as i32;
+                    painter.fill_rect(Rect::new(x, y, run.advance().round() as i32, thickness), grey);
+                }
                 let r = run.run();
                 let font = r.font();
                 let size = r.font_size();
@@ -581,7 +612,7 @@ impl Editor {
     pub fn draw(&self, fonts: &mut Fonts, painter: &mut Painter, at: Point) {
         let Fonts { scale, glyphs, curve, .. } = fonts;
         if let Some(layout) = self.inner.try_layout() {
-            draw_layout(scale, glyphs, curve, painter, layout, at);
+            draw_layout(scale, glyphs, curve, painter, layout, at, None);
         }
     }
 }

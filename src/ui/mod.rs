@@ -829,9 +829,14 @@ impl Host {
             if self.kiosk.as_ref().and_then(|k| k.restart_at).is_some_and(|at| now >= at) {
                 self.restart_kiosk(now);
             }
+            // A finger at the top edge that has stayed put is the app's.
+            if let Verdict::Replay(touches) = self.edge.tick(now) {
+                touches.into_iter().for_each(|t| self.deliver(t));
+                self.c.commit(now);
+            }
             let next = self.c.tick(now);
             let restart = self.kiosk.as_ref().and_then(|k| k.restart_at);
-            let next = [next, self.going_down.as_ref().map(|(_, by)| *by), self.showing_asleep.as_ref().map(|(_, by)| *by), restart].into_iter().flatten().min();
+            let next = [next, self.going_down.as_ref().map(|(_, by)| *by), self.showing_asleep.as_ref().map(|(_, by)| *by), restart, self.edge.deadline()].into_iter().flatten().min();
             let msg = match next {
                 Some(at) => match rx.recv_timeout(at.saturating_sub(now)) {
                     Ok(m) => m,
@@ -1424,7 +1429,7 @@ impl Host {
         if self.c.is_visible(self.sheet.id) || self.c.is_visible(self.power.id) || self.kiosk.is_some() {
             return self.deliver(touch);
         }
-        match self.edge.touch(touch) {
+        match self.edge.touch(touch, now) {
             Verdict::Pass => self.deliver(touch),
             Verdict::Hold => {}
             Verdict::Open => self.open_sheet(now),

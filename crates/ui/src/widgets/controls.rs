@@ -856,12 +856,14 @@ pub struct TextInput<M> {
     placeholder: String,
     on_change: Option<fn(String) -> M>,
     on_submit: Option<M>,
+    /// Submitting leaves the field, and the keyboard goes.
+    leaves: bool,
     purpose: Purpose,
     secret: bool,
 }
 
 pub fn text_input<M: Clone + Send + 'static>(value: impl Into<String>) -> TextInput<M> {
-    TextInput { value: value.into(), placeholder: String::new(), on_change: None, on_submit: None, purpose: Purpose::Text, secret: false }
+    TextInput { value: value.into(), placeholder: String::new(), on_change: None, on_submit: None, leaves: false, purpose: Purpose::Text, secret: false }
 }
 
 impl<M: Clone + Send + 'static> TextInput<M> {
@@ -877,6 +879,13 @@ impl<M: Clone + Send + 'static> TextInput<M> {
 
     pub fn on_submit(mut self, msg: M) -> Self {
         self.on_submit = Some(msg);
+        self
+    }
+
+    /// Submitting leaves the field too, and the keyboard goes: for a field whose
+    /// submission shows something that needs the room.
+    pub fn leave_on_submit(mut self) -> Self {
+        self.leaves = true;
         self
     }
 
@@ -1056,6 +1065,9 @@ impl<M: Clone + Send + 'static> Widget<M> for TextInput<M> {
                     (Key::Enter, _) => {
                         if let Some(msg) = &self.on_submit {
                             cx.publish(msg.clone());
+                            if self.leaves {
+                                cx.blur();
+                            }
                         }
                         return Status::Handled;
                     }

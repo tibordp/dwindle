@@ -81,6 +81,23 @@ and dwindle's prompt, over the terminal keyboard. Still to come, portrait only t
 - **The bell,** shown on its tab.
 - **dwindle's prompt hearing the window change size**, which a chroot's shell does.
 
+## The browser
+
+What there is: pages fetched over HTTPS and shown as text in pages to turn, links, back and
+forward, and a page's `<main>` first with the whole page on asking. Still to come:
+
+- **Reader mode:** finding a page's article by itself, where it has no `<main>` or its `<main>`
+  holds menus that CSS would hide (Wikipedia's languages and tools).
+- **Images**, once the toolkit decodes them (see the toolkit).
+- **Links within a page** (`#fragment`), going to where they point; for now they do nothing.
+- **Coming back to where you were** in a page, going back to it.
+- **Forms:** searches that ask by `GET` first, such as a site's own search box.
+- **Opening `.html` files** from Files, through `dwindle:open`.
+- **Some CSS:** `display: none` from style sheets, at least.
+- **Character sets** named only in the page's `<meta>`; for now it's UTF-8 unless the server
+  says Latin-1.
+- **Cookies,** for sites that need them to show anything.
+
 ## The kernel
 
 - **More IPv6:** name servers from router advertisements (RDNSS), for a network with no IPv4.

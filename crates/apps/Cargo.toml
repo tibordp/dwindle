@@ -6,6 +6,7 @@ description = "The apps that run in processes of their own, which can't name any
 
 [dependencies]
 dwindle-api = { path = "../api", features = ["https", "print"] }
+dwindle-html = { path = "../html" }
 dwindle-term = { path = "../term" }
 dwindle-ui = { path = "../ui" }
 libc = "0.2"

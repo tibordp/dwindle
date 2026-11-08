@@ -1,0 +1,10 @@
+[package]
+name = "dwindle-html"
+version = "0.1.0"
+edition = "2024"
+description = "HTML read into blocks of styled, linked text, for anything that shows documents"
+
+[dependencies]
+html5ever = "0.39"
+markup5ever_rcdom = "0.39"
+url = "2"

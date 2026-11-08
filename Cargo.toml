@@ -5,7 +5,7 @@ edition = "2024"
 description = "PID 1 for the Kindle Paperwhite 3"
 
 [workspace]
-members = ["crates/api", "crates/apps", "crates/ext3", "crates/term", "crates/ui", "crates/sim", "crates/shim"]
+members = ["crates/api", "crates/apps", "crates/html", "crates/ext3", "crates/term", "crates/ui", "crates/sim", "crates/shim"]
 # The device binary; the UI crates are built and tested on the Mac with -p.
 default-members = ["."]
 

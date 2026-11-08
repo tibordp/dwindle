@@ -178,9 +178,12 @@ what they painted to stay up, through suspend too.
 - It opens with **a swipe down that starts in the top 80 px** and travels at
   least 150 px. The strip is that wide because a finger coming off the bezel
   is first seen up to 64 px in. It's the only gesture the compositor reserves. A touch
-  starting there is held back until the finger lifts: if it wasn't the swipe,
-  the app gets all of it then, so a tap there works, a moment late. Every
-  gesture that starts elsewhere goes straight to the app.
+  starting there is held back until it's clear what it is. A swipe is moving from the
+  start, so a finger that has stayed within 35 px for 150 ms is the app's: it gets the
+  touch so far and the rest as it comes, and a long press works there. A finger that
+  moved and lifted without being the swipe is the app's all at once when it lifts, so a
+  tap there works, a moment late. Every gesture that starts elsewhere goes straight to
+  the app.
 - The sheet is drawn once, when the finger lifts, as one full refresh of its
   layer. A tap anywhere else closes it and goes no further; so does sleeping,
   so a wake shows the app.
@@ -461,7 +464,7 @@ fn scan(state: &mut State) -> Task<Msg> {
 
 ### Widgets
 
-Text (rich), button, icon button, app tile, checkbox, text field (single line), list
+Text (rich), linked text (rich, with links to tap), button, icon button, app tile, checkbox, text field (single line), list
 item (with an icon, if wanted), a card (a line round it, one of several of a kind), a list of facts (labels and values, closer together, or a value under its label at full width for one too long to sit beside it), tabs, icon, text area, slider, meter, chart (a line over bars), tail, page, row, column, grid, corner, expand, space, rule, scroll container
 (paged), modal dialogs, a terminal's grid (in `dwindle-term`), a sketchpad (fingers drawing), a trackpad (fingers
 moving a pointer on something else, which paints nothing as they do), and a picture.
@@ -524,7 +527,7 @@ the same level. The app keeps which one is chosen and puts what goes with it in 
 `page`, leaving the tabs outside so that they stay where they are. It acts as the
 finger comes down and shows no press first: the full refresh that follows would
 have to wait for that to reach the panel. It goes at the bottom of the screen, as
-presses in the top 80 px are held back in case they're the system sheet's swipe.
+touches in the top 80 px are held back a moment in case they're the system sheet's swipe.
 
 ### Frames and damage
 

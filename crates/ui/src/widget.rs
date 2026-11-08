@@ -452,6 +452,10 @@ impl PaintCx<'_> {
 
 pub fn paint_child<M: 'static>(e: &Element<M>, t: &Tree, cx: &mut PaintCx, p: &mut Painter) {
     let mut child = p.child(t.bounds());
+    // Nothing of it would show: scrolled out of view, say.
+    if child.clip().is_empty() {
+        return;
+    }
     e.widget().paint(t, cx, &mut child);
 }
 

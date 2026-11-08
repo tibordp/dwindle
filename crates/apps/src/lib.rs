@@ -1,6 +1,7 @@
 //! The apps that run in processes of their own. Nothing here can name anything of PID 1's:
 //! all they get of the system comes through `dwindle-api`, and only what they import.
 
+pub mod browser;
 pub mod calculator;
 pub mod calendar;
 pub mod files;

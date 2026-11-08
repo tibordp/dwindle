@@ -9,6 +9,7 @@ mod icon;
 mod icon_glyphs;
 pub(crate) mod layout;
 mod level;
+mod linked;
 mod picture;
 mod select;
 mod sketchpad;
@@ -27,6 +28,7 @@ pub use self::layout::{
     Align, Card, Corner, Expand, Flex, Grid, Page, Panel, Rule, SLOP, Scroll, Space, Track, card, column, corner, expand, grid, page, panel, reveal, row, rule, scroll, space,
 };
 pub use self::level::{Meter, Slider, meter, slider};
+pub use self::linked::{Linked, Piece, linked};
 pub use self::picture::{Picture, PictureGesture, picture};
 pub use self::sketchpad::{Sketchpad, sketchpad};
 pub use self::tabs::{Tabs, tabs};
@@ -53,4 +55,4 @@ into_element!(Any: Text, FitText, Space, Rule, Sketchpad, Chart, IconView, Check
 pub trait Message: Clone + Send {}
 impl<T: Clone + Send> Message for T {}
 
-into_element!(Message: ContextMenu<M>, Button<M>, ListItem<M>, TextInput<M>, TextArea<M>, IconButton<M>, AppTile<M>, Slider<M>, Tabs<M>);
+into_element!(Message: ContextMenu<M>, Button<M>, ListItem<M>, TextInput<M>, TextArea<M>, IconButton<M>, AppTile<M>, Slider<M>, Tabs<M>, Linked<M>);
