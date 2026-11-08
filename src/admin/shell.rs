@@ -171,6 +171,12 @@ const HELP_CLEAN: &str = "  clean [--delete]    what stock and the jailbreak lef
 #[cfg(not(feature = "persistence"))]
 const HELP_CLEAN: &str = "";
 
+#[cfg(feature = "resolver")]
+const HELP_DNS: &str = "  dns flush           forget the name lookups kept, so the next ones ask again
+";
+#[cfg(not(feature = "resolver"))]
+const HELP_DNS: &str = "";
+
 #[cfg(feature = "apps")]
 const HELP_KIOSK: &str = "  kiosk [APP | off]   keep APP in front until the next boot, with no sheet and no way
                       to another app from the screen, and start it again whenever it
@@ -207,7 +213,7 @@ const HELP_KEXEC: &str = "  kexec PATH [CMDLINE] boot the zImage at PATH in plac
 const HELP_KEXEC: &str = "";
 
 fn help() -> String {
-    format!("{HELP}{HELP_SSH}{HELP_CLEAN}{HELP_CHROOT}{HELP_KEXEC}{HELP_KIOSK}")
+    format!("{HELP}{HELP_DNS}{HELP_SSH}{HELP_CLEAN}{HELP_CHROOT}{HELP_KEXEC}{HELP_KIOSK}")
 }
 
 /// Every command, for completion; as in [`help`].
@@ -217,7 +223,10 @@ const COMMANDS: &[&str] = &[
     "chroot",
     #[cfg(feature = "persistence")]
     "clean",
-    "clipboard", "cpu", "date", "dmesg", "fetch", "help", "insmod", "install",
+    "clipboard", "cpu", "date", "dmesg",
+    #[cfg(feature = "resolver")]
+    "dns",
+    "fetch", "help", "insmod", "install",
     #[cfg(feature = "kexec")]
     "kexec",
     #[cfg(feature = "apps")]
@@ -598,6 +607,14 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
             lines
         }
         "dmesg" => sys::kernel_log().map(Output::ok),
+        #[cfg(feature = "resolver")]
+        "dns" => Ok(match args.as_slice() {
+            ["flush"] => {
+                let n = crate::net::stub::flush();
+                Output::ok(format!("forgot {n} {}\n", if n == 1 { "answer" } else { "answers" }))
+            }
+            _ => Output::err("usage: dns flush\n".into()),
+        }),
         "udc" => blocking(|| Ok(udc::dump())).await.map(Output::ok),
         "usb" => match args.as_slice() {
             [] => {

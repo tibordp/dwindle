@@ -346,10 +346,9 @@ fn link_local(name: &str) -> String {
     }
 }
 
-/// The name servers in use, whichever way they were chosen, as musl reads them.
+/// The name servers in use, whichever way they were chosen.
 fn name_servers() -> String {
-    let text = std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
-    let servers: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("nameserver ")).map(str::trim).collect();
+    let servers: Vec<String> = net::resolver::upstreams().iter().map(ToString::to_string).collect();
     if servers.is_empty() { "none".to_owned() } else { servers.join(", ") }
 }
 

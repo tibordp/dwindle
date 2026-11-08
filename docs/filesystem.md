@@ -45,8 +45,9 @@ on `/var/run`. While the trackpad app has the USB port, `gadgetfs` is mounted on
 An app in a process of its own has a screenful of pixels from `/dev/dwindle-buffer`,
 which is memory and has no file.
 
-`/var/run/resolv.conf` is written there from the Wi-Fi lease (none for a fixed address) or
-`/net/nameservers`, and `/etc/resolv.conf` on the root is a symlink to it, which
+`/var/run/resolv.conf` is written there, naming the stub resolver in PID 1, which asks the
+name servers of the Wi-Fi lease (none for a fixed address) or `/net/nameservers`; in
+recovery it names those itself. `/etc/resolv.conf` on the root is a symlink to it, which
 musl reads for each name lookup, along with `/etc/hosts` and `/etc/services`.
 
 ## Root filesystem (p1)
@@ -177,7 +178,7 @@ Not storage, but what dwindle hands to and reads from the kernel:
 
 | Path | Use |
 |---|---|
-| `resolv.conf` | the name servers, as above |
+| `resolv.conf` | the stub resolver, or in recovery the name servers, as above |
 | `store/` | where the user store is mounted |
 | `cgroup/` | the cgroup hierarchy, freezer and cpuacct, mounted at boot on our kernel; `chroots/NAME/` for each chroot that's been run |
 | `chroots/NAME/` | empty: what a chroot's image is mounted on, in its own namespace only |

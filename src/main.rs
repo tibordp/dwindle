@@ -116,6 +116,9 @@ fn services(runtime: tokio::runtime::Handle) -> Vec<Service> {
         Service::keyed("mdns-usb", || mdns::state(net::USB_IF), |state| mdns::serve(net::USB_IF, state)),
         Service::keyed("mdns-wifi", || mdns::state(wifi::IFNAME), |state| mdns::serve(wifi::IFNAME, state)),
         Service::keyed("sntp", sntp::server, sntp::keep_time),
+        // After `usb`, which brings up `lo`.
+        #[cfg(feature = "resolver")]
+        Service::task("resolver", net::stub::serve).after("usb"),
         #[cfg(feature = "apps")]
         Service::keyed("print", dwindle::print::state, dwindle::print::serve),
         #[cfg(feature = "apps")]

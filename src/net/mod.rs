@@ -6,10 +6,13 @@
 #[cfg(any(feature = "apps", feature = "persistence"))]
 pub mod attempts;
 pub mod dhcp;
+pub mod dns;
 pub mod mdns;
 pub mod netlink;
 pub mod resolver;
 pub mod sntp;
+#[cfg(feature = "resolver")]
+pub mod stub;
 pub mod wifi;
 
 use std::io;

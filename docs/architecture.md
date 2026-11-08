@@ -189,7 +189,7 @@ empty in another process.
 | `settings/` | the store, the schema in `keys`, watching |
 | `changes.rs` | the notices |
 | `store.rs`, `usb.rs`, `usb/` | the user store, and what the USB port is |
-| `net/` | interfaces, DHCP both ways, Wi-Fi with its own WPA2, mDNS, SNTP, the resolver |
+| `net/` | interfaces, DHCP both ways, Wi-Fi with its own WPA2, mDNS, SNTP, the resolver and its stub |
 | `admin/` | SSH and who may log in, the shell, its line editor and the terminals it runs on, SFTP, the serial console |
 | `print/`, `vnc/` | a network printer and a VNC server (main build) |
 | `ui/` | the host around the compositor, the panel, touch, and `child`: apps in processes |
@@ -827,9 +827,24 @@ small, because it talks directly to netlink and ioctls.
 - **SNTP** sets the clock and the RTC every few hours once there's a default route. Timers don't
   care, being on boot time. The RTC and log stay UTC; only what's shown is local.
 - **Name lookups** are musl's, reading `/etc/resolv.conf`, a symlink on the read-only root to
-  `/var/run/resolv.conf`, written from `/net/nameservers` if it has any and from the lease
-  otherwise, whether the address is leased or fixed. A fixed address has none of its own, so
-  with none set nothing can be looked up, and Settings says so.
+  `/var/run/resolv.conf`, which names a stub resolver in PID 1 (`net/stub.rs`, the `resolver`
+  feature): 127.0.0.53, and `fd69:2a30:47ff::53` on `lo` with IPv6, over UDP and TCP. It's
+  bound to `lo`, so nothing on a network reaches it, and leaves 127.0.0.1 and ::1 to a name
+  server in a chroot, which shares the network. It asks the name servers of
+  `/net/nameservers` if it has any and the lease's otherwise, whether the address is leased or
+  fixed: the first, the next 400 ms later, all again after 1.5 s, for 4.5 s in all, over TCP
+  for an answer too long for UDP. An answer too long for the asker over UDP is as many whole
+  records as fit, saying there's more, which a client that won't ask again over TCP can use. A fixed address has none of its own, so with none set
+  nothing can be looked up, and Settings says so. `.local` names and link-local addresses'
+  reverse names it asks over mDNS, one-shot, on each network: the first answer, or for a PTR
+  question every answer within a second; link-local IPv6 addresses are left out, as an answer
+  can't say which network. Its own name, its own addresses backwards, and what it
+  `advertise`s it answers itself, the last from what the responder would say, as the
+  responder doesn't answer questions asked like this about anything but the name: a list of
+  what's on offer has this host's alongside the network's. Answers are kept as long as they
+  say, an hour at most, 512 of them, and forgotten when the name servers change or on
+  `dns flush`; the same question asked again meanwhile is asked once. Recovery has no stub: the file names the name
+  servers themselves.
 - **HTTPS** is rustls and webpki roots with hyper, in `dwindle-api`, one connection per request.
   Certificates are checked against the clock, so a clock far enough off fails, saying so. `get`
   takes at most 4 MiB in 30 s, into memory; `download` writes what comes to where it's told, of

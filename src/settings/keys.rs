@@ -35,7 +35,7 @@ pub const HOSTNAME: Key<Hostname> =
 pub const NAMESERVERS: Key<Addresses> = Key::new(
     "/net/nameservers",
     Addresses(Vec::new()),
-    "name servers to use instead of what Wi-Fi offers, with DHCP or a fixed address alike, or auto; musl reads the first three",
+    "name servers to use instead of what Wi-Fi offers, with DHCP or a fixed address alike, or auto",
 );
 
 pub const WIFI_ADDRESS: Key<Option<super::StaticAddress>> = Key::new(

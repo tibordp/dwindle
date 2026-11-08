@@ -40,7 +40,7 @@ tz-rs = { version = "0.7", optional = true }
 # What the main build has beyond recovery, which is the build without them:
 # scripts/kindle.sh recovery, docs/recovery.md.
 [features]
-default = ["apps", "chroots", "kexec", "persistence", "sleep", "timezones"]
+default = ["apps", "chroots", "kexec", "persistence", "resolver", "sleep", "timezones"]
 # Everything kept on /var/local: settings, log files, the entropy seed, the SSH
 # host key, authorized_keys and the SSH password.
 persistence = ["dep:argon2", "dep:base64ct"]
@@ -48,6 +48,9 @@ persistence = ["dep:argon2", "dep:base64ct"]
 apps = ["dep:des", "dep:dwindle-apps", "dep:flate2", "dep:serde", "dwindle-api/print", "dwindle-ui/serde", "https"]
 # Fetching over HTTPS: rustls and webpki's roots, with hyper for HTTP/1.1.
 https = ["dep:http-body-util", "dep:hyper", "dep:hyper-util", "dwindle-api/https"]
+# A stub resolver in place of the name servers in resolv.conf: what every program here asks,
+# which asks those, and asks `.local` names over mDNS.
+resolver = []
 # Booting another kernel from this one, through our module.
 kexec = []
 # Linux userlands to run programs in, each an image in a mount namespace and a cgroup of

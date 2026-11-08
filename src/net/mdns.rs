@@ -18,6 +18,7 @@ use std::time::Duration;
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
 
+use super::dns::decode_name;
 use crate::changes::{self, Change};
 use crate::log;
 use crate::net;
@@ -240,34 +241,6 @@ fn encode_name(hostname: &str) -> Vec<u8> {
     out
 }
 
-/// A name at `at`, in lower case with dots, and where what follows it starts.
-fn decode_name(packet: &[u8], mut at: usize) -> Option<(String, usize)> {
-    let mut name = String::new();
-    let mut end = None;
-    // A pointer only goes backwards, unless it's malformed: this ends that.
-    for _ in 0..128 {
-        let len = *packet.get(at)? as usize;
-        match len & 0xc0 {
-            0xc0 => {
-                let pointer = ((len & 0x3f) << 8) | *packet.get(at + 1)? as usize;
-                end.get_or_insert(at + 2);
-                at = pointer;
-            }
-            0 if len == 0 => return Some((name, end.unwrap_or(at + 1))),
-            0 => {
-                let label = packet.get(at + 1..at + 1 + len)?;
-                if !name.is_empty() {
-                    name.push('.');
-                }
-                name.push_str(&String::from_utf8_lossy(label).to_ascii_lowercase());
-                at += 1 + len;
-            }
-            _ => return None,
-        }
-    }
-    None
-}
-
 fn record(out: &mut Vec<u8>, name: &[u8], kind: u16, class: u16, ttl: u32, data: &[u8]) {
     out.extend_from_slice(name);
     out.extend_from_slice(&kind.to_be_bytes());
@@ -405,6 +378,20 @@ impl ServiceAnswers {
             }
         }
     }
+}
+
+/// What this host has on offer that answers `name` (in lower case, with dots) asked as
+/// `kind`, as its responder would say it to mDNS proper; for the stub resolver, whose
+/// questions its responder doesn't answer.
+pub fn own_services(name: &str, kind: u16) -> Option<Vec<u8>> {
+    let interfaces = [super::wifi::IFNAME, net::USB_IF];
+    let addresses = Addresses {
+        v4: interfaces.iter().find_map(|i| net::address(i)),
+        v6: interfaces.iter().flat_map(|i| net::ipv6_addresses(i).unwrap_or_default()).collect(),
+    };
+    let mut found = ServiceAnswers::default();
+    found.look(name, kind, &net::hostname(), &addresses, &services());
+    (found.answered > 0).then(|| message(found.answered, found.extras, &[found.answers, found.extra].concat()))
 }
 
 /// A message saying what the name's addresses are, of the kind asked for, with those of the
