@@ -555,7 +555,7 @@ mod program {
         let eol = if term.is_terminal() { "\r\n" } else { "\n" };
         let path = made?;
         let start = if term.is_terminal() { eol } else { "" };
-        let said = format!("{start}made {path}, as the chroot it is now: chroot import it, or chroot run it{eol}");
+        let said = format!("{start}made {path}{eol}");
         Ok(if term.output(said.as_bytes()).await.is_ok() { Ended::Status(0) } else { Ended::HungUp })
     }
 

@@ -17,11 +17,6 @@ use super::terminal::{self, Ended, Input, Takeover, Terminal};
 use crate::sys::control;
 
 const PROMPT: &str = "dwindle> ";
-/// Where a Unix shell is, for someone looking for one.
-#[cfg(feature = "chroots")]
-const UNIX: &str = "a Unix shell is in a chroot: `chroot run NAME`\n";
-#[cfg(not(feature = "chroots"))]
-const UNIX: &str = "";
 const MAX_LINE: usize = 1024;
 const HISTORY_LEN: usize = 200;
 
@@ -361,7 +356,7 @@ impl Session {
             Some(d) => format!("dead-man timer: reboot in {}s; `stay` to keep running\n", d.as_secs()),
             None => String::new(),
         };
-        crlf(&format!("dwindle {}, its own shell rather than a Unix one: `help` says what it does\n{UNIX}{deadman}{PROMPT}", env!("CARGO_PKG_VERSION")))
+        crlf(&format!("dwindle {}, `help` to get started\n{deadman}{PROMPT}", env!("CARGO_PKG_VERSION")))
     }
 
     pub async fn feed(&mut self, data: &[u8]) -> Reply {

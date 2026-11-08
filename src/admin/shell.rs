@@ -174,52 +174,40 @@ const HELP_CLEAN: &str = "";
 #[cfg(feature = "apps")]
 const HELP_KIOSK: &str = "  kiosk [APP | off]   keep APP in front until the next boot, with no sheet and no way
                       to another app from the screen, and start it again whenever it
-                      stops; only this turns it off
+                      stops
 ";
 #[cfg(not(feature = "apps"))]
 const HELP_KIOSK: &str = "";
 
 #[cfg(feature = "chroots")]
-const HELP_CHROOT: &str = "  chroot              each chroot: its image, and what's running in it
+const HELP_CHROOT: &str = "  chroot              list the chroots and what's running in them
   chroot add NAME IMAGE
-                      a chroot from the ext3 or squashfs image at IMAGE, a whole path,
-                      with the usual mounts (settings /chroots/NAME)
-  chroot run NAME [-u USER | --root] [--] [CMD..]
-                      run CMD in it, or the user's shell, as the chroot's user unless
-                      told, with this terminal, or over ssh without one, with its
-                      stdin and output as they come
+                      add a chroot for an ext3 or squashfs image
   chroot create NAME SIZE [IMAGE]
-                      make an empty ext3 image of SIZE (512M, 2G), at IMAGE or in
-                      Chroots/ on the user store, and a chroot from it
+                      make an empty ext3 image of SIZE (512M, 2G) and a chroot for
+                      it; the image is Chroots/NAME.ext3 on the user store unless
+                      given
   chroot import NAME PATH|URL|-
-                      unpack a root filesystem into it: a tar archive, gzipped or
-                      not, from a file, an https:// URL, or stdin (ssh kindle
-                      chroot import NAME - < root.tar.gz)
+                      unpack a .tar or .tar.gz into it, from a file, an https://
+                      URL, or stdin
   chroot export NAME [PATH]
-                      its files as a gzipped tar archive, to a new file, or to
-                      stdout (ssh kindle chroot export NAME > root.tar.gz)
+                      write its files as a .tar.gz to PATH, or to stdout
+  chroot run NAME [-u USER | --root] [--] [CMD..]
+                      run CMD in it, or a shell
   chroot stop NAME    stop everything in it
-  chroot remove NAME  forget a stopped chroot, keeping its image
+  chroot remove NAME  remove a stopped chroot; its image stays
 ";
 #[cfg(not(feature = "chroots"))]
 const HELP_CHROOT: &str = "";
 
 #[cfg(feature = "kexec")]
-const HELP_KEXEC: &str = "  kexec PATH [CMDLINE] boot the zImage at PATH in place of this kernel, straight into
-                      main with no shim, with this one's command line unless given one
+const HELP_KEXEC: &str = "  kexec PATH [CMDLINE] boot the zImage at PATH in place of this kernel
 ";
 #[cfg(not(feature = "kexec"))]
 const HELP_KEXEC: &str = "";
 
-const HELP_WORDS: &str = "
-Words are split at spaces; quote one that has them, as 'My Network' or
-\"My Network\" (from your machine: ssh kindle 'wifi join \"My Network\"').
-At the prompt, Tab completes, Up and Down go through the history (a line
-starting with a space stays out of it), and the usual Ctrl keys edit.
-";
-
 fn help() -> String {
-    format!("{HELP}{HELP_SSH}{HELP_CLEAN}{HELP_CHROOT}{HELP_KEXEC}{HELP_KIOSK}{HELP_WORDS}")
+    format!("{HELP}{HELP_SSH}{HELP_CLEAN}{HELP_CHROOT}{HELP_KEXEC}{HELP_KIOSK}")
 }
 
 /// Every command, for completion; as in [`help`].
