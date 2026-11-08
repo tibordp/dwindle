@@ -229,18 +229,18 @@ fn tiles(page: &Page) -> Element<Msg> {
 
 fn asking(what: Asking) -> Dialog<Msg> {
     match what {
-        Asking::Boot => dialog("It arms dwindle and reboots into it.").title("Boot dwindle?").button("Stay", Msg::Dismiss).primary("Boot", Msg::Do(Request::Reboot)),
-        Asking::Restart => dialog("It reboots without arming, and ends up back in recovery.").title("Restart recovery?").button("Stay", Msg::Dismiss).primary("Restart", Msg::Do(Request::Recovery)),
-        Asking::PowerOff => dialog("The power button starts it again, into dwindle.").title("Power off?").button("Stay", Msg::Dismiss).primary("Power off", Msg::Do(Request::PowerOff)),
-        Asking::Usb => dialog("What should the USB port be to a computer?")
+        Asking::Boot => dialog("The Kindle will restart into dwindle.").title("Boot dwindle?").button("Stay", Msg::Dismiss).primary("Boot", Msg::Do(Request::Reboot)),
+        Asking::Restart => dialog("The Kindle will restart into recovery again.").title("Restart recovery?").button("Stay", Msg::Dismiss).primary("Restart", Msg::Do(Request::Recovery)),
+        Asking::PowerOff => dialog("You can turn it back on with the power button, and it will start dwindle.").title("Power off?").button("Stay", Msg::Dismiss).primary("Power off", Msg::Do(Request::PowerOff)),
+        Asking::Usb => dialog("Choose what a computer sees on the USB port.")
             .title("USB")
             .button(usb_title(usb::Mode::Network), Msg::PickUsb(usb::Mode::Network))
             .button(usb_title(usb::Mode::Drive), Msg::PickUsb(usb::Mode::Drive))
             .button(usb_title(usb::Mode::Serial), Msg::PickUsb(usb::Mode::Serial))
             .button(usb_title(usb::Mode::Charge), Msg::PickUsb(usb::Mode::Charge))
             .primary("Cancel", Msg::Dismiss),
-        Asking::Eject(mode) => dialog(EJECT_FIRST).title("Stop being a drive?").button("Wait", Msg::Dismiss).primary("Stop", Msg::SetUsb(mode)),
-        Asking::Problem => dialog("Couldn't change USB. The log says why.").primary("OK", Msg::Dismiss),
+        Asking::Eject(mode) => dialog(EJECT_FIRST).title("Stop the USB drive?").button("Wait", Msg::Dismiss).primary("Stop", Msg::SetUsb(mode)),
+        Asking::Problem => dialog("Couldn't change USB. See the log for why.").primary("OK", Msg::Dismiss),
     }
 }
 

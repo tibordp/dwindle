@@ -59,12 +59,12 @@ fn word(bytes: &[u8], at: usize) -> u32 {
 impl Page {
     fn new(width: u32, height: u32, dpi: u32, bits: u32) -> io::Result<Page> {
         if width == 0 || height == 0 || width > MOST_SIDE || height > MOST_SIDE || u64::from(width) * u64::from(height) > MOST_PIXELS {
-            return Err(invalid(format!("a page of {width} by {height} won't do")));
+            return Err(invalid(format!("unsupported page size, {width} by {height}")));
         }
         let bytes_per_pixel = match bits {
             8 => 1,
             24 => 3,
-            _ => return Err(invalid(format!("{bits} bits per pixel won't do"))),
+            _ => return Err(invalid(format!("unsupported depth, {bits} bits per pixel"))),
         };
         Ok(Page { width, height, dpi, bytes_per_pixel })
     }
@@ -76,7 +76,7 @@ fn read_all_or_none(input: &mut impl Read, buf: &mut [u8]) -> io::Result<bool> {
     while got < buf.len() {
         match input.read(&mut buf[got..]) {
             Ok(0) if got == 0 => return Ok(false),
-            Ok(0) => return Err(invalid("it ends part way through a header")),
+            Ok(0) => return Err(invalid("it ends partway through a header")),
             Ok(n) => got += n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
@@ -232,7 +232,7 @@ fn pack_line(row: &[u8]) -> Vec<u8> {
 /// A page kept with [`Kept`], as its size and its pixels. It may be anything by now, as it's
 /// been on the store, so it's treated as what came from the network was.
 pub fn read_kept(data: &[u8]) -> io::Result<(u32, u32, Vec<u8>)> {
-    let header = data.get(..12).filter(|h| h.starts_with(KEPT_MAGIC)).ok_or_else(|| invalid("that's not a page"))?;
+    let header = data.get(..12).filter(|h| h.starts_with(KEPT_MAGIC)).ok_or_else(|| invalid("not a page"))?;
     let page = Page::new(word(header, 4), word(header, 8), 0, 8)?;
     let mut pixels = Pixels { pixels: vec![255; page.width as usize * page.height as usize], at: 0 };
     let mut input = &data[12..];
@@ -277,17 +277,17 @@ pub fn decode<R: Read, W: Lines>(mut input: R, mut start: impl FnMut(&Page, u32)
         let mut rest = [0u8; 8];
         input.read_exact(&mut rest)?;
         if rest[..4] != URF_MAGIC[4..] {
-            return Err(invalid("it isn't a raster"));
+            return Err(invalid("not a raster"));
         }
         Format::Urf
     } else {
-        return Err(invalid("it isn't a raster"));
+        return Err(invalid("not a raster"));
     };
     let mut header = vec![0u8; if format == Format::Pwg { PWG_HEADER } else { URF_HEADER }];
     let mut pages = 0;
     while read_all_or_none(&mut input, &mut header)? {
         if pages >= MOST_PAGES {
-            return Err(invalid(format!("it's more than {MOST_PAGES} pages")));
+            return Err(invalid(format!("more than {MOST_PAGES} pages")));
         }
         let page = if format == Format::Pwg { pwg_page(&header)? } else { urf_page(&header)? };
         let mut out = start(&page, pages)?;

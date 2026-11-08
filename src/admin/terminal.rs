@@ -224,7 +224,7 @@ async fn run_typed(term: &mut impl Terminal, what: Typed, typed: Vec<u8>) -> End
         match ask(term, "again: ", what.secret, &mut keys).await {
             Asked::Got(again) if again == input => {}
             Asked::Got(_) => {
-                return if term.output(b"they're not the same\r\n").await.is_ok() { Ended::Status(1) } else { Ended::HungUp };
+                return if term.output(b"they don't match\r\n").await.is_ok() { Ended::Status(1) } else { Ended::HungUp };
             }
             Asked::Cancelled => return Ended::Status(130),
             Asked::HungUp => return Ended::HungUp,
@@ -634,7 +634,7 @@ mod program {
         let eol = if term.is_terminal() { "\r\n" } else { "\n" };
         let path = made?;
         let start = if term.is_terminal() { eol } else { "" };
-        let said = format!("{start}made {path}{eol}");
+        let said = format!("{start}created {path}{eol}");
         Ok(if term.output(said.as_bytes()).await.is_ok() { Ended::Status(0) } else { Ended::HungUp })
     }
 
@@ -644,7 +644,7 @@ mod program {
         let _awake = crate::power::hold("chroot import").awake();
         let feed = if from == "-" {
             if term.is_terminal() || !stdin {
-                return Err(io::Error::other(format!("an archive on stdin comes from a pipe: ssh kindle chroot import {name} - < root.tar.gz")));
+                return Err(io::Error::other(format!("with -, stdin must be a pipe: ssh kindle chroot import {name} - < root.tar.gz")));
             }
             Feed::Client
         } else if from.starts_with("https://") {
@@ -652,7 +652,7 @@ mod program {
         } else if from.starts_with('/') {
             Feed::File(File::open(&from).map_err(|e| io::Error::new(e.kind(), format!("{from}: {e}")))?)
         } else {
-            return Err(io::Error::other("an archive is a whole path, from /, an https:// URL, or - for stdin"));
+            return Err(io::Error::other("give an absolute path, an https:// URL, or - for stdin"));
         };
         on_pipes(term, name, Who::Root, Job::Unpack, feed, Out::Client).await
     }
@@ -663,9 +663,9 @@ mod program {
         let _awake = crate::power::hold("chroot export").awake();
         let out = match to {
             Some(path) if path.starts_with('/') => Out::File(File::create_new(&path).map_err(|e| io::Error::new(e.kind(), format!("{path}: {e}")))?),
-            Some(_) => return Err(io::Error::other("the archive goes to a whole path, from /")),
+            Some(_) => return Err(io::Error::other("PATH must be absolute")),
             None if term.is_terminal() => {
-                return Err(io::Error::other(format!("that's an archive, for a file or a pipe: chroot export {name} PATH, or ssh kindle chroot export {name} > root.tar.gz")));
+                return Err(io::Error::other(format!("won't write an archive to a terminal: chroot export {name} PATH, or ssh kindle chroot export {name} > root.tar.gz")));
             }
             None => Out::Client,
         };

@@ -886,7 +886,7 @@ impl Host {
             }
             Msg::System(action) => self.system(action, now),
             Msg::ToggleSheet(reply) if self.kiosk.is_some() => drop(reply.send(Err(io::Error::other("there's no sheet in kiosk mode")))),
-            Msg::Switch(_, reply) if self.kiosk.is_some() => drop(reply.send(Err(io::Error::other("in kiosk mode: kiosk off first")))),
+            Msg::Switch(_, reply) if self.kiosk.is_some() => drop(reply.send(Err(io::Error::other("kiosk mode is on: turn it off first")))),
             Msg::Kiosk(change, reply) => {
                 let result = match change {
                     None => Ok(()),
@@ -1277,12 +1277,12 @@ impl Host {
     /// A file for whichever app takes it.
     fn open_file(&mut self, from: &str, name: String, file: OwnedFd, reply: Reply<()>, now: Duration) {
         if self.kiosk.is_some() {
-            let _ = reply.send(Err(io::Error::other("there's only the one app in kiosk mode")));
+            let _ = reply.send(Err(io::Error::other("kiosk mode runs only one app")));
             return;
         }
         // An app behind others doesn't get to take over the screen.
         if self.apps.get(self.front).is_none_or(|s| s.app.name != from) {
-            let _ = reply.send(Err(io::Error::other("it isn't in front")));
+            let _ = reply.send(Err(io::Error::other("the app isn't in front")));
             return;
         }
         let providers = providers_of(self.apps.iter().map(|s| s.app.exports), &name);
@@ -1292,7 +1292,7 @@ impl Host {
                 self.give_file(*one, name, file, now);
                 let _ = reply.send(Ok(()));
             }
-            _ if self.choosing.is_some() => drop(reply.send(Err(io::Error::other("it's still being asked about another")))),
+            _ if self.choosing.is_some() => drop(reply.send(Err(io::Error::other("already choosing an app for another file")))),
             _ => {
                 let labels: Vec<&'static str> = providers.iter().map(|i| self.apps[*i].app.label).collect();
                 let (w, h) = (self.chooser.size)(labels.len());

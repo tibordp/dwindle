@@ -58,19 +58,13 @@ commands:
   battery             battery and charger
   date [UNIX]         show the clock, or set it and the RTC
                       (ssh kindle date $(date +%s))
-  light [N|N%|off]    frontlight level, 0-4095 or a percentage; it dims
-                      when idle
+  light [N|N%|off]    show or set the frontlight, 0-4095 or a percentage
   cpu [GOVERNOR]      CPU frequency and governor (ondemand, powersave, ...)
   usb [network|drive|serial|charge]
-                      what the USB port is, or change it, for now and whenever the
-                      cable goes in: a network; a drive showing the user store; a
-                      serial port with this shell on it; or nothing but charging. A
-                      drive that's been ejected comes back when the cable's pulled, or
-                      by choosing it again, and the user store is mounted at
-                      /var/run/store except while a computer is offered it. (A
-                      session over USB ends.) While an app
-                      has borrowed it as a HID device, what's chosen waits until
-                      that's over.
+                      show or set what the USB port is, now and whenever a cable
+                      goes in: networking, the user store as a drive, this shell
+                      on a serial port, or charging only. Changing it ends a
+                      session over USB
   suspend [SECS]      sleep until the power button, or SECS seconds
                       (USB goes down while asleep; this session ends)
   power               what keeps the system awake, timers, idle timeouts
@@ -78,109 +72,107 @@ commands:
                       idle time before dimming, before sleeping, and
                       before sleeping on USB power
   settings [PATH]     settings under PATH (default /), or the one at PATH;
-                      secrets show only when asked for by name
+                      a secret's value shows only when PATH is that setting
   settings PATH VALUE [PATH VALUE..]
                       change settings, all or none
   settings reset PATH..
-                      back to the default: a setting or a whole directory
+                      reset a setting, or a whole directory, to the default
   app [NAME]          list the screen apps, or bring NAME to the front
   app signal NAME N   send signal N to an app in a process of its own
-  app check NAME      try what an app shouldn't be able to, as that app
-  services            what runs in the background, and how it's doing
+  app check NAME      test NAME's confinement: try, as NAME, what it shouldn't
+                      be able to do
+  services            background services and their state
   services stop|start NAME
-                      stop one until it's started again, or start it
+                      stop a service until the next boot, or start it again
   screen [dump [PATH]]
-                      redraw the front app, or save the screen as a PGM, to
-                      stdout without PATH (ssh kindle screen dump > screen.pgm)
-  screen sheet        open the system sheet, or close it
-  screen tap X Y [MS] tap the screen there, as if with a finger, for MS ms
-  clipboard [TEXT]    what's on the screen's clipboard, or put TEXT on it;
-                      with - it's taken from stdin, or typed, on a terminal
+                      redraw the front app, or save the screen as a PGM to PATH,
+                      or to stdout (ssh kindle screen dump > screen.pgm)
+  screen sheet        open or close the system sheet
+  screen tap X Y [MS] tap at X Y, held for MS ms (default 50)
+  clipboard [TEXT]    show the clipboard, or set it to TEXT; with -, read it from
+                      stdin, or from the keyboard on a terminal
   stay [SECS]         disarm the dead-man timer, or arm it to reboot in SECS
   log [N]             last N lines of this boot's log (default 40)
   log -f              follow the log, until ^C on a terminal
   dmesg               kernel log
-  fetch URL           what's at an https:// URL (main build only)
+  fetch URL           print what's at an https:// URL (main build only)
   udc                 USB controller registers and queues
   write PATH VALUE    write VALUE to a file, as `echo -n VALUE > PATH`
   wifi                Wi-Fi status and radio capabilities
   wifi scan           networks in range
   wifi join SSID [PASSPHRASE]
-                      remember SSID and join it; without PASSPHRASE it's asked
-                      for on a terminal, or comes on stdin, and stays out of
-                      sight and the log (read -s p; echo \"$p\" | ssh kindle
-                      wifi join SSID)
-  wifi forget [SSID]  forget SSID, or every network, leaving it if joined
+                      remember SSID and join it; without PASSPHRASE, it's read
+                      from stdin, or asked for on a terminal (read -s p;
+                      echo \"$p\" | ssh kindle wifi join SSID)
+  wifi forget [SSID]  forget SSID, or every network, disconnecting if joined
   wifi address SSID [auto | ADDRESS[/LENGTH] [ROUTER]]
-                      how SSID gets its address, or have it ask for one by DHCP
-                      (auto) or take a fixed one, /24 unless told, and send what
-                      isn't on that network to ROUTER; name servers are
-                      /net/nameservers, whichever it is (settings /net/nameservers
-                      1.1.1.1,9.9.9.9)
+                      show or set how SSID gets its IPv4 address: DHCP (auto), or
+                      a fixed ADDRESS, /24 by default, with ROUTER as the default
+                      route. Name servers come from /net/nameservers either way
+                      (settings /net/nameservers 1.1.1.1,9.9.9.9)
   wifi address6 SSID [auto | ADDRESS[/LENGTH] [ROUTER]]
-                      the same for IPv6: SLAAC from the router's advertisements
-                      (auto), or a fixed address, /64 unless told, with ROUTER as
-                      the default route and the advertisements ignored
+                      the same for IPv6: SLAAC (auto), or a fixed ADDRESS, /64 by
+                      default, with ROUTER as the default route and router
+                      advertisements ignored
   wifi on|off         turn the radio on or off, also across reboots
   insmod PATH [ARG..] load a module; PATH is relative to /lib/modules/<release>
   rmmod NAME          unload a module
   ls [PATH]           list a directory
-  cat PATH            print a file, whatever its size (ssh kindle cat PATH > file);
-                      at a prompt, the first MiB of it
+  cat PATH            print a file of any size (ssh kindle cat PATH > file); at
+                      the prompt, only its first MiB
   ps                  processes
-  install [SLOT|PATH] put the binary on stdin in a slot, main unless told
-                      otherwise, or at a path: /sbin/init is what chooses what boots
+  install [SLOT|PATH] write the binary on stdin to SLOT (default main), or to
+                      PATH, such as /sbin/init for the shim
                       (ssh kindle install < target/.../dwindle)
-  arm [SLOT]          boot a slot on the next boot, once, main unless told otherwise;
-                      slots are /sbin/dwindle.NAME
+  arm [SLOT]          boot SLOT (default main) on the next boot only; slots are
+                      /sbin/dwindle.NAME
   reboot              reboot (into recovery unless armed)
-  poweroff            turn off; the power button starts it again (into recovery
-                      unless armed)
+  poweroff            power off; the power button turns it on again (into
+                      recovery unless armed)
   help                this text
 ";
 
 #[cfg(feature = "persistence")]
-const HELP_SSH: &str = "  ssh                 who can log in over SSH: the keys, numbered, and whether
-                      there's a password
+const HELP_SSH: &str = "  ssh                 list the keys that can log in over SSH, and whether a
+                      password is set
   ssh add [github USER | store]
-                      let the keys on stdin, or pasted on a terminal, log in
-                      (ssh kindle ssh add < ~/.ssh/id_ed25519.pub), or GitHub's
-                      for USER, or those in
-                      *.pub and authorized_keys at the top of the user store
+                      add keys from stdin or pasted on a terminal
+                      (ssh kindle ssh add < ~/.ssh/id_ed25519.pub), USER's keys
+                      on GitHub, or the keys in *.pub and authorized_keys at the
+                      top of the user store
   ssh remove N|FINGERPRINT
-                      stop a key logging in
+                      remove a key, by its number in the ssh list or its
+                      fingerprint
   ssh password [PASSWORD]
-                      have SSH take a password as well as keys, kept only as a
-                      hash; without PASSWORD it's asked for twice on a terminal,
-                      or comes on stdin, and stays out of sight (read -s p;
-                      echo \"$p\" | ssh kindle ssh password).
-                      Any password will do, '' too. Wrong ones lock everyone out
-                      for longer each time, up to a minute, so keys are better
-  ssh password --off  only keys, again
-  ssh on|off          whether SSH listens at all, also across reboots. Off ends
-                      every session, this one too; the shell is still on USB as a
-                      serial port (usb serial), and in recovery
+                      allow a password as well as keys; only its hash is kept.
+                      Without PASSWORD, it's read from stdin, or asked for twice
+                      on a terminal (read -s p; echo \"$p\" | ssh kindle ssh
+                      password). Each wrong one locks everyone out for longer,
+                      up to a minute
+  ssh password --off  remove the password; only keys can log in
+  ssh on|off          turn the SSH server on or off, also across reboots. Off
+                      ends every session, this one too; the shell is still
+                      reachable with usb serial, and in recovery
 ";
 #[cfg(not(feature = "persistence"))]
 const HELP_SSH: &str = "";
 
 #[cfg(feature = "persistence")]
-const HELP_CLEAN: &str = "  clean [--delete]    what stock and the jailbreak left on the disk, and nothing here
-                      uses; removes it if told to
+const HELP_CLEAN: &str = "  clean [--delete]    list what Amazon's system and the jailbreak left on the
+                      disk that dwindle doesn't use; --delete removes it
 ";
 #[cfg(not(feature = "persistence"))]
 const HELP_CLEAN: &str = "";
 
 #[cfg(feature = "resolver")]
-const HELP_DNS: &str = "  dns flush           forget the name lookups kept, so the next ones ask again
+const HELP_DNS: &str = "  dns flush           clear the DNS cache
 ";
 #[cfg(not(feature = "resolver"))]
 const HELP_DNS: &str = "";
 
 #[cfg(feature = "apps")]
-const HELP_KIOSK: &str = "  kiosk [APP | off]   keep APP in front until the next boot, with no sheet and no way
-                      to another app from the screen, and start it again whenever it
-                      stops
+const HELP_KIOSK: &str = "  kiosk [APP | off]   keep APP in front until the next boot, restarting it if it
+                      stops, with no sheet and no switching apps from the screen
 ";
 #[cfg(not(feature = "apps"))]
 const HELP_KIOSK: &str = "";
@@ -190,9 +182,8 @@ const HELP_CHROOT: &str = "  chroot              list the chroots and what's run
   chroot add NAME IMAGE
                       add a chroot for an ext3 or squashfs image
   chroot create NAME SIZE [IMAGE]
-                      make an empty ext3 image of SIZE (512M, 2G) and a chroot for
-                      it; the image is Chroots/NAME.ext3 on the user store unless
-                      given
+                      create an empty ext3 image of SIZE (512M, 2G) and a chroot
+                      for it, at IMAGE or Chroots/NAME.ext3 on the user store
   chroot import NAME PATH|URL|-
                       unpack a .tar or .tar.gz into it, from a file, an https://
                       URL, or stdin
@@ -425,8 +416,8 @@ fn typed(line: &str, w: &[&str]) -> Option<super::terminal::Typed> {
         #[cfg(feature = "persistence")]
         ["ssh", "password"] => ask("password: ", true, true),
         #[cfg(feature = "persistence")]
-        ["ssh", "add"] => ask("paste the keys, then ^D on a line of its own:\r\n", false, false),
-        ["clipboard", "-"] => ask("type what goes on the clipboard, then ^D on a line of its own:\r\n", false, false),
+        ["ssh", "add"] => ask("paste the keys, then ^D on an empty line:\r\n", false, false),
+        ["clipboard", "-"] => ask("type the text, then ^D on an empty line:\r\n", false, false),
         _ => None,
     }
 }
@@ -456,7 +447,7 @@ async fn start_of_file(path: &str) -> std::io::Result<Vec<u8>> {
     tokio::io::AsyncReadExt::read_to_end(&mut tokio::io::AsyncReadExt::take(file, CAT_AT_PROMPT + 1), &mut bytes).await?;
     if bytes.len() as u64 > CAT_AT_PROMPT {
         bytes.truncate(CAT_AT_PROMPT as usize);
-        bytes.extend_from_slice(format!("\n[that's the first MiB: ssh kindle cat {path} has all of it]\n").as_bytes());
+        bytes.extend_from_slice(format!("\n[first MiB only; for all of it: ssh kindle cat {path} > file]\n").as_bytes());
     }
     Ok(bytes)
 }
@@ -558,7 +549,7 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
                 Ok(signal) => ui::apps().await.map(|apps| {
                     let pid = apps.iter().find(|a| a.name == *name).and_then(|a| a.pid);
                     match pid.filter(|pid| sys::process::signal(*pid, signal)) {
-                        Some(pid) => Output::ok(format!("signal {signal} to pid {pid}\n")),
+                        Some(pid) => Output::ok(format!("sent signal {signal} to pid {pid}\n")),
                         None => Output::err(format!("{name} isn't running in a process of its own\n")),
                     }
                 }),
@@ -611,7 +602,7 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
         "dns" => Ok(match args.as_slice() {
             ["flush"] => {
                 let n = crate::net::stub::flush();
-                Output::ok(format!("forgot {n} {}\n", if n == 1 { "answer" } else { "answers" }))
+                Output::ok(format!("cleared {n} cached {}\n", if n == 1 { "answer" } else { "answers" }))
             }
             _ => Output::err("usage: dns flush\n".into()),
         }),
@@ -851,10 +842,10 @@ async fn chroot_command(args: &[&str]) -> Output {
             let name = name.to_string();
             blocking(move || chroots::stop(&name)).await.map(|n| Output::ok(format!("stopped {n} {}\n", if n == 1 { "process" } else { "processes" })))
         }
-        ["create", ..] => return Output::err("usage: chroot create NAME SIZE [IMAGE], the size as 512M or 2G\n".into()),
+        ["create", ..] => return Output::err("usage: chroot create NAME SIZE [IMAGE] (SIZE as 512M or 2G)\n".into()),
         ["import", ..] => return Output::err("usage: chroot import NAME PATH|URL|-\n".into()),
         ["export", ..] => return Output::err("usage: chroot export NAME [PATH]\n".into()),
-        _ => return Output::err("usage: chroot [add NAME IMAGE | create NAME SIZE [IMAGE] | import NAME FROM | export NAME [PATH] | run NAME [-u USER | --root] [--] [CMD..] | stop NAME | remove NAME]\n".into()),
+        _ => return Output::err("usage: chroot [add NAME IMAGE | create NAME SIZE [IMAGE] | import NAME PATH|URL|- | export NAME [PATH] | run NAME [-u USER | --root] [--] [CMD..] | stop NAME | remove NAME]\n".into()),
     };
     result.unwrap_or_else(|e| Output::err(format!("chroot: {e}\n")))
 }
@@ -891,7 +882,7 @@ fn chroot_list() -> String {
     use crate::chroots;
     let all = chroots::all();
     if all.is_empty() {
-        return "no chroots: chroot add NAME IMAGE\n".into();
+        return "no chroots; add one with chroot add or chroot create\n".into();
     }
     let mut out = String::new();
     for c in all {
@@ -921,7 +912,7 @@ async fn ssh_command(args: &[&str], stdin: &[u8]) -> Output {
         };
         let count = found.len();
         match blocking(move || logins::add(&found)).await {
-            Ok(0) => Output::ok(format!("{} already here\n", if count == 1 { "that key's" } else { "those keys are all" })),
+            Ok(0) => Output::ok(format!("{} already allowed\n", if count == 1 { "that key is" } else { "those keys are" })),
             Ok(1) => Output::ok("added a key\n".into()),
             Ok(n) => Output::ok(format!("added {n} keys\n")),
             Err(e) => Output::err(format!("ssh add: {e}\n")),
@@ -935,12 +926,12 @@ async fn ssh_command(args: &[&str], stdin: &[u8]) -> Output {
                 if keys.is_empty() {
                     out.push_str("no keys can log in\n");
                 } else {
-                    out.push_str("these keys can log in:\n");
+                    out.push_str("keys that can log in:\n");
                 }
                 for (i, key) in keys.iter().enumerate() {
                     let _ = writeln!(out, "{:>3}  {}  {}", i + 1, logins::fingerprint(key), logins::name(key));
                 }
-                out.push_str(if logins::has_password() { "and so can the password\n" } else { "and there's no password\n" });
+                out.push_str(if logins::has_password() { "password: set\n" } else { "password: not set\n" });
                 Output::ok(out)
             }
             Err(e) => Output::err(format!("ssh: {}: {e}\n", logins::AUTHORIZED_KEYS)),
@@ -978,12 +969,12 @@ async fn ssh_command(args: &[&str], stdin: &[u8]) -> Output {
             match settings::write(|tx| tx.set(&settings::keys::SSH_ENABLED, on)) {
                 Ok(_) if on => Output::ok("SSH on\n".into()),
                 // Over SSH, this may be the last of it to arrive.
-                Ok(_) => Output::ok("SSH off: every session ends, and the shell is on USB as a serial port, and in recovery\n".into()),
+                Ok(_) => Output::ok("SSH off, ending every session; the shell is still reachable with usb serial, and in recovery\n".into()),
                 Err(e) => Output::err(format!("ssh {state}: {e}\n")),
             }
         }
         ["password", "--off"] => match blocking(|| Ok(logins::set_password(None))).await {
-            Ok(Ok(())) => Output::ok("no password now: only keys can log in\n".into()),
+            Ok(Ok(())) => Output::ok("password removed; only keys can log in\n".into()),
             Ok(Err(e)) => Output::err(format!("ssh password: {e}\n")),
             Err(e) => Output::err(format!("ssh password: {e}\n")),
         },
@@ -993,10 +984,10 @@ async fn ssh_command(args: &[&str], stdin: &[u8]) -> Output {
                 None if !stdin.is_empty() => String::from_utf8_lossy(stdin).trim_end_matches(['\r', '\n']).to_owned(),
                 // Nothing on stdin is nothing given, as at a prompt; an empty password is
                 // there for the asking, as ''.
-                None => return Output::err("ssh password: no password; give it on stdin (read -s p; echo \"$p\" | ssh kindle ssh password), or '' for an empty one\n".into()),
+                None => return Output::err("ssh password: none given; pass it on stdin (read -s p; echo \"$p\" | ssh kindle ssh password), or '' for an empty one\n".into()),
             };
             match blocking(move || Ok(logins::set_password(Some(&password)))).await {
-                Ok(Ok(())) => Output::ok("SSH takes the password now, as well as keys\n".into()),
+                Ok(Ok(())) => Output::ok("password set; keys still work too\n".into()),
                 Ok(Err(e)) => Output::err(format!("ssh password: {e}\n")),
                 Err(e) => Output::err(format!("ssh password: {e}\n")),
             }
@@ -1009,7 +1000,7 @@ fn settings_command(args: &[&str]) -> Output {
     let line = |i: &settings::Item, reveal: bool| {
         let value = match (&i.set, &i.default) {
             _ if i.secret && !reveal => if i.set.is_some() { "(secret, set)".into() } else { "(secret, not set)".into() },
-            (Some(v), None) => format!("{v} (not a setting this build knows)"),
+            (Some(v), None) => format!("{v} (unknown to this build)"),
             (Some(v), Some(d)) => match &i.problem {
                 Some(why) => format!("{v} ({why}; using the default, {d})"),
                 None => v.clone(),
@@ -1022,7 +1013,7 @@ fn settings_command(args: &[&str]) -> Output {
     match args {
         ["reset", paths @ ..] if !paths.is_empty() => match settings::write(|tx| paths.iter().for_each(|p| tx.reset(p))) {
             Ok(changed) if changed.is_empty() => Output::ok("nothing was set there\n".into()),
-            Ok(changed) => Output::ok(changed.iter().map(|p| format!("{p}: back to the default\n")).collect()),
+            Ok(changed) => Output::ok(changed.iter().map(|p| format!("{p}: reset to the default\n")).collect()),
             Err(e) => Output::err(format!("settings: {e}\n")),
         },
         [] | [_] => {
@@ -1213,13 +1204,13 @@ async fn wifi_command(args: &[&str], stdin: &[u8]) -> Output {
             let address = settings::get_at(&settings::keys::WIFI_ADDRESS, &[&name]);
             let router = settings::get_at(&settings::keys::WIFI_ROUTER, &[&name]);
             Ok(match address {
-                None => format!("{ssid}: an address by DHCP\n"),
+                None => format!("{ssid}: DHCP\n"),
                 Some(a) => format!(
-                    "{ssid}: {}/{} via {}{}\n",
+                    "{ssid}: {}/{}{}{}\n",
                     a.ip,
                     a.prefix,
-                    router.map_or("nothing".to_owned(), |r| r.to_string()),
-                    if settings::get(&settings::keys::NAMESERVERS).0.is_empty() { "; no name servers, until /net/nameservers has some" } else { "" }
+                    router.map_or(", no router".to_owned(), |r| format!(" via {r}")),
+                    if settings::get(&settings::keys::NAMESERVERS).0.is_empty() { "; no name servers: set /net/nameservers" } else { "" }
                 ),
             })
         }
@@ -1247,8 +1238,8 @@ async fn wifi_command(args: &[&str], stdin: &[u8]) -> Output {
             let address = settings::get_at(&settings::keys::WIFI_ADDRESS6, &[&name]);
             let router = settings::get_at(&settings::keys::WIFI_ROUTER6, &[&name]);
             Ok(match address {
-                None => format!("{ssid}: an IPv6 address by SLAAC{}\n", if crate::net::ipv6() { "" } else { ", where the kernel has IPv6, which this one doesn't" }),
-                Some(a) => format!("{ssid}: {}/{} via {}\n", a.ip, a.prefix, router.map_or("nothing".to_owned(), |r| r.to_string())),
+                None => format!("{ssid}: SLAAC{}\n", if crate::net::ipv6() { "" } else { ", but this kernel has no IPv6" }),
+                Some(a) => format!("{ssid}: {}/{}{}\n", a.ip, a.prefix, router.map_or(", no router".to_owned(), |r| format!(" via {r}"))),
             })
         }
         _ => return Output::err("usage: wifi [scan | join SSID [PASSPHRASE] | forget [SSID] | address SSID [auto | ADDRESS[/LENGTH] [ROUTER]] | address6 SSID [auto | ADDRESS[/LENGTH] [ROUTER]] | on | off]\n".into()),

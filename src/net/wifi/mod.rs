@@ -906,7 +906,7 @@ impl Radio {
             .max_by_key(|(b, n)| (self.prefer.as_ref() == Some(&n.ssid), b.signal_dbm));
         let Some((bss, network)) = usable.map(|(b, n)| ((*b).clone(), (*n).clone())) else {
             let seen_trying = candidates.iter().any(|(_, n)| self.trying.as_ref().is_some_and(|t| t.ssid == n.ssid));
-            let why = if seen_trying { "it isn't WPA2-PSK" } else { "it isn't in range" };
+            let why = if seen_trying { "not a WPA2-PSK network" } else { "not in range" };
             let names_seen: Vec<Network> = candidates.iter().map(|(_, n)| (*n).clone()).collect();
             let empty = candidates.is_empty();
             self.join_failed(why);
@@ -1007,7 +1007,7 @@ impl Radio {
             Ok(lease) => lease,
             Err(e) => {
                 log!("wifi: dhcp: {e}");
-                self.join_failed("no address from it");
+                self.join_failed("no address from DHCP");
                 self.drop_link();
                 return self.retry_later();
             }

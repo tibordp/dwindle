@@ -280,7 +280,7 @@ impl Entry {
                 std::thread::Builder::new().name(self.service.name.into()).spawn(move || {
                     let _ = done.send(f());
                 })?;
-                result.await.map_err(|_| io::Error::other("its thread went away"))?
+                result.await.map_err(|_| io::Error::other("the thread exited without a result"))?
             }
         }
     }
@@ -383,7 +383,7 @@ impl Table {
     fn set_wanted(&self, name: &str, wanted: bool) -> Result<(), String> {
         let entry = self.get(name).ok_or_else(|| format!("no service {name}"))?;
         if !entry.stoppable() {
-            return Err(format!("{name} runs on its own thread, which can't be stopped"));
+            return Err(format!("{name} runs on a thread and can't be stopped"));
         }
         entry.wanted.send_replace(wanted);
         Ok(())

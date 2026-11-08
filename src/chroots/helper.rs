@@ -93,11 +93,11 @@ pub fn main(args: &[String]) -> ! {
     process::close_others(&[NAMESPACE_OR_LOOP, SAY]);
     sys::log::to_stderr_only();
     unsafe { libc::fcntl(SAY, libc::F_SETFD, libc::FD_CLOEXEC) };
-    let Some(args) = parse(args) else { fail("the helper was given what it doesn't understand") };
+    let Some(args) = parse(args) else { fail("the chroot helper got arguments it doesn't understand") };
     // A session of its own, with the terminal it was given as its controlling terminal, so
     // that ^C reaches what's in front, and hanging up reaches everything.
     if args.terminal && (unsafe { libc::setsid() } < 0 || unsafe { libc::ioctl(0, libc::TIOCSCTTY, 0) } != 0) {
-        fail(format!("taking its terminal: {}", io::Error::last_os_error()));
+        fail(format!("taking the terminal: {}", io::Error::last_os_error()));
     }
     // Opened while dwindle's paths can still be reached.
     let tasks = fs::OpenOptions::new().write(true).open(&args.tasks).unwrap_or_else(|e| fail(format!("{}: {e}", args.tasks)));
@@ -105,14 +105,14 @@ pub fn main(args: &[String]) -> ! {
         Some(start) => enter_new(start, &args.mounts).unwrap_or_else(|e| fail(e)),
         None => {
             if unsafe { libc::setns(NAMESPACE_OR_LOOP, libc::CLONE_NEWNS) } != 0 {
-                fail(format!("joining its namespace: {}", io::Error::last_os_error()));
+                fail(format!("joining the chroot's namespace: {}", io::Error::last_os_error()));
             }
         }
     }
     unsafe { libc::close(NAMESPACE_OR_LOOP) };
     // In the cgroup only now, so that nothing joins the namespace this came from.
     if let Err(e) = (&tasks).write_all(std::process::id().to_string().as_bytes()) {
-        fail(format!("joining its cgroup: {e}"));
+        fail(format!("joining the chroot's cgroup: {e}"));
     }
     drop(tasks);
     match args.job {
@@ -126,7 +126,7 @@ pub fn main(args: &[String]) -> ! {
 /// what the manifest hides is there. Says how it went on stderr, and ends.
 fn work(job: Job, mounts: &[[String; 4]]) -> ! {
     if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
-        fail(format!("a namespace of its own: {}", io::Error::last_os_error()));
+        fail(format!("creating a mount namespace: {}", io::Error::last_os_error()));
     }
     // The deepest first, though taking one off takes what's under it too.
     let mut targets: Vec<&str> = mounts.iter().map(|m| m[2].as_str()).collect();
@@ -157,7 +157,7 @@ fn work(job: Job, mounts: &[[String; 4]]) -> ! {
 /// A namespace of its own, holding the image and the manifest's mounts and nothing else.
 fn enter_new(start: &Start, mounts: &[[String; 4]]) -> io::Result<()> {
     if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
-        return Err(context("a mount namespace", io::Error::last_os_error()));
+        return Err(context("creating a mount namespace", io::Error::last_os_error()));
     }
     let root = Path::new(&start.staging);
     let flags = if start.readonly { libc::MS_RDONLY } else { 0 };
@@ -170,7 +170,7 @@ fn enter_new(start: &Start, mounts: &[[String; 4]]) -> io::Result<()> {
     sys::mount(&start.device, &start.staging, &start.filesystem, flags, options).map_err(|e| context(&format!("mounting {}", start.device), e))?;
     for [kind, source, target, readonly] in mounts {
         let at = root.join(target.trim_start_matches('/'));
-        mount_one(kind, source, &at, readonly == "ro", !start.readonly).map_err(|e| context(&format!("{kind} on {target}"), e))?;
+        mount_one(kind, source, &at, readonly == "ro", !start.readonly).map_err(|e| context(&format!("mounting {kind} on {target}"), e))?;
     }
     // The old root goes on top of the new one, and comes off again, leaving the new one. On
     // 3.0, "." after the pivot is still the new root underneath, so the old one is reached
@@ -182,7 +182,7 @@ fn enter_new(start: &Start, mounts: &[[String; 4]]) -> io::Result<()> {
         return Err(context("pivot_root", io::Error::last_os_error()));
     }
     if unsafe { libc::fchdir(std::os::fd::AsRawFd::as_raw_fd(&old_root)) } != 0 || unsafe { libc::umount2(dot.as_ptr(), libc::MNT_DETACH) } != 0 {
-        return Err(context("letting go of the old root", io::Error::last_os_error()));
+        return Err(context("detaching the old root", io::Error::last_os_error()));
     }
     drop(old_root);
     std::env::set_current_dir("/")
@@ -198,7 +198,7 @@ fn make_room(at: &Path, directory: bool, writable: bool) -> io::Result<()> {
     match fs::symlink_metadata(at) {
         // A link would be followed out of the image.
         Ok(m) if m.file_type().is_symlink() && writable => fs::remove_file(at)?,
-        Ok(m) if m.file_type().is_symlink() => return Err(io::Error::other("it's a link, on a read-only image")),
+        Ok(m) if m.file_type().is_symlink() => return Err(io::Error::other("it's a symlink, and the image is read-only")),
         Ok(_) => return Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound && writable => {}
         Err(e) => return Err(e),
@@ -244,7 +244,7 @@ fn mount_one(kind: &str, source: &str, at: &Path, readonly: bool, writable: bool
             }
             Ok(())
         }
-        _ => Err(io::Error::other("no such kind of mount")),
+        _ => Err(io::Error::other("unknown mount type")),
     }
 }
 
@@ -278,8 +278,7 @@ struct User {
     shell: String,
 }
 
-fn passwd(f: impl Fn(&User) -> bool) -> Option<User> {
-    let text = fs::read_to_string("/etc/passwd").ok()?;
+fn passwd_in(text: &str, f: impl Fn(&User) -> bool) -> Option<User> {
     text.lines().find_map(|line| {
         let fields: Vec<&str> = line.split(':').collect();
         let [name, _, uid, gid, _, home, shell] = fields.as_slice() else { return None };
@@ -309,10 +308,26 @@ fn groups_of(user: &str) -> Vec<u32> {
         .collect()
 }
 
+/// Who `given` is, with the chroot's `/etc/passwd`, if it has one, as `text`: a name there, or
+/// a uid, or uid:gid, which needs no entry. One with none has home `/` and the shell `/bin/sh`.
+fn user_for(given: &str, text: &str) -> Option<User> {
+    let (uid, gid) = match given.split_once(':') {
+        Some((uid, gid)) => (uid.parse::<u32>().ok(), Some(gid.parse::<u32>().ok()?)),
+        None => (given.parse::<u32>().ok(), None),
+    };
+    let Some(uid) = uid else { return passwd_in(text, |u| u.name == given) };
+    let mut user = passwd_in(text, |u| u.uid == uid).unwrap_or(User { name: uid.to_string(), uid, gid: uid, home: "/".into(), shell: "/bin/sh".into() });
+    if let Some(gid) = gid {
+        user.gid = gid;
+    }
+    Some(user)
+}
+
 fn become_user(args: &Args) -> ! {
+    let text = fs::read_to_string("/etc/passwd").unwrap_or_default();
     let user = match &args.user {
-        Some(name) => passwd(|u| &u.name == name).unwrap_or_else(|| fail(format!("there's no user {name} in its /etc/passwd"))),
-        None => passwd(|u| u.uid == 0).unwrap_or(User { name: "root".into(), uid: 0, gid: 0, home: "/root".into(), shell: "/bin/sh".into() }),
+        Some(given) => user_for(given, &text).unwrap_or_else(|| fail(format!("no user {given} in the chroot's /etc/passwd"))),
+        None => passwd_in(&text, |u| u.uid == 0).unwrap_or(User { name: "root".into(), uid: 0, gid: 0, home: "/root".into(), shell: "/bin/sh".into() }),
     };
     let mut groups = vec![user.gid];
     groups.extend(groups_of(&user.name));
@@ -331,7 +346,7 @@ fn become_user(args: &Args) -> ! {
     unsafe {
         libc::setpriority(libc::PRIO_PROCESS, 0, NICE);
         if libc::setgroups(groups.len() as _, groups.as_ptr()) != 0 || libc::setgid(user.gid) != 0 || libc::setuid(user.uid) != 0 {
-            fail(format!("becoming {}: {}", user.name, io::Error::last_os_error()));
+            fail(format!("switching to user {}: {}", user.name, io::Error::last_os_error()));
         }
     }
     let shell = if user.shell.is_empty() { "/bin/sh".to_owned() } else { user.shell.clone() };
@@ -376,4 +391,26 @@ fn find(program: &str) -> Option<std::path::PathBuf> {
         return Some(program.into());
     }
     PATH.split(':').map(|dir| Path::new(dir).join(OsStr::new(program))).find(|p| fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PASSWD: &str = "root:x:0:0:root:/root:/bin/ash\nme:x:1000:1000::/home/me:/bin/sh\n";
+
+    #[test]
+    fn a_user_is_a_name_or_a_uid_with_or_without_an_entry() {
+        let me = user_for("me", PASSWD).unwrap();
+        assert_eq!((me.uid, me.gid, me.home.as_str()), (1000, 1000, "/home/me"));
+        let by_uid = user_for("1000", PASSWD).unwrap();
+        assert_eq!((by_uid.name.as_str(), by_uid.home.as_str()), ("me", "/home/me"));
+        let with_gid = user_for("1000:50", PASSWD).unwrap();
+        assert_eq!((with_gid.uid, with_gid.gid), (1000, 50));
+        // With no entry, or no /etc/passwd at all.
+        let bare = user_for("2000", "").unwrap();
+        assert_eq!((bare.name.as_str(), bare.uid, bare.gid, bare.home.as_str(), bare.shell.as_str()), ("2000", 2000, 2000, "/", "/bin/sh"));
+        assert!(user_for("nobody", PASSWD).is_none());
+        assert!(user_for("1000:x", PASSWD).is_none());
+    }
 }

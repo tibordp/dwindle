@@ -237,7 +237,7 @@ fn device() -> Vec<(&'static str, String)> {
         ("Time", time),
         ("Version", format!("{}, build {}", env!("CARGO_PKG_VERSION"), crate::BUILD)),
         ("Kernel", kernel(&sys::uname_release(), &sys::uname_version())),
-        ("Up for", format!("{}, {} of it asleep", span(up), span(asleep))),
+        ("Up for", format!("{}, {} asleep", span(up), span(asleep))),
         ("CPU", power::cpufreq().map_or("unknown".to_owned(), |c| format!("{}, {} MHz", c.governor, c.current_khz / 1000))),
         ("Memory", sys::memory().map_or("unknown".to_owned(), |m| format!("{} of {} in use", size_text(m.used), size_text(m.total)))),
         ("Load", sys::load().map_or("unknown".to_owned(), |(load, processes)| format!("{load}, {processes} processes"))),
@@ -249,7 +249,7 @@ fn device() -> Vec<(&'static str, String)> {
     }
     if cfg!(feature = "apps") {
         let shared = store::path().and_then(sys::space).map(room);
-        rows.push(("Store", shared.unwrap_or_else(|| if usb::active() == usb::Mode::Drive { "offered over USB".to_owned() } else { "not mounted".to_owned() })));
+        rows.push(("Store", shared.unwrap_or_else(|| if usb::active() == usb::Mode::Drive { "shared over USB".to_owned() } else { "not mounted".to_owned() })));
     }
     rows.push(("Lid", power::lid_closed().map_or("unknown", |closed| if closed { "closed" } else { "open" }).to_owned()));
     rows
@@ -415,7 +415,7 @@ fn services() -> (Vec<(&'static str, String)>, Vec<String>) {
         let pages = store::path().map(|root| dwindle_api::print::pages(root).len());
         rows.push(("Printer", match (crate::print::state(), pages) {
             (None, _) => "off".to_owned(),
-            (Some(_), Some(pages)) => format!("on, {pages} pages kept"),
+            (Some(_), Some(pages)) => format!("on, {pages} pages"),
             (Some(_), None) => "on".to_owned(),
         }));
         rows.push(("VNC", crate::vnc::state().map_or("off".to_owned(), |(_, _, local_only)| {
@@ -514,7 +514,7 @@ mod tests {
                     ("Time", "2026-11-04 19:39 CET"),
                     ("Version", "0.1.0, build 736f581c2a-dirty"),
                     ("Kernel", "3.0.35-lab126 #8, 1 Aug 2023"),
-                    ("Up for", "1h 45m, 34m of it asleep"),
+                    ("Up for", "1h 45m, 34m asleep"),
                     ("CPU", "ondemand, 396 MHz"),
                     ("Memory", "43.2 MB of 527 MB in use"),
                     ("Load", "0.05 0.15 0.19, 65 processes"),
@@ -587,7 +587,7 @@ mod tests {
             },
         );
         let names = ["reaper", "links", "usb", "usb-mode", "console", "dhcp", "ssh", "wifi", "wifi-leases", "mdns-usb", "mdns-wifi", "sntp", "print", "vnc", "panel", "powerbutton", "battery", "ui"];
-        let mut lines = vec![("Printer", "on, 12 pages kept".to_owned()), ("VNC", "on, all interfaces, 1 connected".to_owned())];
+        let mut lines = vec![("Printer", "on, 12 pages".to_owned()), ("VNC", "on, all interfaces, 1 connected".to_owned())];
         lines.extend(names.iter().map(|n| (*n, "running for 1h 45m".to_owned())));
         save(
             "services",

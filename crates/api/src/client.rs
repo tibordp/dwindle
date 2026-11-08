@@ -96,7 +96,7 @@ impl Client {
     pub fn call_now<R: DeserializeOwned>(&self, interface: &str, method: u16, args: &impl Serialize) -> Result<R, Error> {
         let (answer, answered) = mpsc::channel();
         self.start(Waiter::Now(answer), interface, method, wire::to_bytes(args), Vec::new());
-        let answer = answered.recv().map_err(|_| Error::Failed("the host has gone".to_owned()))?;
+        let answer = answered.recv().map_err(|_| Error::Failed("lost the connection to dwindle".to_owned()))?;
         wire::decode(&answer?)
     }
 
@@ -146,7 +146,7 @@ impl<R: DeserializeOwned> Future for Pending<R> {
         match Pin::new(&mut self.answered).poll(cx) {
             Poll::Ready(answer) => {
                 self.done = true;
-                let answer = answer.map_err(|_| Error::Failed("the host has gone".to_owned()));
+                let answer = answer.map_err(|_| Error::Failed("lost the connection to dwindle".to_owned()));
                 Poll::Ready(answer.and_then(|bytes| wire::decode(&bytes?)))
             }
             Poll::Pending => Poll::Pending,

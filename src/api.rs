@@ -306,7 +306,7 @@ impl Connection {
     /// An app gets at the settings under its own name. Those in this process aren't checked.
     fn may_set(&self, path: &str) -> Result<(), Error> {
         let own = self.imports.is_none() || path.strip_prefix('/').and_then(|p| p.strip_prefix(self.name)).is_some_and(|p| p.starts_with('/'));
-        if own { Ok(()) } else { Err(Error::Failed(format!("{path} isn't {}'s", self.name))) }
+        if own { Ok(()) } else { Err(Error::Failed(format!("{path} isn't under /{}/", self.name))) }
     }
 
     /// Passes on notices from now on.

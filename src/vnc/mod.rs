@@ -197,7 +197,7 @@ async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, shared:
     tokio::time::sleep(WRONG_PASSWORD).await;
     stream.write_all(&RESULT_FAILED.to_be_bytes()).await?;
     if minor >= 8 {
-        let why = b"That's not the password, or there have been too many wrong ones lately.";
+        let why = b"Wrong password, or too many wrong attempts recently.";
         stream.write_all(&(why.len() as u32).to_be_bytes()).await?;
         stream.write_all(why).await?;
     }

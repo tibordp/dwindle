@@ -150,9 +150,9 @@ impl Component for Trackpad {
     fn view(&self, s: &State) -> Element<Msg> {
         if s.asking {
             return column([
-                text("The port is a drive").style(theme::title()).into(),
+                text("USB is in drive mode").style(theme::title()).into(),
                 text(EJECT_FIRST).lines(3).into(),
-                button("Use it as a trackpad").on_press(Msg::Borrow).into(),
+                button("Use as trackpad").on_press(Msg::Borrow).into(),
             ])
             .padding(MARGIN)
             .spacing(theme::SPACE_M)
@@ -175,7 +175,7 @@ fn on_pad(s: &State) -> Element<Msg> {
         return column(middle).align(Align::Center).into();
     }
     let status = match (&s.problem, &s.hid) {
-        (Some(_), _) => "Couldn't become a trackpad",
+        (Some(_), _) => "Couldn't start the trackpad",
         (None, None) => "Getting ready…",
         (None, Some(_)) => "Plug into a computer",
     };

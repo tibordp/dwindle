@@ -342,11 +342,11 @@ impl Component for Paper {
         let said = if let Some(problem) = &s.problem {
             format!("Couldn't show that page: {problem}")
         } else if !s.there {
-            "The user store is a drive for a computer right now, which is where pages are kept.".to_owned()
+            "Printed pages are on the user store, which a computer is using over USB.".to_owned()
         } else if !print::enabled() {
-            "Nothing's printed here yet, and the printer is off in Settings.".to_owned()
+            "Nothing has been printed yet. Turn on Printer in Settings to print here.".to_owned()
         } else {
-            format!("Nothing's printed here yet. Print to {} from anything on this network, and it shows up here.", system::hostname())
+            format!("Nothing has been printed yet. Print to {} from a device on this network.", system::hostname())
         };
         page(s.turned, column([text("Paper").style(theme::title()).into(), text(said).into()]).spacing(theme::SPACE_M).padding(theme::SPACE_L))
     }

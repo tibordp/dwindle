@@ -193,7 +193,7 @@ fn can_boot_without_stock(base: &Path) -> io::Result<()> {
         let mut magic = [0; 4];
         io::Read::read_exact(&mut fs::File::open(base.join(path))?, &mut magic)?;
         if &magic != b"\x7fELF" {
-            return Err(io::Error::other(format!("/{path} isn't a binary of ours, so this device still needs stock")));
+            return Err(io::Error::other(format!("/{path} isn't a dwindle binary, so the device still needs Amazon's system to boot")));
         }
     }
     Ok(())
@@ -223,10 +223,10 @@ pub fn run(delete: bool) -> io::Result<String> {
         for going in &plan.going {
             let _ = writeln!(out, "{}", going.name);
         }
-        let _ = writeln!(out, "{count} entries would go, {}: clean --delete to remove them", megabytes(plan.bytes));
+        let _ = writeln!(out, "{count} entries, {}; clean --delete removes them", megabytes(plan.bytes));
     }
     for name in &plan.setuid {
-        let _ = writeln!(out, "stays, and is setuid or setgid: {name}");
+        let _ = writeln!(out, "kept, setuid or setgid: {name}");
     }
     Ok(out)
 }

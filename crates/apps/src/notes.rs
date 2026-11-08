@@ -64,7 +64,7 @@ fn given() -> Task<Msg> {
             let mut bytes = Vec::new();
             match opened.file.take(GIVEN_MOST).read_to_end(&mut bytes) {
                 Ok(_) => String::from_utf8_lossy(&bytes).replace("\r\n", "\n"),
-                Err(e) => format!("It couldn't be read: {e}"),
+                Err(e) => format!("Couldn't read this file: {e}"),
             }
         })
         .await;
@@ -216,7 +216,7 @@ impl Component for Notes {
             .padding(theme::SPACE_M)
             .into()
         };
-        let asking = state.asking.then(|| dialog("It can't be brought back.").title("Delete this note?").button("Keep", Msg::Dismiss).primary("Delete", Msg::Delete));
+        let asking = state.asking.then(|| dialog("This can't be undone.").title("Delete this note?").button("Keep", Msg::Dismiss).primary("Delete", Msg::Delete));
         modal(page(u64::from(state.open.is_some()), content), asking).into()
     }
 }

@@ -95,7 +95,7 @@ pub(crate) fn unmount() -> io::Result<()> {
     // here: it might be writing, as an app importing the store might.
     #[cfg(feature = "chroots")]
     if let [first, ..] = crate::chroots::holding_store().as_slice() {
-        return Err(io::Error::other(format!("the chroot {first} is using the user store: chroot stop {first} first")));
+        return Err(io::Error::other(format!("chroot {first} is using the user store: chroot stop {first} first")));
     }
     #[cfg_attr(not(feature = "apps"), allow(unused_mut))]
     let mut unmounted = sys::unmount(MOUNT);
@@ -106,7 +106,7 @@ pub(crate) fn unmount() -> io::Result<()> {
         unmounted = sys::unmount(MOUNT);
     }
     unmounted.map_err(|e| {
-        if e.raw_os_error() == Some(libc::EBUSY) { io::Error::new(e.kind(), "something here is using the user store") } else { e }
+        if e.raw_os_error() == Some(libc::EBUSY) { io::Error::new(e.kind(), "something on the Kindle is using the user store") } else { e }
     })?;
     MOUNTED.store(false, Ordering::SeqCst);
     if let Err(e) = detach() {

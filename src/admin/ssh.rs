@@ -454,7 +454,7 @@ impl russh::server::Handler for Client {
         }
         if pty && shell::wants_raw_stdout(&command) {
             self.channels.remove(&channel);
-            session.data(channel, format!("{command}: that's an image, for a file or a pipe: run it without a terminal\n").into_bytes())?;
+            session.data(channel, format!("{command}: won't write an image to a terminal; run it without -t, into a file or a pipe\n").into_bytes())?;
             session.exit_status_request(channel, 1)?;
             session.eof(channel)?;
             session.close(channel)

@@ -143,7 +143,7 @@ pub fn list() -> Result<Listing, Error> {
 /// output. Closing it hangs the session up.
 pub async fn spawn(session: Session, term: &str, cols: u16, rows: u16) -> Result<File, Error> {
     let ((), mut fds): ((), _) = client().call_taking_fds(NAME, SPAWN, &(session, term, cols, rows)).await?;
-    fds.pop().map(File::from).ok_or_else(|| Error::Failed("no terminal came back".to_owned()))
+    fds.pop().map(File::from).ok_or_else(|| Error::Failed("no terminal was returned".to_owned()))
 }
 
 pub async fn stop(name: &str) -> Result<u32, Error> {

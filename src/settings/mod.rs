@@ -101,7 +101,7 @@ impl Type for PasswordHash {
         if text == "none" {
             return Ok(PasswordHash(None));
         }
-        crate::admin::logins::Phc::parse(text).ok_or("that isn't an Argon2id hash: ssh password sets one from the password")?;
+        crate::admin::logins::Phc::parse(text).ok_or("not an Argon2id hash: set one with `ssh password`")?;
         Ok(PasswordHash(Some(text.to_owned())))
     }
 

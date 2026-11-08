@@ -384,7 +384,7 @@ impl Component for Weather {
                 s.looking = false;
                 match result {
                     Ok(found) => {
-                        s.note = found.is_empty().then(|| format!("Nowhere called {}.", s.query.trim()));
+                        s.note = found.is_empty().then(|| format!("No places called {}.", s.query.trim()));
                         s.found = found;
                     }
                     Err(e) => {
@@ -493,7 +493,7 @@ fn status(s: &State) -> String {
                 format!("Updated {} {}, {:02}:{:02}", then.month_name().get(..3).unwrap_or(""), then.day, then.hour, then.minute)
             }
         }
-        None => "Nothing to show yet.".to_owned(),
+        None => "No forecast yet.".to_owned(),
     }
 }
 
@@ -547,7 +547,7 @@ fn hours(h: &Hourly) -> Element<Msg> {
         plot = plot.mark(at, degrees(Some(value)));
     }
     let rain = h.precipitation_probability.iter().flatten().copied().fold(0.0, f32::max);
-    let caption = format!("Temperature, and chance of rain: up to {}%", rain.round() as i32);
+    let caption = format!("Temperature and chance of rain (up to {}%)", rain.round() as i32);
     column([text(caption).lines(1).style(quiet()).into(), plot.into()]).spacing(theme::SPACE_XS).into()
 }
 

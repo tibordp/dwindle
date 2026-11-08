@@ -380,7 +380,7 @@ fn make_buffers_available() -> io::Result<()> {
         io::ErrorKind::NotFound => io::Error::new(
             e.kind(),
             format!(
-                "Apps in processes of their own need {}, which isn't there. modules/README.md in dwindle's source says how to build it and put it there.",
+                "{} is missing. modules/README.md in dwindle's source explains how to build and install it.",
                 sys::module_path(BUFFER_MODULE).display()
             ),
         ),

@@ -106,7 +106,7 @@ pub fn boot() {
 /// Whether there can be chroots on this kernel, and if not, why.
 pub fn available() -> io::Result<()> {
     if !Path::new(GROUPS).is_dir() || !Path::new("/proc/self/ns/mnt").exists() {
-        return Err(io::Error::other("chroots need dwindle's kernel, with cgroups and setns for mount namespaces"));
+        return Err(io::Error::other("chroots need dwindle's kernel, with cgroups and mount namespaces"));
     }
     Ok(())
 }
@@ -169,7 +169,7 @@ impl Filesystem {
             let compat = u32::from_le_bytes(head[1024 + 92..1024 + 96].try_into().unwrap());
             return Ok(if compat & 0x4 != 0 { Filesystem::Ext3 } else { Filesystem::Ext2 });
         }
-        Err(io::Error::other("it's neither ext3 nor squashfs"))
+        Err(io::Error::other("not an ext3 or squashfs image"))
     }
 
     fn kernel_name(self) -> &'static str {
@@ -184,13 +184,13 @@ impl Filesystem {
 /// Adds an entry for the image at `image`, with the default manifest.
 pub fn add(name: &str, image: &str) -> io::Result<()> {
     if !valid_name(name) {
-        return Err(io::Error::other(format!("{name:?} can't be a chroot's name: letters, digits, -, _ and . only")));
+        return Err(io::Error::other(format!("{name:?} isn't a valid name: use letters, digits, -, _ and .")));
     }
     if get(name).is_some() {
-        return Err(io::Error::other(format!("there's a chroot called {name} already")));
+        return Err(io::Error::other(format!("{name} already exists")));
     }
     if !image.starts_with('/') {
-        return Err(io::Error::other("the image is given by its whole path, from /"));
+        return Err(io::Error::other("the image path must start with /"));
     }
     let kind = Filesystem::of(&File::open(image)?).map_err(|e| io::Error::other(format!("{image}: {e}")))?;
     settings::write(|tx| {
@@ -210,7 +210,7 @@ pub fn add(name: &str, image: &str) -> io::Result<()> {
 /// Removes a stopped chroot's entry, and leaves its image.
 pub fn remove(name: &str) -> io::Result<()> {
     if get(name).is_none() {
-        return Err(io::Error::other(format!("there's no chroot called {name}")));
+        return Err(io::Error::other(format!("no chroot named {name}")));
     }
     if !tasks(name).is_empty() {
         return Err(io::Error::other(format!("{name} is running: chroot stop {name} first")));
@@ -226,9 +226,9 @@ pub fn remove(name: &str) -> io::Result<()> {
 /// be.
 pub fn remove_stopping(name: &str, image: bool) -> io::Result<()> {
     if jobs::busy(name) {
-        return Err(io::Error::other(format!("{name} is busy")));
+        return Err(io::Error::other(format!("{name} is being created or exported")));
     }
-    let chroot = get(name).ok_or_else(|| io::Error::other(format!("there's no chroot called {name}")))?;
+    let chroot = get(name).ok_or_else(|| io::Error::other(format!("no chroot named {name}")))?;
     stop(name)?;
     remove(name)?;
     if image {
@@ -241,7 +241,7 @@ pub fn remove_stopping(name: &str, image: bool) -> io::Result<()> {
 /// Changes one of `name`'s settings; what it has mounted changes the next time it starts.
 pub fn configure(name: &str, setting: &dwindle_api::chroot::Setting) -> io::Result<()> {
     use dwindle_api::chroot::Setting;
-    let chroot = get(name).ok_or_else(|| io::Error::other(format!("there's no chroot called {name}")))?;
+    let chroot = get(name).ok_or_else(|| io::Error::other(format!("no chroot named {name}")))?;
     settings::write(|tx| match setting {
         Setting::Writable(on) => tx.set_at(&keys::CHROOT_WRITABLE, &[name], *on),
         Setting::User(user) => tx.set_at(&keys::CHROOT_USER, &[name], Text(user.clone().into())),
@@ -413,13 +413,13 @@ fn mounts(chroot: &Chroot) -> io::Result<(Vec<[String; 4]>, Vec<u32>, Vec<String
             },
             "store" => {
                 let Some(store) = store::path() else {
-                    return Err(io::Error::other("its manifest has the user store, which a computer has now"));
+                    return Err(io::Error::other("it mounts the user store, which a computer is using as a drive"));
                 };
                 op("bind", &store.to_string_lossy(), target("/mnt/store"));
                 groups.push(store::GROUP);
             }
             path if path.starts_with('/') => op("bind", path, target(path)),
-            other => return Err(io::Error::other(format!("{}'s mount {} has an unknown source {other:?}", chroot.name, m.name))),
+            other => return Err(io::Error::other(format!("{}: mount {} has an unknown source {other:?}", chroot.name, m.name))),
         }
     }
     Ok((ops, groups, env))
@@ -449,7 +449,7 @@ fn localtime() -> io::Result<Option<String>> {
 /// first if nothing's running in it. Returns once it's under way, or with what kept it from it.
 pub fn spawn(name: &str, who: &Who, what: What, terminal: Option<&str>, stdin: Stdio, stdout: Stdio, stderr: Stdio) -> io::Result<process::Running> {
     available()?;
-    let chroot = get(name).ok_or_else(|| io::Error::other(format!("there's no chroot called {name}")))?;
+    let chroot = get(name).ok_or_else(|| io::Error::other(format!("no chroot named {name}")))?;
     let _one_at_a_time = SPAWNING.lock().unwrap_or_else(|e| e.into_inner());
     fs::create_dir_all(group(name))?;
 
@@ -582,7 +582,7 @@ fn joinable(name: &str) -> Option<File> {
 /// keeps it from letting go before the helper's mounted it.
 fn attach(chroot: &Chroot) -> io::Result<(&'static str, Filesystem, bool, File)> {
     if chroot.image.starts_with("/var/run/store/") && store::path().is_none() {
-        return Err(io::Error::other("its image is on the user store, which a computer has now"));
+        return Err(io::Error::other("its image is on the user store, which a computer is using as a drive"));
     }
     let probe = File::open(&chroot.image).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", chroot.image)))?;
     let kind = Filesystem::of(&probe).map_err(|e| io::Error::other(format!("{}: {e}", chroot.image)))?;
@@ -597,7 +597,7 @@ fn attach(chroot: &Chroot) -> io::Result<(&'static str, Filesystem, bool, File)>
     let device = LOOPS
         .into_iter()
         .find(|d| looped::in_use(d).is_ok_and(|used| !used))
-        .ok_or_else(|| io::Error::other("every loop device is taken: seven chroots are running"))?;
+        .ok_or_else(|| io::Error::other("no free loop device: at most seven chroots can run at once"))?;
     let looped = looped::attach(device, &backing, 0, 0, looped::AUTOCLEAR, &chroot.image)?;
     Ok((device, kind, readonly, looped))
 }
@@ -607,7 +607,7 @@ const FAT_MOST: u64 = (4 << 30) - dwindle_ext3::BLOCK as u64;
 
 /// Where `chroot create` puts an image it isn't told where to put.
 fn usual_image(name: &str) -> io::Result<std::path::PathBuf> {
-    let store = store::path().ok_or_else(|| io::Error::other("the user store isn't here, as a computer has it: give the image a path"))?;
+    let store = store::path().ok_or_else(|| io::Error::other("the user store is in use as a drive: eject it on the computer, or give the image a path"))?;
     Ok(store.join("Chroots").join(format!("{name}.ext3")))
 }
 
@@ -616,18 +616,18 @@ fn usual_image(name: &str) -> io::Result<std::path::PathBuf> {
 /// written, for FAT, which has no holes in files. A half-made image is removed.
 pub fn create(name: &str, bytes: u64, image: Option<&str>, mut progress: impl FnMut(u64, u64)) -> io::Result<String> {
     if !valid_name(name) {
-        return Err(io::Error::other(format!("{name:?} can't be a chroot's name: letters, digits, -, _ and . only")));
+        return Err(io::Error::other(format!("{name:?} isn't a valid name: use letters, digits, -, _ and .")));
     }
     if get(name).is_some() {
-        return Err(io::Error::other(format!("there's a chroot called {name} already")));
+        return Err(io::Error::other(format!("{name} already exists")));
     }
     let path = match image {
         Some(path) if path.starts_with('/') => std::path::PathBuf::from(path),
-        Some(_) => return Err(io::Error::other("the image is given by its whole path, from /")),
+        Some(_) => return Err(io::Error::other("the image path must start with /")),
         None => usual_image(name)?,
     };
     if path.starts_with("/var/run/store") && bytes > FAT_MOST {
-        return Err(io::Error::other("the store is FAT, which can't hold a file of 4 GiB or more"));
+        return Err(io::Error::other("the user store is FAT, so the image must be under 4 GiB"));
     }
     let mut label = name.to_owned();
     label.truncate(16);
@@ -639,11 +639,11 @@ pub fn create(name: &str, bytes: u64, image: Option<&str>, mut progress: impl Fn
     uuid[8] = (uuid[8] & 0x3f) | 0x80;
     let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as u32);
     let layout = dwindle_ext3::Layout::new(bytes, &dwindle_ext3::Options { label, uuid, hash_seed, time }).map_err(io::Error::other)?;
-    let parent = path.parent().ok_or_else(|| io::Error::other("that's not a file's path"))?;
+    let parent = path.parent().ok_or_else(|| io::Error::other("not a file path"))?;
     fs::create_dir_all(parent)?;
     let free = free_bytes(parent)?;
     if layout.bytes() > free {
-        return Err(io::Error::other(format!("{} has {} MiB free, and the image is {} MiB", parent.display(), free >> 20, layout.bytes() >> 20)));
+        return Err(io::Error::other(format!("{} has {} MiB free; the image needs {} MiB", parent.display(), free >> 20, layout.bytes() >> 20)));
     }
     let shown = path.to_string_lossy().into_owned();
     let mut file = File::create_new(&path).map_err(|e| io::Error::new(e.kind(), format!("{shown}: {e}")))?;
@@ -688,7 +688,7 @@ pub fn stop(name: &str) -> io::Result<usize> {
     }
     fs::write(&state, "THAWED")?;
     if !until(Duration::from_secs(5), || tasks(name).is_empty()) {
-        return Err(io::Error::other(format!("{name} still has processes after being killed")));
+        return Err(io::Error::other(format!("{name} still has processes running after being killed")));
     }
     let image = get(name).map(|c| c.image).unwrap_or_default();
     if !until(Duration::from_secs(2), || loop_of(&image).is_none()) {

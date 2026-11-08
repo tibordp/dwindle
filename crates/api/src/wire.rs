@@ -55,7 +55,7 @@ impl fmt::Display for Error {
         match self {
             Error::NotImported(interface) => write!(f, "{interface} isn't imported"),
             Error::NoSuchMethod(interface, method) => write!(f, "{interface} has no method {method}"),
-            Error::BadMessage => f.write_str("a message that can't be understood"),
+            Error::BadMessage => f.write_str("malformed message"),
             Error::Failed(why) => f.write_str(why),
             Error::NoProvider => f.write_str("no app takes that kind of file"),
             Error::Cancelled => f.write_str("cancelled"),

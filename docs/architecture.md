@@ -716,7 +716,8 @@ program:
   into it. The pid is checked to be in the cgroup still, after: one that came back as something
   else wouldn't be. Starts and joins are one at a time.
 - Either way, the helper goes in the cgroup only then, becomes the user from the chroot's own
-  `/etc/passwd` and `/etc/group`, with `nice` 5 and `oom_score_adj` 1000 but no limit on memory,
+  `/etc/passwd` and `/etc/group` (a uid, or uid:gid, needs no entry there, and has home `/` and
+  `/bin/sh`), with `nice` 5 and `oom_score_adj` 1000 but no limit on memory,
   and execs, in their home, with `HOME`, `USER`, `LOGNAME`, `SHELL` and `PATH`, or the user's
   shell as a login shell if given nothing. Until the exec it can say what went wrong on a pipe
   that closes at the exec, so `spawn` returns once the program is running, or with why not.

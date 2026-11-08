@@ -87,7 +87,7 @@ pub async fn download(url: &str, to: &mut (dyn AsyncWrite + Unpin + Send)) -> io
     let _awake = power::hold("download").awake().low_latency().at_most(DOWNLOAD_WITHIN);
     tokio::time::timeout(NETWORK_WITHIN, net::online(NETWORK_WITHIN))
         .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "there's no network"))?
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "no network"))?
         .map_err(io::Error::other)?;
     let mut url = Url::parse(url)?;
     for _ in 0..=REDIRECTS {
@@ -195,7 +195,7 @@ async fn connect(url: &Url) -> io::Result<TcpStream> {
         .filter(|a| a.is_ipv4() || ipv6())
         .take(TRIES)
         .collect();
-    let mut last = io::Error::new(io::ErrorKind::NotFound, format!("{} has no address to get to", url.host));
+    let mut last = io::Error::new(io::ErrorKind::NotFound, format!("{} has no address", url.host));
     for address in addresses {
         match tokio::time::timeout(CONNECT_WITHIN, TcpStream::connect(address)).await {
             Ok(Ok(stream)) => return Ok(stream),

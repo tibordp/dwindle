@@ -54,11 +54,11 @@ fn list(dir: &Path, hidden: bool) -> io::Result<Vec<Entry>> {
 /// store, as names are all that's ever added to a path.
 fn name_problem(name: &str) -> Option<&'static str> {
     if name.trim().is_empty() {
-        Some("It needs a name.")
+        Some("Enter a name.")
     } else if name.contains('/') || name.contains('\0') {
-        Some("A name can't have a slash in it.")
+        Some("Names can't contain /.")
     } else if matches!(name, "." | "..") {
-        Some("That name is taken by the system.")
+        Some("That name is reserved.")
     } else {
         None
     }
@@ -100,7 +100,7 @@ fn copy_all(from: &Path, to: &Path) -> io::Result<()> {
 fn paste(from: &Path, dir: &Path, moving: bool) -> io::Result<()> {
     let name = from.file_name().and_then(|n| n.to_str()).ok_or_else(|| io::Error::other("it has no name"))?;
     if dir.starts_with(from) {
-        return Err(io::Error::other("a folder can't go inside itself"));
+        return Err(io::Error::other("can't put a folder inside itself"));
     }
     if moving && from.parent() == Some(dir) {
         return Ok(());
@@ -124,7 +124,7 @@ fn rename(from: &Path, name: &str) -> io::Result<()> {
     let to = from.with_file_name(name);
     let same = from.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(name));
     if to.exists() && !same {
-        return Err(io::Error::other(format!("there's already something called {name}")));
+        return Err(io::Error::other(format!("{name} already exists")));
     }
     std::fs::rename(from, to)
 }
@@ -313,7 +313,7 @@ impl Component for Files {
             Msg::Open(entry) if !s.tried_opening.as_ref().is_some_and(|name| *name == entry.name) => {
                 let Some(root) = store::path() else { return Update::none() };
                 let path = root.join(&s.dir).join(&entry.name);
-                s.busy = Some("Opening");
+                s.busy = Some("Opening…");
                 return Update::task(Task::future(async move {
                     let name = entry.name.clone();
                     let opened = match std::fs::File::open(&path) {
@@ -332,7 +332,7 @@ impl Component for Files {
                         s.tried_opening = Some(entry.name.clone());
                         return self.update(s, Msg::Open(entry));
                     }
-                    Err(e) => s.problem("Couldn't open it", &e.to_string()),
+                    Err(e) => s.problem("Couldn't open", &e.to_string()),
                 }
             }
             Msg::Open(entry) => {
@@ -373,8 +373,8 @@ impl Component for Files {
                         s.reading = Some(Reading { name, text: Arc::new(text), whole });
                         s.turn();
                     }
-                    Ok(None) => s.asking = Some(Asking::Problem(format!("{name} isn't text, and that's all that can be opened so far."))),
-                    Err(e) => s.problem("Couldn't open it", &e),
+                    Ok(None) => s.asking = Some(Asking::Problem(format!("Can't open {name}. Only text files can be opened."))),
+                    Err(e) => s.problem("Couldn't open", &e),
                 }
             }
             Msg::ToggleHidden => {
@@ -463,7 +463,7 @@ impl Component for Files {
         };
         let asking = s.asking.as_ref().map(|a| match a {
             Asking::Delete(entry) => {
-                let what = if entry.folder { "It and everything in it can't be brought back." } else { "It can't be brought back." };
+                let what = if entry.folder { "Everything in it is deleted too. This can't be undone." } else { "This can't be undone." };
                 dialog(what).title(format!("Delete {}?", entry.name)).button("Keep", Msg::Dismiss).primary("Delete", Msg::Delete(entry.clone()))
             }
             Asking::Problem(why) => dialog(why.clone()).primary("OK", Msg::Dismiss),
@@ -486,7 +486,7 @@ fn heading(title: String, back: Option<Msg>) -> Element<Msg> {
 fn away() -> Element<Msg> {
     column([
         text("Files").style(theme::title()).into(),
-        text("The user store is a drive for a computer right now. It's back here once the computer ejects it, or when USB is something else.").into(),
+        text("A computer is using the user store over USB. Eject it there, or change USB in Settings.").into(),
         button("Open Settings").on_press(Msg::OpenSettings).into(),
     ])
     .spacing(theme::SPACE_M)
@@ -509,7 +509,7 @@ fn folder_page(s: &State) -> Element<Msg> {
     let line = match held {
         Some(held) => {
             let name = held.path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-            format!("{} {name}: go to where it goes, and paste", if held.moving { "Moving" } else { "Copying" })
+            format!("{} {name}: open a folder and paste", if held.moving { "Moving" } else { "Copying" })
         }
         None => {
             let place = if s.dir.as_os_str().is_empty() { "/".to_owned() } else { format!("/{}", s.dir.display()) };
@@ -536,7 +536,7 @@ fn entry_row(entry: &Entry) -> Element<Msg> {
 fn reading_page(reading: &Reading) -> Element<Msg> {
     let mut parts = vec![heading(reading.name.clone(), Some(Msg::CloseReading))];
     if !reading.whole {
-        parts.push(text(format!("This is the first {} of it.", size_text(TEXT_LIMIT))).style(theme::small()).into());
+        parts.push(text(format!("Only the first {} is shown.", size_text(TEXT_LIMIT))).style(theme::small()).into());
     }
     parts.push(expand(scroll(column([text(reading.text.as_str()).selectable().into()]))).into());
     column(parts).spacing(theme::SPACE_M).padding(theme::SPACE_L).into()
@@ -544,7 +544,7 @@ fn reading_page(reading: &Reading) -> Element<Msg> {
 
 fn naming_page(s: &State, naming: &Naming) -> Element<Msg> {
     let (title, action) = match naming {
-        Naming::NewFolder => ("New folder".to_owned(), "Make it"),
+        Naming::NewFolder => ("New folder".to_owned(), "Create"),
         Naming::Rename(name) => (format!("Rename {name}"), "Rename"),
     };
     let problem = name_problem(&s.input);

@@ -114,7 +114,7 @@ impl std::fmt::Display for Mode {
 
 impl settings::Type for Mode {
     fn parse(text: &str) -> Result<Mode, String> {
-        Mode::parse(text).ok_or_else(|| format!("{text:?} is none of network, drive, serial or charge"))
+        Mode::parse(text).ok_or_else(|| format!("{text:?} isn't network, drive, serial or charge"))
     }
 
     fn format(&self) -> String {

@@ -215,8 +215,8 @@ impl Widget<Msg> for Board {
         Board::paint_food(p, Board::cell_rect(size, game, game.food));
         if !play.running {
             let message = match (play.dead, play.started) {
-                (true, _) => format!("Game over at {}. Tap to play again.", game.score),
-                (false, true) => "Paused. Tap to carry on.".to_owned(),
+                (true, _) => "Game over. Tap to play again.".to_owned(),
+                (false, true) => "Paused. Tap to resume.".to_owned(),
                 (false, false) => "Tap to start, then tap beside the snake to turn.".to_owned(),
             };
             let text = cx.fonts.layout(&[Span::new(message, theme::body())], Some((size.w - 4 * theme::SPACE_L) as f32), Some(3));

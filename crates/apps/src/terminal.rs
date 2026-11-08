@@ -36,7 +36,7 @@ const GATHER: Duration = Duration::from_millis(40);
 const GATHER_MOST: usize = 64 << 10;
 const TERM: &str = "xterm-256color";
 const MIB: u64 = 1 << 20;
-/// The sizes a new chroot's image can be, besides the most the store can hold.
+/// The sizes offered for a new chroot's image; any other can be typed.
 const SIZES: [u64; 3] = [512 * MIB, 1024 * MIB, 2048 * MIB];
 
 /// What of dwindle's a chroot can have mounted, and where.
@@ -117,6 +117,9 @@ struct Form {
     archive: Option<String>,
     name: String,
     size: u64,
+    /// Custom is chosen, and the size typed for it.
+    other_chosen: bool,
+    other: String,
     user: String,
     error: Option<String>,
     making: bool,
@@ -124,7 +127,7 @@ struct Form {
 
 impl Default for Form {
     fn default() -> Form {
-        Form { from: From::Alpine, archive: None, name: From::Alpine.name().to_owned(), size: SIZES[1], user: String::new(), error: None, making: false }
+        Form { from: From::Alpine, archive: None, name: From::Alpine.name().to_owned(), size: SIZES[1], other: String::new(), other_chosen: false, user: String::new(), error: None, making: false }
     }
 }
 
@@ -192,6 +195,8 @@ enum Msg {
     NewArchive(String),
     NewName(String),
     NewSize(u64),
+    NewCustomSize,
+    NewOtherSize(String),
     NewUser(String),
     Create,
     Created(Result<(), String>),
@@ -446,7 +451,12 @@ impl Component for Terminal {
                 form.archive = Some(path);
             }
             Msg::NewName(name) => state.form.name = name,
-            Msg::NewSize(size) => state.form.size = size,
+            Msg::NewSize(size) => {
+                state.form.size = size;
+                state.form.other_chosen = false;
+            }
+            Msg::NewCustomSize => state.form.other_chosen = true,
+            Msg::NewOtherSize(text) => state.form.other = text,
             Msg::NewUser(user) => state.form.user = user,
             Msg::Create => {
                 let form = &mut state.form;
@@ -461,9 +471,14 @@ impl Component for Terminal {
                         }
                     },
                 };
+                let size = if form.other_chosen { parse_size(&form.other) } else { Some(form.size) };
+                let Some(size) = size else {
+                    form.error = Some("Enter a size like 700M or 3G.".to_owned());
+                    return Update::none();
+                };
                 form.error = None;
                 form.making = true;
-                let new = New { name: form.name.trim().to_owned(), from, size: form.size, user: form.user.trim().to_owned() };
+                let new = New { name: form.name.trim().to_owned(), from, size, user: form.user.trim().to_owned() };
                 return Update::task(Task::future(async move { Msg::Created(chroot::create(new).await.map_err(|e| e.to_string())) }));
             }
             Msg::Created(result) => {
@@ -493,12 +508,14 @@ impl Component for Terminal {
             Screen::New => page(3, new_page(state)),
         };
         let asking = state.removing.as_ref().map(|name| {
-            let image = state.chroot(name).map(|c| shown_path(&c.image)).unwrap_or_default();
-            dialog(format!("Stops it first. Removing the image deletes {image}."))
+            let chroot = state.chroot(name);
+            let image = chroot.map(|c| shown_path(&c.image)).unwrap_or_default();
+            let running = if chroot.is_some_and(|c| c.processes > 0) { format!("{name} is running, so everything in it will be stopped first. ") } else { String::new() };
+            dialog(format!("{running}Its image is a file on the user store, {image}. Do you want to delete it as well?"))
                 .title(format!("Remove {name}?"))
+                .primary("Keep image", Msg::Remove(false))
+                .button("Delete image", Msg::Remove(true))
                 .button("Cancel", Msg::Cancel)
-                .button("Remove with image", Msg::Remove(true))
-                .primary("Remove", Msg::Remove(false))
         });
         modal(screen, asking).into()
     }
@@ -521,6 +538,21 @@ fn archive_name(path: &str) -> String {
     let file = path.rsplit('/').next().unwrap_or(path);
     let stem = file.split('.').next().unwrap_or(file);
     stem.chars().filter(|c| c.is_ascii_alphanumeric() || "-_".contains(*c)).take(32).collect()
+}
+
+/// A size as typed: a number of megabytes or gigabytes, such as `700M`, `1.5G` or `3GB`; a
+/// number alone is megabytes.
+fn parse_size(text: &str) -> Option<u64> {
+    let text = text.trim().to_ascii_lowercase();
+    let split = text.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(text.len());
+    let (number, unit) = text.split_at(split);
+    let number: f64 = number.parse().ok().filter(|n: &f64| *n > 0.0)?;
+    let unit = match unit.trim() {
+        "" | "m" | "mb" | "mib" => MIB,
+        "g" | "gb" | "gib" => 1024 * MIB,
+        _ => return None,
+    };
+    Some((number * unit as f64) as u64 / MIB * MIB).filter(|size| *size > 0)
 }
 
 /// `n` bytes, as people say them: a whole number of gigabytes without a point.
@@ -670,7 +702,6 @@ fn settings(state: &State, c: &Chroot) -> Element<Msg> {
     let mut items: Vec<Element<Msg>> = vec![
         row([icon_button(Icon::Back).on_press(Msg::Home).into(), expand(text(c.name.clone()).style(theme::title())).into()]).spacing(theme::SPACE_M).align(Align::Center).into(),
         small(format!("{} · {}", shown_path(&c.image), about(c))),
-        checkbox("Writable", c.writable).on_toggle(Msg::Writable).into(),
         heading("User"),
         row([
             expand(text_input(&state.user).placeholder("root").on_change(Msg::User).on_submit(Msg::SaveUser)).into(),
@@ -680,6 +711,7 @@ fn settings(state: &State, c: &Chroot) -> Element<Msg> {
         .align(Align::Center)
         .into(),
         heading("Mounts"),
+        checkbox("Writable", c.writable).on_toggle(Msg::Writable).into(),
     ];
     for (source, label, toggle) in MOUNTS {
         items.push(checkbox(label, c.mounts.iter().any(|m| m == source)).on_toggle(toggle).into());
@@ -687,7 +719,7 @@ fn settings(state: &State, c: &Chroot) -> Element<Msg> {
     for path in c.mounts.iter().filter(|m| m.starts_with('/')) {
         items.push(small(path.clone()));
     }
-    items.push(small("Takes effect when it next starts."));
+    items.push(small("Changes to these take effect the next time it starts."));
     if let Some(note) = &state.note {
         items.push(text(note.clone()).into());
     }
@@ -717,7 +749,7 @@ fn new_page(state: &State) -> Element<Msg> {
         From::Archive => {
             let archives = state.room.as_ref().map(|r| r.archives.as_slice()).unwrap_or_default();
             if archives.is_empty() {
-                items.push(small("No .tar or .tar.gz on the user store"));
+                items.push(small("There are no .tar or .tar.gz files on the user store."));
             }
             for path in archives {
                 let chosen = form.archive.as_deref() == Some(path.as_str());
@@ -729,14 +761,18 @@ fn new_page(state: &State) -> Element<Msg> {
     items.push(heading("Name"));
     items.push(text_input(&form.name).on_change(Msg::NewName).into());
     items.push(heading("Size"));
-    let most = state.room.as_ref().map_or(4096 * MIB, |r| r.most);
-    let sizes: Vec<Element<Msg>> = SIZES.iter().chain([&most]).map(|&size| choice(&bytes(size), form.size == size, Msg::NewSize(size))).collect();
+    let mut sizes: Vec<Element<Msg>> = SIZES.iter().map(|&size| choice(&bytes(size), !form.other_chosen && form.size == size, Msg::NewSize(size))).collect();
+    sizes.push(choice("Custom", form.other_chosen, Msg::NewCustomSize));
     let free = match state.room.as_ref().map(|r| r.free) {
         Some(Some(free)) => format!("{} free", bytes(free)),
         Some(None) => "the store isn't here".to_owned(),
         None => String::new(),
     };
     items.push(row(sizes).spacing(theme::SPACE_S).into());
+    if form.other_chosen {
+        items.push(small("In MB or GB, like 700M or 3G"));
+        items.push(text_input(&form.other).on_change(Msg::NewOtherSize).autofocus());
+    }
     items.push(small(free));
     items.push(heading("User"));
     items.push(text_input(&form.user).placeholder("root").on_change(Msg::NewUser).into());
@@ -778,6 +814,17 @@ mod tests {
     fn an_archive_suggests_a_name() {
         assert_eq!(archive_name("/var/run/store/Chroots/alpine-20261108-1640.tar.gz"), "alpine-20261108-1640");
         assert_eq!(archive_name("/var/run/store/debian 13.tar"), "debian13");
+    }
+
+    #[test]
+    fn a_size_is_typed_in_megabytes_or_gigabytes() {
+        assert_eq!(parse_size("700M"), Some(700 * MIB));
+        assert_eq!(parse_size(" 1.5g "), Some(1536 * MIB));
+        assert_eq!(parse_size("3 GB"), Some(3072 * MIB));
+        assert_eq!(parse_size("800"), Some(800 * MIB));
+        for bad in ["", "G", "0", "-1G", "3T", "1.2.3G"] {
+            assert_eq!(parse_size(bad), None, "{bad}");
+        }
     }
 
     #[test]

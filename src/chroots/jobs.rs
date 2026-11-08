@@ -99,25 +99,25 @@ fn valid_user(user: &str) -> bool {
 pub fn create(new: New) -> io::Result<()> {
     super::available()?;
     if !super::valid_name(&new.name) {
-        return Err(io::Error::other(format!("{:?} can't be a chroot's name: letters, digits, -, _ and . only", new.name)));
+        return Err(io::Error::other(format!("{:?} isn't a valid name: use letters, digits, -, _ and .", new.name)));
     }
     if super::get(&new.name).is_some() || busy(&new.name) {
-        return Err(io::Error::other(format!("there's a chroot called {} already", new.name)));
+        return Err(io::Error::other(format!("{} already exists", new.name)));
     }
     if !new.user.is_empty() && !valid_user(&new.user) {
-        return Err(io::Error::other(format!("{:?} can't be a user's name: lower case letters, digits, - and _, starting with a letter", new.user)));
+        return Err(io::Error::other(format!("{:?} isn't a valid user name: use lower-case letters, digits, - and _, starting with a letter", new.user)));
     }
     if let Source::Archive(path) = &new.from
         && !Path::new(path).is_file()
     {
-        return Err(io::Error::other(format!("there's no archive at {path}")));
+        return Err(io::Error::other(format!("no archive at {path}")));
     }
-    let free = store::path().map(|p| super::free_bytes(&p)).transpose()?.ok_or_else(|| io::Error::other("the user store isn't here, as a computer has it"))?;
+    let free = store::path().map(|p| super::free_bytes(&p)).transpose()?.ok_or_else(|| io::Error::other("the user store is in use as a drive: eject it on the computer first"))?;
     if new.size > super::FAT_MOST {
-        return Err(io::Error::other("the store is FAT, which can't hold a file of 4 GiB or more"));
+        return Err(io::Error::other("the user store is FAT, so the image must be under 4 GiB"));
     }
     if new.size > free {
-        return Err(io::Error::other(format!("the store has {} MiB free", free >> 20)));
+        return Err(io::Error::other(format!("the user store has only {} MiB free", free >> 20)));
     }
     progress(&new.name, Doing::Writing, 0, Some(new.size));
     tokio::spawn(async move {
@@ -177,16 +177,16 @@ async fn make(new: &New) -> io::Result<()> {
 async fn alpine(name: &str, edge: bool) -> io::Result<Vec<u8>> {
     let branch = if edge { "edge" } else { "latest-stable" };
     let base = format!("{ALPINE}/{branch}/releases/armv7");
-    let said = dwindle_api::http::get(&format!("{base}/latest-releases.yaml")).await.map_err(|e| io::Error::other(format!("asking Alpine what's latest: {e}")))?;
+    let said = dwindle_api::http::get(&format!("{base}/latest-releases.yaml")).await.map_err(|e| io::Error::other(format!("fetching Alpine's release list: {e}")))?;
     let release = String::from_utf8_lossy(&said.body);
-    let found = latest(&release).ok_or_else(|| io::Error::other("Alpine's list of releases has no root filesystem for armv7"))?;
+    let found = latest(&release).ok_or_else(|| io::Error::other("Alpine's release list has no armv7 root filesystem"))?;
     log!("chroots: {name} from Alpine {} ({})", found.version, found.file);
     let mut body = Counted { name: name.to_owned(), bytes: Vec::with_capacity(found.size as usize), total: found.size };
     progress(name, Doing::Downloading, 0, Some(found.size));
     dwindle_api::http::download(&format!("{base}/{}", found.file), &mut body).await.map_err(|e| io::Error::other(format!("downloading Alpine: {e}")))?;
     let sum: String = Sha256::digest(&body.bytes).iter().map(|b| format!("{b:02x}")).collect();
     if sum != found.sha256 {
-        return Err(io::Error::other(format!("what came from Alpine isn't what it says it is: its SHA-256 is {sum}, not {}", found.sha256)));
+        return Err(io::Error::other(format!("the Alpine download is corrupt: SHA-256 {sum}, expected {}", found.sha256)));
     }
     Ok(body.bytes)
 }
@@ -283,12 +283,12 @@ impl Helper {
     async fn ended(mut self, doing: &str) -> io::Result<()> {
         let mut said = Vec::new();
         let _ = self.errors.read_to_end(&mut said).await;
-        let status = self.running.ended.await.map_err(|_| io::Error::other(format!("{doing}: it went without a word")))?;
+        let status = self.running.ended.await.map_err(|_| io::Error::other(format!("{doing}: ended without saying why")))?;
         if libc::WIFEXITED(status.0) && libc::WEXITSTATUS(status.0) == 0 {
             return Ok(());
         }
         let said = String::from_utf8_lossy(&said);
-        let last = said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it failed");
+        let last = said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("failed");
         Err(io::Error::other(format!("{doing}: {last}")))
     }
 }
@@ -356,12 +356,12 @@ async fn add_user(name: &str, user: &str) -> io::Result<()> {
     let script = r#"if command -v useradd >/dev/null 2>&1; then useradd -m -s /bin/sh "$1"; else adduser -D "$1"; fi"#;
     let command = vec!["/bin/sh".to_owned(), "-c".to_owned(), script.to_owned(), "sh".to_owned(), user.to_owned()];
     let helper = Helper::start(name, Task::Run(command), Stdio::null(), Stdio::null()).await?;
-    helper.ended(&format!("making {user}")).await
+    helper.ended(&format!("creating user {user}")).await
 }
 
 /// Where an export of `name` goes: `Chroots/` on the store, by name and when.
 fn export_path(name: &str) -> io::Result<PathBuf> {
-    let store = store::path().ok_or_else(|| io::Error::other("the user store isn't here, as a computer has it"))?;
+    let store = store::path().ok_or_else(|| io::Error::other("the user store is in use as a drive: eject it on the computer first"))?;
     let c = sys::clock::local(sys::clock::now()).civil;
     let stem = format!("{name}-{:04}{:02}{:02}-{:02}{:02}", c.year, c.month, c.day, c.hour, c.minute);
     let dir = store.join("Chroots");
@@ -380,10 +380,10 @@ fn export_path(name: &str) -> io::Result<PathBuf> {
 pub fn export(name: &str) -> io::Result<String> {
     super::available()?;
     if super::get(name).is_none() {
-        return Err(io::Error::other(format!("there's no chroot called {name}")));
+        return Err(io::Error::other(format!("no chroot named {name}")));
     }
     if busy(name) {
-        return Err(io::Error::other(format!("{name} is busy")));
+        return Err(io::Error::other(format!("{name} is being created or exported")));
     }
     let path = export_path(name)?;
     let file = File::create_new(&path)?;

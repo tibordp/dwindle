@@ -80,7 +80,7 @@ impl Component for Qr {
     fn view(&self, state: &State) -> Element<Msg> {
         let shown: Element<Msg> = match &state.code {
             Some(code) => Element::new(code.clone()),
-            None => text("That's too long to fit in a code.").into(),
+            None => text("Too long for a QR code.").into(),
         };
         if state.asleep {
             return column([expand(space(0, 0)).into(), shown, expand(space(0, 0)).into()]).padding(theme::SPACE_M).into();

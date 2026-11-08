@@ -145,11 +145,11 @@ fn remove_from(file: &Path, key: &PublicKey) -> io::Result<bool> {
 #[cfg(feature = "https")]
 pub async fn from_github(user: &str) -> Result<Vec<PublicKey>, String> {
     let url = format!("https://github.com/{}.keys", dwindle_api::http::encode(user));
-    let response = dwindle_api::http::get(&url).await.map_err(|e| format!("Couldn't ask GitHub: {e}"))?;
+    let response = dwindle_api::http::get(&url).await.map_err(|e| format!("Couldn't reach GitHub: {e}"))?;
     match response.status {
         200 => {}
-        404 => return Err(format!("GitHub has nobody called {user}.")),
-        status => return Err(format!("GitHub answered {status}.")),
+        404 => return Err(format!("No GitHub user {user}.")),
+        status => return Err(format!("GitHub returned HTTP {status}.")),
     }
     let mut keys = parse(&String::from_utf8_lossy(&response.body));
     if keys.is_empty() {
@@ -163,9 +163,9 @@ pub async fn from_github(user: &str) -> Result<Vec<PublicKey>, String> {
 /// and `authorized_keys`, as copied there over USB. Each is labelled with its file's name.
 pub fn from_store() -> Result<Vec<PublicKey>, String> {
     let Some(store) = crate::store::path() else {
-        return Err("The store isn't there while a computer has it as a drive. Eject it there first.".to_owned());
+        return Err("A computer is using the user store as a USB drive. Eject it there first.".to_owned());
     };
-    let entries = std::fs::read_dir(store).map_err(|e| format!("Couldn't look at the store: {e}"))?;
+    let entries = std::fs::read_dir(store).map_err(|e| format!("Couldn't read the user store: {e}"))?;
     let mut names: Vec<String> = entries
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
@@ -194,10 +194,10 @@ pub fn from_store() -> Result<Vec<PublicKey>, String> {
         log!("ssh: not reading {} on the store: too big to be keys", too_big.join(", "));
     }
     if keys.is_empty() && !too_big.is_empty() {
-        return Err(format!("{} on the store is too big to be keys, which take a few hundred bytes each, so it wasn't read.", too_big.join(", ")));
+        return Err(format!("{} is over {} MiB, too big to be keys, so it wasn't read.", too_big.join(", "), BIGGEST_KEYS_FILE >> 20));
     }
     if keys.is_empty() {
-        return Err("There's no key at the top of the store. With USB set to Drive, copy one there from a computer, such as ~/.ssh/id_ed25519.pub, and eject it.".to_owned());
+        return Err("No keys at the top of the user store. With USB set to Drive, copy one there from a computer, such as ~/.ssh/id_ed25519.pub, then eject it.".to_owned());
     }
     Ok(keys)
 }
@@ -288,7 +288,7 @@ pub fn set_password(password: Option<&str>) -> Result<(), String> {
     let hashed = match password {
         Some(password) => {
             let started = Instant::now();
-            let hashed = hash(password).map_err(|e| format!("Couldn't hash it: {e}"))?;
+            let hashed = hash(password).map_err(|e| format!("Couldn't hash the password: {e}"))?;
             log!("ssh: password set, hashed in {} ms", started.elapsed().as_millis());
             Some(hashed)
         }
