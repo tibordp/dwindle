@@ -40,7 +40,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::task::{Wake, Waker};
 use std::time::Duration;
 
-use dwindle_ui::compositor::{Compositor, Kind, LayerId, Panel, PanelUpdate, SharedSurface, Waveform, merge};
+use dwindle_ui::compositor::{Compositor, Kind, LayerId, Panel, PanelUpdate, SharedSurface, Waveform, merge, merge_at_most};
 use dwindle_ui::geom::{Point, Rect};
 use dwindle_ui::gesture::{TopEdge, Verdict};
 use dwindle_ui::input::{KeyEvent, Purpose, Touch, TouchPhase};
@@ -346,6 +346,9 @@ fn wait_for_panel(fb: &mut Framebuffer, sent: &mut Vec<u32>) {
     }
 }
 
+/// The most updates of one waveform sent one after another; more go as their box.
+const CROWDED: usize = 6;
+
 /// Sends updates to the controller. Sending blocks while the controller is
 /// busy, and overlapping updates queue behind each other; whatever piles up
 /// meanwhile goes out as one update per waveform. A full refresh waits for what's
@@ -386,7 +389,9 @@ fn panel_thread(mut fb: Framebuffer, outbox: SharedOutbox) {
                 wait_for_panel(&mut fb, &mut sent);
             }
             let mode = if full { display::UPDATE_MODE_FULL } else { display::UPDATE_MODE_PARTIAL };
-            for r in merge(rects) {
+            // Strokes stay as they are: their box would be in the way of what follows.
+            let rects = if full || w == Waveform::A2 { merge(rects) } else { merge_at_most(rects, CROWDED) };
+            for r in rects {
                 let region = display::Rect { top: r.y as u32, left: r.x as u32, width: r.w as u32, height: r.h as u32 };
                 match fb.update(region, waveform(w), mode) {
                     Ok(marker) => {

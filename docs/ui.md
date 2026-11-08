@@ -118,7 +118,13 @@ the hardware is behind a trait.
   with rectangles of one waveform merged where their union wastes little
   area. Overlapping isn't reason enough to merge: a stroke's segments
   overlap at their joints, and their union is the whole stroke, slow to
-  process and in every later update's way.
+  process and in every later update's way. Merging takes each rectangle in
+  turn into what's kept so far, so thousands of them (a terminal's every row
+  changing) take milliseconds. If more than six of one waveform are left, they go
+  as their box: each send blocks, and dozens (a terminal's columns of characters)
+  would hold up a key pressed meanwhile for seconds, where one partial update
+  drives only the pixels that changed all the same. A2 strokes, and full updates,
+  stay as they are.
 - **An app runs from when it's first opened.** Each declares what becomes of it
   when it goes to the back: `Hidden::Keep` goes on running without painting, told
   `Phase::Hidden`, and `Hidden::Stop` is gone, with its memory and whatever it was

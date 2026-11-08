@@ -145,25 +145,34 @@ pub struct Compositor<P: Panel> {
 /// Merges rectangles whose union wastes little. Overlapping isn't enough:
 /// a stroke's segments overlap at their joints, and their union would be
 /// the whole stroke's bounds, slow on the panel and in everyone's way.
-pub fn merge(mut rects: Vec<Rect>) -> Vec<Rect> {
-    rects.retain(|r| !r.is_empty());
-    let mut merged = true;
-    while merged {
-        merged = false;
-        'outer: for i in 0..rects.len() {
-            for j in i + 1..rects.len() {
-                let (a, b) = (rects[i], rects[j]);
-                let u = a.union(&b);
-                if u.area() * 3 <= (a.area() + b.area()) * 4 {
-                    rects[i] = u;
-                    rects.swap_remove(j);
-                    merged = true;
-                    break 'outer;
-                }
-            }
+///
+/// Each in turn takes in what it can of those kept so far, and is kept: no two kept are
+/// then worth merging, and nothing's gone over again from the start, which with thousands
+/// (a terminal's every row changing) would take seconds. The last kept are looked at first,
+/// as what comes next to each other usually is.
+pub fn merge(rects: Vec<Rect>) -> Vec<Rect> {
+    let worth = |a: &Rect, b: &Rect| a.union(b).area() * 3 <= (a.area() + b.area()) * 4;
+    let mut kept: Vec<Rect> = Vec::new();
+    for mut r in rects.into_iter().filter(|r| !r.is_empty()) {
+        while let Some(i) = kept.iter().rposition(|k| worth(k, &r)) {
+            r = r.union(&kept.remove(i));
         }
+        kept.push(r);
     }
-    rects
+    kept
+}
+
+/// [`merge`], and if that leaves more than `most`, the box around them all. For updates that
+/// go to the panel one after another, each blocking while the controller is busy: dozens of
+/// small ones (a terminal's columns of characters changing) would keep it so for seconds,
+/// and everything after them waiting, where one big partial update drives only the pixels
+/// that changed, as they would have.
+pub fn merge_at_most(rects: Vec<Rect>, most: usize) -> Vec<Rect> {
+    let merged = merge(rects);
+    if merged.len() <= most {
+        return merged;
+    }
+    merged.into_iter().reduce(|a, b| a.union(&b)).into_iter().collect()
 }
 
 /// What's left of `rects` outside `cover`.
@@ -864,5 +873,38 @@ mod tests {
         let rects: Vec<Rect> = take(&mut c).iter().map(|u| u.rect).collect();
         assert_eq!(rects.len(), 2, "{rects:?}");
         assert!(rects.contains(&Rect::new(0, 0, 50, 40)));
+    }
+    #[test]
+    fn a_screen_of_changed_tiles_merges_at_once() {
+        // A terminal's rows all changing, every other column of 16 px tiles of them: once
+        // that took seconds on the Kindle, with every merge starting over.
+        let mut tiles = Vec::new();
+        for y in (0..1088).step_by(16) {
+            for x in (0..1072).step_by(32) {
+                tiles.push(Rect::new(x, y, 16, 16));
+            }
+        }
+        let started = std::time::Instant::now();
+        let merged = merge(tiles.clone());
+        assert!(started.elapsed() < std::time::Duration::from_millis(500), "{:?}", started.elapsed());
+        for t in &tiles {
+            assert!(merged.iter().any(|m| m.intersect(t) == *t), "{t:?} is lost");
+        }
+        assert!(merged.len() <= 34, "{}", merged.len());
+        // None of what's left is worth merging.
+        for (i, a) in merged.iter().enumerate() {
+            for b in &merged[i + 1..] {
+                assert!(a.union(b).area() * 3 > (a.area() + b.area()) * 4, "{a:?} {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn too_many_to_send_one_by_one_go_as_their_box() {
+        let columns: Vec<Rect> = (0..30).map(|i| Rect::new(i * 32, 100 + i * 7, 15, 600)).collect();
+        assert_eq!(merge_at_most(columns, 6), [Rect::new(0, 100, 29 * 32 + 15, 29 * 7 + 600)]);
+        // A few, as typing makes, stay as they are.
+        let few = vec![Rect::new(0, 1000, 100, 80), Rect::new(16, 200, 300, 30)];
+        assert_eq!(merge_at_most(few.clone(), 6), merge(few));
     }
 }
