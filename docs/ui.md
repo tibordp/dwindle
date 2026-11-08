@@ -334,7 +334,11 @@ pub enum Key {
   escape it.
 - **The keyboard is coupled to fields only by a purpose hint**: text,
   number, email, URL, password, PIN, terminal or IPv4 address. It chooses the layout and
-  never sees the text.
+  never sees the text. A terminal's has a row more, in the same height: Esc, Tab, the
+  arrows, and Ctrl and Alt, which latch as Shift does, for the next key or, tapped twice,
+  until tapped again.
+- **Layout is told how much the keyboard covers** (`LayoutCx::covered`), for a widget
+  that would rather fit above it than be shifted into view, as a terminal's grid resizes.
 
 ### Focus
 
@@ -456,7 +460,7 @@ fn scan(state: &mut State) -> Task<Msg> {
 
 Text (rich), button, icon button, app tile, checkbox, text field (single line), list
 item (with an icon, if wanted), a list of facts (labels and values, closer together, or a value under its label at full width for one too long to sit beside it), tabs, icon, text area, slider, meter, chart (a line over bars), tail, page, row, column, grid, corner, expand, space, rule, scroll container
-(paged), modal dialogs, a sketchpad (fingers drawing), a trackpad (fingers
+(paged), modal dialogs, a terminal's grid (in `dwindle-term`), a sketchpad (fingers drawing), a trackpad (fingers
 moving a pointer on something else, which paints nothing as they do), and a picture.
 
 ### Dialogs
@@ -531,7 +535,10 @@ presses in the top 80 px are held back in case they're the system sheet's swipe.
   nothing but marked changes happened, only those areas are painted again
   and compared; a stroke costs as much as the stroke, not the screen. A
   widget that changes how it looks in an event either marks the change or
-  asks for the whole frame (`invalidate`).
+  asks for the whole frame (`invalidate`). One whose look follows what it's
+  given rather than events, as a terminal's grid follows the program, can
+  mark while it paints (`PaintCx::feedback`): that counts when the whole
+  frame is painted, which new props make it.
 - **Fast changes go out exactly.** Changes in tiles a marked area touches
   go out as that kind, as exactly as the pixels changed, never rounded to
   tiles: many small fast updates follow each other there, and the panel
@@ -601,6 +608,9 @@ presses in the top 80 px are held back in case they're the system sheet's swipe.
   style or the width changes.
 - **Fonts are embedded:** Ubuntu Light for sans and Hack for monospace, with
   bold and italic synthesized.
+- **Monospace cells** (`Fonts::cell`, `Fonts::draw_cell`) draw a character in a grid
+  cell from the glyph cache, without parley, for a terminal: what Hack hasn't, the sans
+  face draws if it has it.
 
 ## Theme
 

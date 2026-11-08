@@ -166,9 +166,11 @@ starts the service table, and the main thread parks for good.
  crates/api           dwindle-api: what apps ask of the system, the wire format, HTTPS, rasters
  crates/apps          dwindle-apps: the apps in processes of their own
  crates/ext3          dwindle-ext3: makes an empty ext3 filesystem, for chroot create; std only
+ crates/term          dwindle-term: a terminal's state from what a program writes, its keys, and its grid widget
  .  (src/)            dwindle: PID 1 and the binary
 
  dwindle ──► dwindle-apps ──► dwindle-api
+    │              ├────────► dwindle-term ──► dwindle-ui
     │              └────────► dwindle-ui
     ├────────────────────────► dwindle-api
     └────────────────────────► dwindle-ui
@@ -753,6 +755,18 @@ chroot passes over these helpers, which say what they are on their command line.
 loop device has already, which an unpacking can leave mounted after the chroot's own namespace
 has gone, is mounted through that device again, never a second one: two would be two
 filesystems writing the same blocks.
+
+**The Terminal app** is how chroots are used on the Kindle itself. Its home screen lists the
+chroots, the sessions open and dwindle's own prompt; a session is a tab, a grid above the
+keyboard. It imports `dwindle:chroot`, which nothing else does, as running anything in a
+chroot is as good as root: `LIST`, and `SPAWN`, which starts a chroot's shell, or dwindle's
+prompt over a raw pty in PID 1, and answers with the pty's master, sent alongside the answer
+(`FromHost::Descriptors`). PID 1 keeps nothing of a session: closing its tab closes the master
+and hangs it up, as the app ending does. The app gathers what a program writes for 40 ms,
+feeds it to `dwindle-term`'s `Term` (`xterm-256color`, with what its terminfo promises but
+wide characters and mouse reporting), and shows it with the grid widget, which draws again only
+the rows that changed and marks them as feedback, and resizes the pty as it fits above the
+keyboard.
 
 Root in a chroot is the Kindle's root, with every capability: what keeps it in there is only
 that its namespace holds nothing else. There's no PID namespace, so a chroot sees every process.

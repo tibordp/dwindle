@@ -586,7 +586,7 @@ mod tests {
     fn lay(e: Element<()>, w: i32, h: i32) -> Tree {
         let mut tree = Tree::new(&e);
         let mut fonts = Fonts::new();
-        let size = e.widget().layout(&mut tree, &mut LayoutCx { fonts: &mut fonts }, Constraints::tight(Size::new(w, h)));
+        let size = e.widget().layout(&mut tree, &mut LayoutCx { fonts: &mut fonts, covered: 0 }, Constraints::tight(Size::new(w, h)));
         tree.size = size;
         tree
     }

@@ -377,6 +377,10 @@ impl Tree {
 
 pub struct LayoutCx<'a> {
     pub fonts: &'a mut Fonts,
+    /// How much of the bottom of the screen something covers: the on-screen keyboard. A
+    /// widget that would rather fit above it than be scrolled or shifted into view, as a
+    /// terminal's grid would, can size itself by this.
+    pub covered: i32,
 }
 
 /// Lays out a child and records its size; the caller places it.
@@ -391,9 +395,19 @@ pub struct PaintCx<'a> {
     pub focus: Option<NodeId>,
     /// Focus moved by keyboard, so it shows (like CSS's `:focus-visible`).
     pub focus_visible: bool,
+    /// Areas marked while painting, in the frame's coordinates.
+    pub(crate) marks: Vec<(Rect, crate::compositor::Kind)>,
 }
 
 impl PaintCx<'_> {
+    /// What changed in `rect`, painted with `p`, is feedback, sent fast and cleaned up later,
+    /// as [`EventCx::feedback`] marks it, for a widget whose look changes with what it's
+    /// given rather than with an event: a terminal showing what a program writes. It only
+    /// counts when the whole frame is painted, which a change of props makes it.
+    pub fn feedback(&mut self, p: &Painter, rect: Rect) {
+        self.marks.push((p.to_surface(rect), crate::compositor::Kind::Feedback));
+    }
+
     pub fn shows_focus(&self, id: NodeId) -> bool {
         self.focus_visible && self.focus == Some(id)
     }

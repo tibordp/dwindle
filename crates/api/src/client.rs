@@ -36,6 +36,8 @@ pub struct Client {
     pub(crate) watching: AtomicBool,
     opened: Mutex<VecDeque<Opened>>,
     pub(crate) opened_ready: Notify,
+    /// Descriptors that came for a call's answer, until it's taken.
+    descriptors: Mutex<HashMap<CallId, Vec<OwnedFd>>>,
 }
 
 impl Client {
@@ -49,6 +51,7 @@ impl Client {
             watching: AtomicBool::new(false),
             opened: Mutex::default(),
             opened_ready: Notify::new(),
+            descriptors: Mutex::default(),
         })
     }
 
@@ -66,6 +69,9 @@ impl Client {
                 None => {}
             },
             FromHost::Notice(change) => drop(self.notices.send(change)),
+            FromHost::Descriptors { id } => {
+                self.descriptors.lock().unwrap_or_else(|e| e.into_inner()).insert(id, fds);
+            }
             FromHost::Opened { name } => {
                 if let Some(fd) = fds.pop() {
                     self.opened.lock().unwrap_or_else(|e| e.into_inner()).push_back(Opened { name, file: fd.into() });
@@ -105,6 +111,17 @@ impl Client {
         let (answer, answered) = oneshot::channel();
         let id = self.start(Waiter::Future(answer), interface, method, wire::to_bytes(args), fds);
         Pending { client: self.clone(), id, answered, done: false, result: PhantomData }
+    }
+
+    /// A call whose answer comes with descriptors, as a terminal's pty does: the answer, and
+    /// them.
+    pub async fn call_taking_fds<R: DeserializeOwned>(self: &Arc<Client>, interface: &str, method: u16, args: &impl Serialize) -> Result<(R, Vec<OwnedFd>), Error> {
+        let pending: Pending<R> = self.call_with_fds(interface, method, args, Vec::new());
+        let id = pending.id;
+        let answer = pending.await;
+        // They came before the answer, if they came at all.
+        let fds = self.descriptors.lock().unwrap_or_else(|e| e.into_inner()).remove(&id).unwrap_or_default();
+        answer.map(|r| (r, fds))
     }
 
     /// A new handle, for a call to make what it stands for.

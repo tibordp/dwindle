@@ -364,13 +364,91 @@ async fn follow(term: &mut impl Terminal) -> Ended {
     }
 }
 
+/// A session for an app's terminal, by `dwindle:chroot`: `session` on a new pty of `cols`
+/// by `rows` for a terminal of type `term`, and the pty's master, which is all there is of
+/// it here afterwards. A chroot's shell is spawned on the slave as `chroot run` would; dwindle's
+/// own prompt runs here, over the slave, until the master's closed.
+#[cfg(feature = "chroots")]
+pub async fn session(session: dwindle_api::chroot::Session, term: String, cols: u16, rows: u16) -> io::Result<std::os::fd::OwnedFd> {
+    use dwindle_api::chroot::Session;
+    let (master, slave) = crate::sys::pty::open(cols, rows)?;
+    match session {
+        Session::Chroot(name) => {
+            let streams = (slave.try_clone()?, slave.try_clone()?, slave);
+            tokio::task::spawn_blocking(move || crate::chroots::spawn(&name, &Who::Default, crate::chroots::What::Run(&[]), Some(&term), streams.0.into(), streams.1.into(), streams.2.into()))
+                .await
+                .unwrap_or_else(|e| Err(io::Error::other(e)))?;
+        }
+        Session::Prompt => {
+            crate::sys::pty::make_raw(&slave)?;
+            let flags = unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&slave), libc::F_GETFL) };
+            unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&slave), libc::F_SETFL, flags | libc::O_NONBLOCK) };
+            // A File, open until the AsyncFd's dropped, as `register` asks.
+            let tty = unsafe { tokio::io::unix::AsyncFd::register(slave) }.map_err(|e| e.into_parts().1)?;
+            tokio::spawn(async move {
+                let mut slave = Slave { tty, kind: term };
+                super::repl::serve(&mut slave).await;
+            });
+        }
+    }
+    Ok(master)
+}
+
+/// A pty's slave end as a session's terminal: dwindle's prompt in the terminal app. The
+/// window's size is whatever the master last set; changes to it aren't told.
+#[cfg(feature = "chroots")]
+struct Slave {
+    tty: tokio::io::unix::AsyncFd<std::fs::File>,
+    kind: String,
+}
+
+#[cfg(feature = "chroots")]
+impl Terminal for Slave {
+    async fn input(&mut self) -> Input {
+        use std::io::Read as _;
+        let mut buf = [0u8; 1024];
+        loop {
+            let Ok(mut ready) = self.tty.readable().await else { return Input::HungUp };
+            match ready.try_io(|tty| tty.get_ref().read(&mut buf)) {
+                Ok(Ok(n)) if n > 0 => return Input::Data(buf[..n].to_vec()),
+                // EIO: the master's closed.
+                Ok(_) => return Input::HungUp,
+                Err(_would_block) => {}
+            }
+        }
+    }
+
+    async fn output(&self, mut bytes: &[u8]) -> io::Result<()> {
+        use std::io::Write as _;
+        while !bytes.is_empty() {
+            let mut ready = self.tty.writable().await?;
+            if let Ok(written) = ready.try_io(|tty| tty.get_ref().write(bytes)) {
+                bytes = &bytes[written?..];
+            }
+        }
+        Ok(())
+    }
+
+    fn is_terminal(&self) -> bool {
+        true
+    }
+
+    fn kind(&self) -> &str {
+        &self.kind
+    }
+
+    fn size(&self) -> (u32, u32) {
+        let (cols, rows) = crate::sys::pty::size(self.tty.get_ref());
+        (u32::from(cols.max(1)), u32::from(rows.max(1)))
+    }
+}
+
 /// A program in a chroot, with the terminal.
 #[cfg(feature = "chroots")]
 mod program {
     use std::fs::File;
     use std::io;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::fd::{AsRawFd, OwnedFd};
     use std::process::Stdio;
 
     use tokio::io::unix::AsyncFd;
@@ -600,29 +678,12 @@ mod program {
         Ended::HungUp
     }
 
-    /// A new pty, the size given: its master, and its slave opened for the program.
-    fn open_pty(cols: u32, rows: u32) -> io::Result<(OwnedFd, File)> {
-        let check = |r: libc::c_int| if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r) };
-        let master = unsafe { OwnedFd::from_raw_fd(check(libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC))?) };
-        check(unsafe { libc::unlockpt(master.as_raw_fd()) })?;
-        let mut n: libc::c_uint = 0;
-        check(unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCGPTN, &mut n) })?;
-        resize(&master, cols, rows);
-        let slave = File::options().read(true).write(true).custom_flags(libc::O_NOCTTY).open(format!("/dev/pts/{n}"))?;
-        Ok((master, slave))
-    }
-
-    fn resize(master: &impl AsRawFd, cols: u32, rows: u32) {
-        let size = libc::winsize { ws_row: rows as u16, ws_col: cols as u16, ws_xpixel: 0, ws_ypixel: 0 };
-        unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ, &size) };
-    }
-
     /// On a pty whose master stays here: everything goes through it, keys included, so ^C is the
     /// program's. It's over when the program has ended and what it wrote has been sent; dropping the
     /// master then hangs up whatever it left behind. Hanging up does the same sooner.
     pub(super) async fn on_pty(term: &mut impl Terminal, name: String, who: Who, command: Vec<String>, typed: Vec<u8>) -> io::Result<Ended> {
         let (cols, rows) = term.size();
-        let (master, slave) = open_pty(cols, rows)?;
+        let (master, slave) = crate::sys::pty::open(cols as u16, rows as u16)?;
         let streams = [slave.try_clone()?.into(), slave.try_clone()?.into(), slave.into()];
         let running = spawn(name, who, Job::Run(command), Some(term.kind().to_owned()), streams).await?;
         let flags = unsafe { libc::fcntl(master.as_raw_fd(), libc::F_GETFL) };
@@ -661,7 +722,7 @@ mod program {
                 reaped = &mut ended => break reaped.map_or(1, exit_code),
                 input = term.input() => match input {
                     Input::Data(data) => pending.extend_from_slice(&data),
-                    Input::Resize { cols, rows } => resize(master.get_ref(), cols, rows),
+                    Input::Resize { cols, rows } => crate::sys::pty::resize(master.get_ref(), cols as u16, rows as u16),
                     Input::Signal(n) => {
                         // To what's in front on the terminal, as a key would.
                         let mut front: libc::pid_t = 0;

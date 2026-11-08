@@ -67,44 +67,23 @@ What there is, and how it works, is in [docs/architecture.md](docs/architecture.
 
 ## The terminal
 
-An app with control surfaces of its own (tabs, a home screen, settings) rather than a bare grid
-with a config file and a multiplexer. Portrait only.
+What there is is in [docs/architecture.md](docs/architecture.md#chroots): tabs of chroot shells
+and dwindle's prompt, over the terminal keyboard. Still to come, portrait only throughout:
 
-- **Privileged.** Running anything in a chroot is as good as root, whatever user it runs as:
-  root in there is the Kindle's, and setuid binaries and file capabilities work as anywhere. So
-  `dwindle:chroot`, the interface it uses, is an import like no other app's: the terminal has
-  it and is trusted for it, with nothing more guarding it, and no other app gets it by default.
-  It offers `list`, `create`, `import` and `export` with progress, `stop`, `remove`, and `spawn`.
-- **Sessions are the app's.** `spawn` has PID 1 start the program on a new pty, in a chroot as
-  `chroot run` does, or dwindle's own prompt (`repl::serve` over the slave), hand the app the
-  master by `SCM_RIGHTS`, and keep nothing. Closing a tab closes the master, which hangs the
-  session up; the app ending ends its sessions, as with any terminal emulator. So it keeps
-  running when it isn't in front. No exit status: reading the master just ends.
-- **`TERM=xterm-256color`**, with what `infocmp xterm-256color` promises as the list of what has
-  to work: the VT100 and VT220 core (scroll regions, inserting and deleting, attributes, line
-  drawing, cursor and keypad modes), the alternate screen, 256 colours and truecolour, bracketed
-  paste, function keys, titles (OSC 0/2, for tab names), and mouse reporting, which gives a tap
-  a meaning in `htop` or `mc`. Not sixel, Tektronix or xterm's window operations. `vte` parses;
-  the grid is ours. `vttest` and `esctest` run in a chroot.
-- **The home screen** lists the chroots: whether each is running, its processes and CPU time,
-  its image's size and default user. Tapping one opens a shell in it; from there it can be
-  stopped, exported to or imported from a file on the store, removed (its image too, if asked),
-  or have its settings changed: default user, writable, and the manifest as toggles. A new one
-  is a distro from a short list (Alpine stable and edge, from `latest-releases.yaml`, checked
-  against its SHA-256), a size, then create and import with progress, then asking for a user
-  to make with `adduser` as root and use by default.
-- **A session** is a tab strip (each tab's chroot and title, and the bell), the grid, and a slim
-  toolbar: the keyboard, Ctrl, Esc and Tab, font size, copy, paste, and a new tab, which can also
-  be dwindle's own prompt. The keyboard is the terminal layout under The keyboard.
-- **On e-ink:** what a program writes is gathered for 50-100 ms and drawn as one partial refresh
-  of the cells that changed. Typing and echo use the fast black-and-white waveform, and a clean
-  grey refresh takes the ghosting away once the screen's been still a moment. Colours are greys,
-  with bold; a "fast refresh" setting makes everything black and white, so that every refresh
-  can be the fast kind. The cursor is a block that doesn't blink. Scrollback is dragged; output
-  arriving meanwhile doesn't pull it to the end, a button does. Font size, by pinching or the
-  toolbar, resizes the pty.
-- **Its settings:** font size, scrollback length, fast refresh, and which chroot a new tab
-  opens in.
+- **Managing chroots from its home screen:** stopping one, exporting it to a file on the store
+  or importing one from there, removing it (its image too, if asked), and its settings: default
+  user, writable, and the manifest as toggles. A new one from a short list of distros (Alpine
+  stable and edge, from `latest-releases.yaml`, checked against its SHA-256), a size, create and
+  import with progress, then a user made with `adduser` as root and used by default.
+- **Its settings:** font size, scrollback length, black and white only for the fastest
+  refreshes (the grid has it, nothing sets it), and which chroot a new tab opens in. Font size
+  by pinching too.
+- **Mouse reporting,** so that a tap is a click in `htop` or `mc`.
+- **Wide characters** taking two cells, and italic slanted.
+- **The bell,** shown on its tab.
+- **Telling sessions from chroots** on the home screen, which can have the same name.
+- **An icon of its own**, by `scripts/icons.sh`; it borrows the server's.
+- **dwindle's prompt hearing the window change size**, which a chroot's shell does.
 
 ## The kernel
 

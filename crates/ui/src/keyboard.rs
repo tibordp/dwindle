@@ -4,7 +4,8 @@
 //!
 //! Keys invert while held and type on release, so sliding off cancels.
 //! Backspace repeats while held. Shift capitalizes the next letter, and a
-//! double tap locks it.
+//! double tap locks it. For a terminal there's a row more, with Esc, Tab,
+//! the arrows, and Ctrl and Alt, which go with the next key as Shift does.
 
 use std::any::Any;
 use std::time::Duration;
@@ -45,7 +46,11 @@ enum Page {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
     Char(char),
+    /// A key that types nothing: Esc, Tab, an arrow.
+    Press(Key),
     Shift,
+    Ctrl,
+    Alt,
     Backspace,
     Enter,
     Switch(Page),
@@ -78,6 +83,9 @@ struct State {
     shift: Shift,
     /// When Shift was last tapped, to tell a double tap.
     shift_at: Option<Duration>,
+    /// Ctrl and Alt, latched as Shift is, and when each was last tapped.
+    ctrl: (Shift, Option<Duration>),
+    alt: (Shift, Option<Duration>),
     /// The keys as laid out: where each is, and what it does.
     keys: Vec<(Rect, Action)>,
     /// The key under each finger that's down.
@@ -93,7 +101,30 @@ fn chars(s: &str) -> Row {
     s.chars().map(|c| (Action::Char(c), 1.0)).collect()
 }
 
+/// What a terminal has above the usual keys.
+fn terminal_row() -> Row {
+    vec![
+        (Action::Press(Key::Escape), 1.0),
+        (Action::Press(Key::Tab), 1.0),
+        (Action::Ctrl, 1.5),
+        (Action::Alt, 1.5),
+        (Action::Gap, 1.0),
+        (Action::Press(Key::Left), 1.0),
+        (Action::Press(Key::Down), 1.0),
+        (Action::Press(Key::Up), 1.0),
+        (Action::Press(Key::Right), 1.0),
+    ]
+}
+
 fn rows(purpose: Purpose, layer: Page) -> Vec<Row> {
+    let mut rows = usual_rows(purpose, layer);
+    if purpose == Purpose::Terminal {
+        rows.insert(0, terminal_row());
+    }
+    rows
+}
+
+fn usual_rows(purpose: Purpose, layer: Page) -> Vec<Row> {
     use Action::{Backspace, Char, Enter, Gap, Hide, Shift, Switch};
     if matches!(purpose, Purpose::Number | Purpose::Pin | Purpose::Address) {
         // A keypad, four keys wide. PINs are digits only, and addresses have a slash for the
@@ -197,6 +228,8 @@ impl Widget<Typed> for Keyboard {
             layer: Page::Letters,
             shift: Shift::Off,
             shift_at: None,
+            ctrl: (Shift::Off, None),
+            alt: (Shift::Off, None),
             keys: Vec::new(),
             held: Vec::new(),
             repeat: None,
@@ -211,6 +244,8 @@ impl Widget<Typed> for Keyboard {
             s.purpose = self.purpose;
             s.layer = Page::Letters;
             s.shift = Shift::Off;
+            s.ctrl = (Shift::Off, None);
+            s.alt = (Shift::Off, None);
             s.held.clear();
             s.repeat = None;
         }
@@ -226,6 +261,8 @@ impl Widget<Typed> for Keyboard {
             let pressed = s.held.iter().any(|&(_, k)| k == i);
             let lit = match action {
                 Action::Shift => s.shifted(),
+                Action::Ctrl => s.ctrl.0 != Shift::Off,
+                Action::Alt => s.alt.0 != Shift::Off,
                 _ => false,
             };
             let (fill, ink) = if pressed != lit { (theme::INK, theme::PAPER) } else { (theme::PAPER, theme::INK) };
@@ -239,6 +276,20 @@ impl Widget<Typed> for Keyboard {
                     let c = if s.shifted() { c.to_uppercase().next().unwrap_or(c) } else { c };
                     Some(label(&c.to_string(), TextStyle::new(crate::text::FontClass::Sans, theme::LARGE)))
                 }
+                Action::Ctrl => Some(label(if s.ctrl.0 == Shift::Locked { "CTRL" } else { "Ctrl" }, theme::body().bold())),
+                Action::Alt => Some(label(if s.alt.0 == Shift::Locked { "ALT" } else { "Alt" }, theme::body().bold())),
+                Action::Press(key) => Some(label(
+                    match key {
+                        Key::Escape => "Esc",
+                        Key::Tab => "Tab",
+                        Key::Left => "←",
+                        Key::Right => "→",
+                        Key::Up => "↑",
+                        Key::Down => "↓",
+                        _ => "",
+                    },
+                    TextStyle::new(crate::text::FontClass::Mono, theme::body().size).bold(),
+                )),
                 Action::Switch(Page::Symbols) => Some(label("?123", theme::body().bold())),
                 Action::Switch(Page::Letters) => Some(label("ABC", theme::body().bold())),
                 Action::Shift => {
@@ -329,11 +380,35 @@ fn act(s: &mut State, action: Action, bounds: Rect, cx: &mut EventCx<Typed>) {
     match action {
         Action::Char(c) => {
             let c = if s.shifted() { c.to_uppercase().next().unwrap_or(c) } else { c };
-            cx.publish(Typed::Key(KeyEvent::char(c)));
+            let mut key = KeyEvent::char(c);
+            key.modifiers.ctrl = s.ctrl.0 != Shift::Off;
+            key.modifiers.alt = s.alt.0 != Shift::Off;
+            cx.publish(Typed::Key(key));
             if s.shift == Shift::Once {
                 s.shift = Shift::Off;
                 cx.feedback(bounds);
             }
+            release_once(s, bounds, cx);
+        }
+        Action::Press(k) => {
+            let mut key = KeyEvent::press(k);
+            key.modifiers.ctrl = s.ctrl.0 != Shift::Off;
+            key.modifiers.alt = s.alt.0 != Shift::Off;
+            key.modifiers.shift = s.shifted();
+            cx.publish(Typed::Key(key));
+            release_once(s, bounds, cx);
+        }
+        Action::Ctrl | Action::Alt => {
+            let now = cx.now();
+            let latch = if action == Action::Ctrl { &mut s.ctrl } else { &mut s.alt };
+            let double = latch.1.is_some_and(|t| now.saturating_sub(t) < DOUBLE_TAP);
+            latch.0 = match latch.0 {
+                Shift::Off => Shift::Once,
+                Shift::Once if double => Shift::Locked,
+                Shift::Once | Shift::Locked => Shift::Off,
+            };
+            latch.1 = Some(now);
+            cx.feedback(bounds);
         }
         Action::Shift => {
             let now = cx.now();
@@ -357,6 +432,16 @@ fn act(s: &mut State, action: Action, bounds: Rect, cx: &mut EventCx<Typed>) {
         }
         Action::Hide => cx.publish(Typed::Hide),
         Action::Gap => {}
+    }
+}
+
+/// Ctrl and Alt held for one key let go after it.
+fn release_once(s: &mut State, bounds: Rect, cx: &mut EventCx<Typed>) {
+    for latch in [&mut s.ctrl, &mut s.alt] {
+        if latch.0 == Shift::Once {
+            latch.0 = Shift::Off;
+            cx.feedback(bounds);
+        }
     }
 }
 
@@ -535,5 +620,29 @@ mod tests {
             assert_eq!(kind, crate::compositor::Kind::Feedback);
             assert!(key.covers(&r), "{r:?} outside {key:?}");
         }
+    }
+
+    #[test]
+    fn a_terminal_gets_ctrl_alt_and_arrows_for_the_next_key_or_until_unlocked() {
+        let mut ui = kb(Purpose::Terminal);
+        let key = |a| at(Purpose::Terminal, Page::Letters, a);
+        let mods = |ui: &mut Ui<Typed>| -> Vec<(Key, bool, bool)> {
+            ui.output().into_iter().filter_map(|t| match t { Typed::Key(k) => Some((k.key, k.modifiers.ctrl, k.modifiers.alt)), _ => None }).collect()
+        };
+        // Once: Ctrl with the next key only.
+        tap(&mut ui, key(Action::Ctrl), ms(0));
+        tap(&mut ui, key(Action::Char('c')), ms(500));
+        tap(&mut ui, key(Action::Char('c')), ms(1000));
+        assert_eq!(mods(&mut ui), [(Key::Char('c'), true, false), (Key::Char('c'), false, false)]);
+        // Locked by a double tap: Alt with every key, the arrows too, until tapped again.
+        tap(&mut ui, key(Action::Alt), ms(2000));
+        tap(&mut ui, key(Action::Alt), ms(2100));
+        tap(&mut ui, key(Action::Press(Key::Left)), ms(2500));
+        tap(&mut ui, key(Action::Char('b')), ms(3000));
+        tap(&mut ui, key(Action::Alt), ms(4000));
+        tap(&mut ui, key(Action::Press(Key::Escape)), ms(4500));
+        assert_eq!(mods(&mut ui), [(Key::Left, false, true), (Key::Char('b'), false, true), (Key::Escape, false, false)]);
+        // Other fields have none of it.
+        assert!(!rows(Purpose::Text, Page::Letters).iter().flatten().any(|(a, _)| *a == Action::Ctrl));
     }
 }

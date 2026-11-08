@@ -10,6 +10,7 @@
 //! anywhere, even while painting; the rest are futures, and dropping one cancels the call.
 
 pub mod changes;
+pub mod chroot;
 pub mod client;
 pub mod clock;
 pub mod files;

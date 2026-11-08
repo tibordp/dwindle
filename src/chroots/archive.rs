@@ -149,7 +149,7 @@ fn make_node(header: &tar::Header, path: &Path) -> io::Result<()> {
     check(unsafe { libc::lchown(c.as_ptr(), header.uid()? as libc::uid_t, header.gid()? as libc::gid_t) })?;
     // After the owner, which clears setuid, and as the umask had no say.
     check(unsafe { libc::chmod(c.as_ptr(), mode) })?;
-    let when = libc::timespec { tv_sec: header.mtime()? as libc::time_t, tv_nsec: 0 };
+    let when = libc::timespec { tv_sec: header.mtime()? as _, tv_nsec: 0 };
     check(unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), [when, when].as_ptr(), libc::AT_SYMLINK_NOFOLLOW) })
 }
 

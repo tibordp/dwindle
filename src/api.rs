@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use dwindle_api::client::{self, Client};
 use dwindle_api::wire::{self, CallId, Error, FromHost, HandleId, ToHost, encode};
-use dwindle_api::{changes as api_changes, clock as api_clock, net as api_net, open as api_open, power as api_power, print as api_print, settings as api_settings, store as api_store, system as api_system};
+use dwindle_api::{chroot as api_chroot, changes as api_changes, clock as api_clock, net as api_net, open as api_open, power as api_power, print as api_print, settings as api_settings, store as api_store, system as api_system};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::io::AsyncWriteExt;
@@ -35,6 +35,8 @@ type Answer = Result<Vec<u8>, Error>;
 enum Outcome {
     Now(Answer),
     Later(Pin<Box<dyn Future<Output = Answer> + Send>>),
+    /// An answer that comes with descriptors, which go first.
+    WithFds(Pin<Box<dyn Future<Output = Result<(Vec<u8>, Vec<OwnedFd>), Error>> + Send>>),
 }
 
 /// One app's dealings with the system, or all those of the apps in this process.
@@ -116,6 +118,24 @@ impl Connection {
                 });
                 running.insert(id, task.abort_handle());
             }
+            Outcome::WithFds(future) => {
+                let me = self.me.clone();
+                let mut running = lock(&self.running);
+                let task = self.runtime.spawn(async move {
+                    let result = future.await;
+                    if let Some(me) = me.upgrade() {
+                        lock(&me.running).remove(&id);
+                        match result {
+                            Ok((answer, fds)) => {
+                                (me.send)(FromHost::Descriptors { id }, fds);
+                                me.reply(id, Ok(answer));
+                            }
+                            Err(e) => me.reply(id, Err(e)),
+                        }
+                    }
+                });
+                running.insert(id, task.abort_handle());
+            }
         }
     }
 
@@ -186,6 +206,23 @@ impl Connection {
                 Outcome::Later(Box::pin(async move {
                     let interface = net::online(within).await.map_err(|e| Error::Failed(e.to_string()))?;
                     answer(&interface)
+                }))
+            }
+            #[cfg(feature = "chroots")]
+            (api_chroot::NAME, api_chroot::LIST) => {
+                let listed: Vec<api_chroot::Chroot> = crate::chroots::all()
+                    .into_iter()
+                    .map(|c| api_chroot::Chroot { processes: crate::chroots::tasks(&c.name).len() as u32, name: c.name, image: c.image })
+                    .collect();
+                Outcome::Now(answer(&listed))
+            }
+            #[cfg(feature = "chroots")]
+            (api_chroot::NAME, api_chroot::SPAWN) => {
+                let (session, term, cols, rows): (api_chroot::Session, String, u16, u16) = args(bytes)?;
+                log!("api: {} starts a session: {session:?}", self.name);
+                Outcome::WithFds(Box::pin(async move {
+                    let master = crate::admin::terminal::session(session, term, cols, rows).await.map_err(|e| Error::Failed(e.to_string()))?;
+                    Ok((wire::to_bytes(&()), vec![master]))
                 }))
             }
             (api_store::NAME, api_store::PATH) => Outcome::Now(answer(&store::path().map(|p| p.to_string_lossy().into_owned()))),

@@ -9,6 +9,8 @@ pub mod kexec;
 pub mod log;
 pub mod looped;
 pub mod process;
+#[cfg(feature = "chroots")]
+pub mod pty;
 pub mod rng;
 pub mod udc;
 #[cfg(feature = "timezones")]

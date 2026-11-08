@@ -140,6 +140,19 @@ struct LayoutKey {
     max_lines: Option<usize>,
 }
 
+/// A cell of a monospace grid, in whole pixels: [`Fonts::cell`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cell {
+    pub width: i32,
+    pub height: i32,
+    /// From the cell's top.
+    pub baseline: i32,
+}
+
+fn mono_face() -> FontRef<'static> {
+    FontRef::from_index(FontClass::Mono.fonts()[0], 0).expect("the monospace face")
+}
+
 /// Layouts kept for reuse; dropped all at once when there are more.
 const LAYOUTS: usize = 512;
 
@@ -151,6 +164,8 @@ pub struct Fonts {
     scale: ScaleContext,
     glyphs: HashMap<GlyphKey, Glyph>,
     curve: [u8; 256],
+    /// The last [`Self::cell`] asked for, and its size: a terminal asks for every cell.
+    cell: Option<(u32, Cell)>,
 }
 
 impl Default for Fonts {
@@ -172,7 +187,7 @@ impl Fonts {
         for (i, c) in curve.iter_mut().enumerate() {
             *c = ((i as f32 / 255.0).powf(CONTRAST) * 255.0 + 0.5) as u8;
         }
-        Fonts { layouts: HashMap::new(), fcx, lcx: LayoutContext::new(), scale: ScaleContext::new(), glyphs: HashMap::new(), curve }
+        Fonts { layouts: HashMap::new(), fcx, lcx: LayoutContext::new(), scale: ScaleContext::new(), glyphs: HashMap::new(), curve, cell: None }
     }
 
     fn build(&mut self, spans: &[Span], width: Option<f32>) -> Layout<Grey> {
@@ -265,6 +280,64 @@ impl Fonts {
             }
         }
         best.unwrap_or_else(|| self.build(&ellipsized(spans, last.start), width))
+    }
+
+    /// The size of a cell of a monospace grid set in [`FontClass::Mono`] at `size` pixels per
+    /// em: the face's advance, and its line height, in whole pixels.
+    pub fn cell(&mut self, size: f32) -> Cell {
+        if let Some((at, cell)) = self.cell
+            && at == size.to_bits()
+        {
+            return cell;
+        }
+        let face = mono_face();
+        let metrics = face.metrics(&[]).scale(size);
+        let id = face.charmap().map('M');
+        let advance = face.glyph_metrics(&[]).scale(size).advance_width(id);
+        let ascent = metrics.ascent.ceil() as i32;
+        let height = ascent + metrics.descent.ceil() as i32 + metrics.leading.max(0.0).round() as i32;
+        let cell = Cell { width: advance.round().max(1.0) as i32, height, baseline: ascent };
+        self.cell = Some((size.to_bits(), cell));
+        cell
+    }
+
+    /// Paints `c` in a cell of a monospace grid ([`Self::cell`]) whose top-left corner is
+    /// `at`, from the glyph cache, without laying anything out: for a terminal, which draws
+    /// thousands. What the monospace face hasn't, the sans face draws if it has it.
+    pub fn draw_cell(&mut self, painter: &mut Painter, c: char, size: f32, bold: bool, grey: Grey, at: Point) {
+        if c == ' ' {
+            return;
+        }
+        let cell = self.cell(size);
+        let mut face = mono_face();
+        let mut id = face.charmap().map(c);
+        if id == 0 {
+            let sans = FontRef::from_index(FontClass::Sans.fonts()[0], 0).expect("the sans face");
+            let fallback = sans.charmap().map(c);
+            if fallback != 0 {
+                (face, id) = (sans, fallback);
+            }
+        }
+        let Fonts { scale, glyphs, curve, .. } = self;
+        let key = GlyphKey { font: face.data.as_ptr() as usize, index: 0, id: u32::from(id), size: size.to_bits(), embolden: bold, skew: 0 };
+        let glyph = glyphs.entry(key).or_insert_with(|| {
+            let mut scaler = scale.builder(face).size(size).hint(false).build();
+            let mut render = Render::new(&[Source::Outline]);
+            render.format(Format::Alpha);
+            if bold {
+                render.embolden(size / 40.0);
+            }
+            match render.render(&mut scaler, id) {
+                Some(image) => Glyph {
+                    left: image.placement.left,
+                    top: image.placement.top,
+                    width: image.placement.width as i32,
+                    coverage: image.data.iter().map(|&a| curve[a as usize]).collect(),
+                },
+                None => Glyph { left: 0, top: 0, width: 0, coverage: Vec::new() },
+            }
+        });
+        painter.mask(Point::new(at.x + glyph.left, at.y + cell.baseline - glyph.top), glyph.width, &glyph.coverage, grey);
     }
 
     /// Paints `text` with the top-left of its box at `at`. Baselines and

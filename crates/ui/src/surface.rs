@@ -201,6 +201,11 @@ pub struct Painter<'a> {
 }
 
 impl Painter<'_> {
+    /// `rect`, in this painter's coordinates, in the surface's.
+    pub fn to_surface(&self, rect: Rect) -> Rect {
+        rect.offset(self.origin.x, self.origin.y)
+    }
+
     /// A painter for a part of this one: coordinates start at `area`'s
     /// corner, and nothing outside it (or this one's clip) is touched.
     pub fn child(&mut self, area: Rect) -> Painter<'_> {

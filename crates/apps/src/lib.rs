@@ -9,6 +9,7 @@ pub mod paper;
 pub mod qr;
 pub mod sketch;
 pub mod snake;
+pub mod terminal;
 pub mod weather;
 pub mod widgets;
 

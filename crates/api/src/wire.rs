@@ -32,6 +32,8 @@ pub enum FromHost {
     Notice(Change),
     /// A file for this app, alongside.
     Opened { name: String },
+    /// Descriptors for call `id`'s answer, which comes next.
+    Descriptors { id: CallId },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -423,12 +423,12 @@ impl<O: 'static> Ui<O> {
         }
         self.dirty = false;
         let c = Constraints::tight(self.size);
-        let size = self.root.widget().layout(&mut self.tree, &mut LayoutCx { fonts: &mut self.fonts }, c);
+        let size = self.root.widget().layout(&mut self.tree, &mut LayoutCx { fonts: &mut self.fonts, covered: self.covered }, c);
         self.tree.size = size;
         if std::mem::take(&mut self.reveal) {
             self.bring_into_view();
         }
-        let hints = std::mem::take(&mut self.hints);
+        let mut hints = std::mem::take(&mut self.hints);
         let dialog = self.tree.dialog().map(|r| r.offset(0, -self.shift));
         let refresh = if dialog == self.dialog { None } else { dialog.into_iter().chain(self.dialog).reduce(|a, b| a.union(&b)) };
         self.dialog = dialog;
@@ -450,8 +450,9 @@ impl<O: 'static> Ui<O> {
             p.fill(theme::PAPER);
             {
                 let mut p = p.child(Rect::new(0, -self.shift, self.size.w, self.size.h));
-                let mut cx = PaintCx { fonts: &mut self.fonts, focus: self.focus, focus_visible: self.focus_visible };
+                let mut cx = PaintCx { fonts: &mut self.fonts, focus: self.focus, focus_visible: self.focus_visible, marks: Vec::new() };
                 self.root.widget().paint(&self.tree, &mut cx, &mut p);
+                hints.append(&mut cx.marks);
             }
             if let Some(menu) = &self.menu {
                 menu.paint(&mut self.fonts, &mut p);
@@ -529,7 +530,7 @@ impl<O: 'static> Ui<O> {
                     p.fill_rect(area, theme::PAPER);
                     {
                         let mut p = p.child(Rect::new(0, -self.shift, self.size.w, self.size.h));
-                        let mut cx = PaintCx { fonts: &mut self.fonts, focus: self.focus, focus_visible: self.focus_visible };
+                        let mut cx = PaintCx { fonts: &mut self.fonts, focus: self.focus, focus_visible: self.focus_visible, marks: Vec::new() };
                         self.root.widget().paint(&self.tree, &mut cx, &mut p);
                     }
                     if let Some(menu) = &self.menu {
