@@ -58,12 +58,6 @@ in any order, and being here doesn't mean it's decided.
 What there is, and how it works, is in [docs/architecture.md](docs/architecture.md#chroots). What's
 left of the foundation:
 
-- **A terminal, and streaming, over SSH.** SSH forwarding a terminal properly: what `pty-req`
-  says of the terminal and its size, `window-change` as `TIOCSWINSZ`, signals, and the exit
-  status. dwindle opens the master and gives the slave to the user, and the helper makes it the
-  controlling terminal of a new session; closing the master hangs the session up. Without a
-  terminal, `chroot run` gets SSH's stdin as it comes and sends what it writes as it's written,
-  rather than once it's ended. So `ssh -t kindle chroot run alpine` is a shell in Alpine.
 - **`chroot create NAME SIZE [IMAGE]`:** an empty ext3 image made with `crates/ext3`,
   `Chroots/NAME.ext3` on the store unless given a path, then the entry. Every block is written,
   as FAT has no sparse files: a gigabyte is a gigabyte written, about a minute, with progress.

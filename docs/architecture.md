@@ -188,7 +188,7 @@ empty in another process.
 | `changes.rs` | the notices |
 | `store.rs`, `usb.rs`, `usb/` | the user store, and what the USB port is |
 | `net/` | interfaces, DHCP both ways, Wi-Fi with its own WPA2, mDNS, SNTP, the resolver |
-| `admin/` | SSH and who may log in, the shell and its line editor, SFTP, the serial console |
+| `admin/` | SSH and who may log in, the shell, its line editor and the terminals it runs on, SFTP, the serial console |
 | `print/`, `vnc/` | a network printer and a VNC server (main build) |
 | `ui/` | the host around the compositor, the panel, touch, and `child`: apps in processes |
 | `api.rs` | PID 1's side of `dwindle-api` |
@@ -705,7 +705,11 @@ program:
   itself once nothing has it. The helper makes a mount namespace, mounts the image and the
   manifest on an empty directory under `/var/run/chroots`, and `pivot_root`s into it, leaving
   nothing of the Kindle's in there. On 3.0 the old root is taken off through a descriptor kept
-  from before, as `umount(".")` after a pivot reaches the new root.
+  from before, as `umount(".")` after a pivot reaches the new root. An ext3 image is mounted
+  `data=ordered,barrier=1`, where this kernel's default is neither: `writeback` can leave a file
+  written just before a reset holding what its blocks had before, and without barriers the
+  journal's order doesn't hold through a loop device, whose writes are only the image's pages
+  in the page cache until a flush, which it makes an `fsync` of the image.
 - **Any other** opens `/proc/PID/ns/mnt` of a process from the cgroup, and the helper `setns`es
   into it. The pid is checked to be in the cgroup still, after: one that came back as something
   else wouldn't be. Starts and joins are one at a time.
@@ -724,8 +728,21 @@ Root in a chroot is the Kindle's root, with every capability: what keeps it in t
 that its namespace holds nothing else. There's no PID namespace, so a chroot sees every process.
 Orphans come to PID 1 as any orphan does, and the reaper says nothing of them.
 
-`chroot run` takes no stdin, and gives back what the program wrote once it's ended:
-SSH only hands a command what it's sent once that's ended.
+**`chroot run` has the terminal** it's run from until the program's done, at dwindle's prompt
+or as SSH's command (see [Ways in](#ways-in)):
+
+- **On a terminal** (the prompt, the serial console, `ssh -t`), it's a pty whose master stays in
+  PID 1. The helper makes the slave the controlling terminal of a session of its own, owned by
+  the user and the group `tty`, so ^C reaches what's in front. `TERM` and the size are the
+  terminal's, and the size follows the client's window. It's over when the program has ended and
+  what it wrote has been sent; dropping the master then hangs up what it left behind.
+- **Without one**, it's three pipes, stdout and stderr going back as such as they're written,
+  and over until the program has ended and both have, as with OpenSSH: something it leaves in
+  the background with them open keeps it. As SSH's command, what the client sends is its stdin,
+  closed at EOF. At the prompt reading a pipe, what comes in is more lines for the prompt, so it
+  has no stdin.
+- Signals the client sends go to the program, or on a terminal to what's in front. Hanging up
+  sends it SIGHUP, or hangs up the terminal.
 
 ## Networking
 
@@ -792,11 +809,22 @@ forwards TCP tunnels, which is how VNC gets reached when it's set to listen loca
 
 **The shell** (`admin/shell.rs`) isn't a Unix shell. It's PID 1's own commands, run inside PID 1:
 `status`, `power`, `settings`, `services`, `wifi`, `usb`, `app`, `screen`, `log`, `dmesg`, `ps`,
-`ssh`, `install`, `arm`, `reboot` and so on. `repl.rs` gives it a line editor on a terminal, and takes
-lines from a pipe; `ssh host command` runs one. It knows nothing of how it's reached, so the
-serial console is the same shell. The exceptions are what needs the SSH channel itself: `log -f`,
-and `cat PATH`, which is sent as it's read, only as fast as the client takes it, so that a file can
-be any size. At a prompt, `cat` shows the first MiB.
+`ssh`, `install`, `arm`, `reboot` and so on. Most answer once they're done. `repl.rs` gives it a
+line editor on a terminal, and takes lines from a pipe; `ssh host command` runs one.
+
+**A session's terminal** (`admin/terminal.rs`) is an SSH channel or the serial tty: what comes
+in (keys or bytes, a new window size, a signal, EOF, hanging up), what goes out, and whether it's
+a terminal at all. Each SSH session is a task with its channel, running the prompt
+(`repl::serve`) or a command over it, and the serial console runs the same prompt over its tty,
+so the shell knows nothing of how it's reached. A command that needs the terminal for as long
+as it runs takes it over and gives it back: `chroot run` (see [Chroots](#chroots)), and `log -f`,
+the log as it's written until ^C or hanging up. Typed after such a line, on a terminal, is the
+program's; from a pipe, the lines after it wait for it. `cat PATH` as SSH's command is sent as
+it's read, only as fast as the client takes it, so that a file can be any size; at a prompt it
+shows the first MiB. On a terminal, what reads stdin asks for it instead: `wifi join` without a
+passphrase and `ssh password` a line that isn't shown (the password twice), `ssh add` and
+`clipboard -` lines until ^D, as a takeover too. `install`, which takes a binary, is SSH's command
+only.
 
 **SFTP** serves the whole filesystem as root, which is also how `scp` works. The root stays
 read-only, as remounting is for `install` and `arm`.

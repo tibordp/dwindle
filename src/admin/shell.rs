@@ -95,10 +95,10 @@ commands:
   screen sheet        open the system sheet, or close it
   screen tap X Y [MS] tap the screen there, as if with a finger, for MS ms
   clipboard [TEXT]    what's on the screen's clipboard, or put TEXT on it;
-                      with - it's taken from stdin
+                      with - it's taken from stdin, or typed, on a terminal
   stay [SECS]         disarm the dead-man timer, or arm it to reboot in SECS
   log [N]             last N lines of this boot's log (default 40)
-  log -f              follow the log (ssh kindle log -f)
+  log -f              follow the log, until ^C on a terminal
   dmesg               kernel log
   fetch URL           what's at an https:// URL (main build only)
   udc                 USB controller registers and queues
@@ -106,9 +106,10 @@ commands:
   wifi                Wi-Fi status and radio capabilities
   wifi scan           networks in range
   wifi join SSID [PASSPHRASE]
-                      remember SSID and join it; without PASSPHRASE it comes
-                      on stdin and stays out of sight and the log
-                      (read -s p; echo \"$p\" | ssh kindle wifi join SSID)
+                      remember SSID and join it; without PASSPHRASE it's asked
+                      for on a terminal, or comes on stdin, and stays out of
+                      sight and the log (read -s p; echo \"$p\" | ssh kindle
+                      wifi join SSID)
   wifi forget [SSID]  forget SSID, or every network, leaving it if joined
   wifi address SSID [auto | ADDRESS[/LENGTH] [ROUTER]]
                       how SSID gets its address, or have it ask for one by DHCP
@@ -142,15 +143,17 @@ commands:
 const HELP_SSH: &str = "  ssh                 who can log in over SSH: the keys, numbered, and whether
                       there's a password
   ssh add [github USER | store]
-                      let the keys on stdin log in (ssh kindle ssh add <
-                      ~/.ssh/id_ed25519.pub), or GitHub's for USER, or those in
+                      let the keys on stdin, or pasted on a terminal, log in
+                      (ssh kindle ssh add < ~/.ssh/id_ed25519.pub), or GitHub's
+                      for USER, or those in
                       *.pub and authorized_keys at the top of the user store
   ssh remove N|FINGERPRINT
                       stop a key logging in
   ssh password [PASSWORD]
                       have SSH take a password as well as keys, kept only as a
-                      hash; without PASSWORD it comes on stdin and stays out of
-                      sight (read -s p; echo \"$p\" | ssh kindle ssh password).
+                      hash; without PASSWORD it's asked for twice on a terminal,
+                      or comes on stdin, and stays out of sight (read -s p;
+                      echo \"$p\" | ssh kindle ssh password).
                       Any password will do, '' too. Wrong ones lock everyone out
                       for longer each time, up to a minute, so keys are better
   ssh password --off  only keys, again
@@ -182,9 +185,9 @@ const HELP_CHROOT: &str = "  chroot              each chroot: its image, and wha
                       a chroot from the ext3 or squashfs image at IMAGE, a whole path,
                       with the usual mounts (settings /chroots/NAME)
   chroot run NAME [-u USER | --root] [--] [CMD..]
-                      run CMD in it, or the user's shell, with nothing on its stdin,
-                      and say what it wrote once it's ended, and how; as the
-                      chroot's user unless told
+                      run CMD in it, or the user's shell, as the chroot's user unless
+                      told, with this terminal, or over ssh without one, with its
+                      stdin and output as they come
   chroot stop NAME    stop everything in it
   chroot remove NAME  forget a stopped chroot, keeping its image
 ";
@@ -403,6 +406,22 @@ fn loggable(line: &str, words: &[String]) -> String {
     shown.join(" ")
 }
 
+/// What to ask for at a terminal, for a command that reads stdin, rather than leaving someone
+/// to know to end it with ^D. Not `install`, which takes a binary.
+fn typed(line: &str, w: &[&str]) -> Option<super::terminal::Typed> {
+    use super::terminal::Typed;
+    let ask = |prompt, secret, twice| Some(Typed { line: line.to_owned(), prompt, secret, twice });
+    match w {
+        ["wifi", "join", _] => ask("passphrase: ", true, false),
+        #[cfg(feature = "persistence")]
+        ["ssh", "password"] => ask("password: ", true, true),
+        #[cfg(feature = "persistence")]
+        ["ssh", "add"] => ask("paste the keys, then ^D on a line of its own:\r\n", false, false),
+        ["clipboard", "-"] => ask("type what goes on the clipboard, then ^D on a line of its own:\r\n", false, false),
+        _ => None,
+    }
+}
+
 /// Whether a command reads stdin until EOF before it runs.
 pub fn wants_stdin(line: &str) -> bool {
     let words = words(line).unwrap_or_default();
@@ -439,9 +458,33 @@ pub fn wants_raw_stdout(line: &str) -> bool {
     words(line).is_ok_and(|w| w == ["screen", "dump"])
 }
 
-/// Whether a command streams the log instead of producing one output.
-pub fn wants_follow(line: &str) -> bool {
-    words(line).is_ok_and(|w| w == ["log", "-f"])
+/// A command that takes the terminal over for as long as it runs, rather than answering once
+/// it's done: see [`super::terminal`].
+/// On a terminal, that's also what reads stdin, which is asked for: see [`typed`], whose command
+/// is logged when it runs, as any is. The rest are logged here.
+pub fn takeover(line: &str, terminal: bool) -> Option<super::terminal::Takeover> {
+    use super::terminal::Takeover;
+    let words = words(line).ok()?;
+    let w: Vec<&str> = words.iter().map(String::as_str).collect();
+    if terminal && let Some(typed) = typed(line, &w) {
+        return Some(Takeover::Typed(typed));
+    }
+    let what = takes_over(&w)?;
+    log!("shell: {line}");
+    Some(what)
+}
+
+fn takes_over(w: &[&str]) -> Option<super::terminal::Takeover> {
+    use super::terminal::Takeover;
+    match w {
+        ["log", "-f"] => Some(Takeover::Follow),
+        #[cfg(feature = "chroots")]
+        ["chroot", "run", name, rest @ ..] => {
+            let (who, command) = run_args(rest);
+            Some(Takeover::Chroot { name: name.to_string(), who, command })
+        }
+        _ => None,
+    }
 }
 
 /// Runs `f` on the runtime's blocking threads: for commands that touch
@@ -771,7 +814,7 @@ fn power_command(args: &[&str]) -> Output {
 /// `ssh`: who can log in over SSH, and changing that.
 #[cfg(feature = "chroots")]
 async fn chroot_command(args: &[&str]) -> Output {
-    use crate::chroots::{self, Who};
+    use crate::chroots;
     let result = match args {
         [] => Ok(Output::ok(chroot_list())),
         ["add", name, image] => {
@@ -781,20 +824,23 @@ async fn chroot_command(args: &[&str]) -> Output {
         ["remove", name] => chroots::remove(name).map(|()| Output::ok(String::new())),
         ["stop", name] => {
             let name = name.to_string();
-            blocking(move || chroots::stop(&name)).await.map(|n| Output::ok(format!("stopped {n} processes\n")))
-        }
-        ["run", name, rest @ ..] => {
-            let (who, command) = match rest {
-                ["-u", user, command @ ..] => (Who::User(user.to_string()), command),
-                ["--root", command @ ..] => (Who::Root, command),
-                command => (Who::Default, command),
-            };
-            let command: Vec<String> = command.strip_prefix(&["--"]).unwrap_or(command).iter().map(|s| s.to_string()).collect();
-            chroot_run(name.to_string(), who, command).await
+            blocking(move || chroots::stop(&name)).await.map(|n| Output::ok(format!("stopped {n} {}\n", if n == 1 { "process" } else { "processes" })))
         }
         _ => return Output::err("usage: chroot [add NAME IMAGE | run NAME [-u USER | --root] [--] [CMD..] | stop NAME | remove NAME]\n".into()),
     };
     result.unwrap_or_else(|e| Output::err(format!("chroot: {e}\n")))
+}
+
+/// Whom `chroot run`'s words after the name ask for, and what to run.
+#[cfg(feature = "chroots")]
+fn run_args(rest: &[&str]) -> (crate::chroots::Who, Vec<String>) {
+    use crate::chroots::Who;
+    let (who, command) = match rest {
+        ["-u", user, command @ ..] => (Who::User(user.to_string()), command),
+        ["--root", command @ ..] => (Who::Root, command),
+        command => (Who::Default, command),
+    };
+    (who, command.strip_prefix(&["--"]).unwrap_or(command).iter().map(|s| s.to_string()).collect())
 }
 
 #[cfg(feature = "chroots")]
@@ -818,25 +864,6 @@ fn chroot_list() -> String {
         let _ = writeln!(out, "{}: {}{mode}\n  {state}", c.name, c.image);
     }
     out
-}
-
-/// Runs a command in a chroot, and says what it wrote, stdout and stderr together as they
-/// came, and how it ended. Its stdin is empty: SSH only gives a command what it's sent once
-/// that's ended, which would leave one typed at a terminal waiting.
-#[cfg(feature = "chroots")]
-async fn chroot_run(name: String, who: crate::chroots::Who, command: Vec<String>) -> std::io::Result<Output> {
-    use std::io::Read as _;
-    let (mut output, written) = std::io::pipe()?;
-    let both = written.try_clone()?;
-    let running = blocking(move || crate::chroots::spawn(&name, &who, &command, std::process::Stdio::null(), written.into(), both.into())).await?;
-    let bytes = blocking(move || {
-        let mut bytes = Vec::new();
-        output.read_to_end(&mut bytes).map(|_| bytes)
-    })
-    .await?;
-    let status = running.ended.await.map_err(std::io::Error::other)?.0;
-    let code = if libc::WIFEXITED(status) { libc::WEXITSTATUS(status) as u32 } else { 128 + libc::WTERMSIG(status) as u32 };
-    Ok(Output { bytes, status: code, after: After::Nothing })
 }
 
 #[cfg(feature = "persistence")]

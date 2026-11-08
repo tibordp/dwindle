@@ -10,3 +10,4 @@ pub mod repl;
 pub mod sftp;
 pub mod shell;
 pub mod ssh;
+pub mod terminal;

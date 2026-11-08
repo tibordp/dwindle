@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use tokio::io::unix::AsyncFd;
 
-use super::{repl, ssh};
+use super::repl;
+use super::terminal::{Input, Terminal};
 use crate::log;
 
 const TTY: &str = "/dev/ttyGS0";
@@ -65,25 +66,43 @@ async fn read(tty: &AsyncFd<File>, buf: &mut [u8]) -> io::Result<usize> {
     }
 }
 
-/// One session, until the user logs out or the computer goes.
+/// The tty, as a session's terminal. A serial line doesn't say how big the window at the other
+/// end is, nor what it is.
+struct Tty(AsyncFd<File>);
+
+impl Terminal for Tty {
+    async fn input(&mut self) -> Input {
+        let mut buf = [0u8; 512];
+        match read(&self.0, &mut buf).await {
+            Ok(n) if n > 0 => Input::Data(buf[..n].to_vec()),
+            _ => Input::HungUp,
+        }
+    }
+
+    async fn output(&self, bytes: &[u8]) -> io::Result<()> {
+        write_all(&self.0, bytes).await
+    }
+
+    fn is_terminal(&self) -> bool {
+        true
+    }
+
+    fn kind(&self) -> &str {
+        "vt100"
+    }
+
+    fn size(&self) -> (u32, u32) {
+        (80, 24)
+    }
+}
+
+/// One session, until the user logs out or the computer goes, which is an error, for a fresh
+/// tty.
 async fn session() -> io::Result<()> {
-    let tty = open().await?;
-    let mut term = repl::Session::new(true);
-    write_all(&tty, &term.greeting()).await?;
-    let mut buf = [0u8; 512];
-    loop {
-        let n = read(&tty, &mut buf).await?;
-        if n == 0 {
-            return Ok(());
-        }
-        let reply = term.feed(&buf[..n]).await;
-        write_all(&tty, &reply.output).await?;
-        for what in reply.after {
-            ssh::after(what);
-        }
-        if reply.done {
-            return Ok(());
-        }
+    let mut tty = Tty(open().await?);
+    match repl::serve(&mut tty).await {
+        Some(_) => Ok(()),
+        None => Err(io::Error::from_raw_os_error(libc::EIO)),
     }
 }
 

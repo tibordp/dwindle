@@ -39,6 +39,8 @@ struct Args {
     user: Option<String>,
     groups: Vec<u32>,
     env: Vec<String>,
+    /// Its standard streams are a terminal's, to be its controlling terminal.
+    terminal: bool,
     command: Vec<String>,
 }
 
@@ -66,6 +68,7 @@ fn parse(args: &[String]) -> Option<Args> {
             "--user" => parsed.user = Some(next()?),
             "--group" => parsed.groups.push(next()?.parse().ok()?),
             "--env" => parsed.env.push(next()?),
+            "--terminal" => parsed.terminal = true,
             "--" => {
                 parsed.command = it.cloned().collect();
                 break;
@@ -81,6 +84,11 @@ pub fn main(args: &[String]) -> ! {
     sys::log::to_stderr_only();
     unsafe { libc::fcntl(SAY, libc::F_SETFD, libc::FD_CLOEXEC) };
     let Some(args) = parse(args) else { fail("the helper was given what it doesn't understand") };
+    // A session of its own, with the terminal it was given as its controlling terminal, so
+    // that ^C reaches what's in front, and hanging up reaches everything.
+    if args.terminal && (unsafe { libc::setsid() } < 0 || unsafe { libc::ioctl(0, libc::TIOCSCTTY, 0) } != 0) {
+        fail(format!("taking its terminal: {}", io::Error::last_os_error()));
+    }
     // Opened while dwindle's paths can still be reached.
     let tasks = fs::OpenOptions::new().write(true).open(&args.tasks).unwrap_or_else(|e| fail(format!("{}: {e}", args.tasks)));
     match &args.start {
@@ -107,7 +115,13 @@ fn enter_new(start: &Start, mounts: &[[String; 4]]) -> io::Result<()> {
     }
     let root = Path::new(&start.staging);
     let flags = if start.readonly { libc::MS_RDONLY } else { 0 };
-    sys::mount(&start.device, &start.staging, &start.filesystem, flags, None).map_err(|e| context(&format!("mounting {}", start.device), e))?;
+    // Amazon's kernel has ext3 default to data=writeback, after which a reset can leave a file
+    // just written holding whatever was in its blocks before; ordered writes the data first.
+    // And with barriers off, as they are by default, nothing makes the journal's order hold:
+    // through a loop device, writes are only the image's pages in the page cache, written back
+    // in any order. A barrier is a flush, which the loop device makes an fsync of the image.
+    let options = (start.filesystem == "ext3").then_some("data=ordered,barrier=1");
+    sys::mount(&start.device, &start.staging, &start.filesystem, flags, options).map_err(|e| context(&format!("mounting {}", start.device), e))?;
     for [kind, source, target, readonly] in mounts {
         let at = root.join(target.trim_start_matches('/'));
         mount_one(kind, source, &at, readonly == "ro", !start.readonly).map_err(|e| context(&format!("{kind} on {target}"), e))?;
@@ -228,6 +242,15 @@ fn passwd(f: impl Fn(&User) -> bool) -> Option<User> {
     })
 }
 
+/// The number of the group called `name`.
+fn group_named(name: &str) -> Option<u32> {
+    let text = fs::read_to_string("/etc/group").ok()?;
+    text.lines().find_map(|line| {
+        let mut fields = line.split(':');
+        (fields.next()? == name).then(|| fields.nth(1)?.parse().ok())?
+    })
+}
+
 /// The groups `/etc/group` puts `user` in, besides their own.
 fn groups_of(user: &str) -> Vec<u32> {
     let text = fs::read_to_string("/etc/group").unwrap_or_default();
@@ -251,6 +274,14 @@ fn become_user(args: &Args) -> ! {
     groups.sort_unstable();
     groups.dedup();
     let _ = fs::write("/proc/self/oom_score_adj", "1000");
+    // The terminal is theirs, and the group tty's, as login gives it.
+    if args.terminal {
+        let tty = group_named("tty").unwrap_or(user.gid);
+        unsafe {
+            libc::fchown(0, user.uid, tty);
+            libc::fchmod(0, 0o620);
+        }
+    }
     unsafe {
         libc::setpriority(libc::PRIO_PROCESS, 0, NICE);
         if libc::setgroups(groups.len() as _, groups.as_ptr()) != 0 || libc::setgid(user.gid) != 0 || libc::setuid(user.uid) != 0 {

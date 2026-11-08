@@ -15,6 +15,7 @@ use russh::server::{Auth, ChannelOpenHandle, Msg, PublicKeyOffer, Server as _, S
 use russh::{Channel, ChannelId};
 
 use super::shell::{self, After};
+use super::terminal::{self, Ended, Pty};
 use super::{repl, sftp};
 use crate::power::{self, Needs};
 use crate::service::{self, Exit};
@@ -213,9 +214,8 @@ impl russh::server::Server for Server {
 const SEND_FILE_CHUNK: usize = 32 * 1024;
 
 enum Chan {
-    /// No request yet; whether a pty was asked for.
-    Idle { pty: bool },
-    Shell(repl::Session),
+    /// No request yet; the terminal, if one was asked for.
+    Idle { pty: Option<Pty> },
     Exec { command: String, stdin: Vec<u8> },
 }
 
@@ -261,39 +261,6 @@ pub(super) fn after(what: After) {
     }
 }
 
-/// `log -f`: the recent log, then every new line until the client hangs up.
-async fn follow(mut channel: Channel<Msg>) {
-    let mut lines = crate::sys::log::subscribe();
-    let mut backlog = crate::sys::log::recent(20).join("\n");
-    backlog.push('\n');
-    if channel.data_bytes(backlog.into_bytes()).await.is_err() {
-        return;
-    }
-    loop {
-        tokio::select! {
-            line = lines.recv() => match line {
-                Ok(line) => {
-                    if channel.data_bytes(line.as_bytes().to_vec()).await.is_err() {
-                        return;
-                    }
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                    let _ = channel.data_bytes(format!("[{n} lines dropped]\n").into_bytes()).await;
-                }
-                Err(_) => return,
-            },
-            // EOF only means the client has no stdin to send (ssh -n, or
-            // stdin from /dev/null); keep going until the channel closes.
-            msg = channel.wait() => match msg {
-                Some(russh::ChannelMsg::Close) | None => break,
-                _ => {}
-            },
-        }
-    }
-    let _ = channel.exit_status(0).await;
-    let _ = channel.close().await;
-}
-
 /// `cat PATH`: the file as it's read, only as fast as the client takes it, so
 /// that its size doesn't matter, until the end or the client hanging up.
 async fn send_file(channel: Channel<Msg>, path: String) {
@@ -326,23 +293,6 @@ async fn send_file(channel: Channel<Msg>, path: String) {
 }
 
 impl Client {
-    /// Sends what a shell session answered, and ends it if it's over.
-    fn answer(&mut self, channel: ChannelId, reply: repl::Reply, session: &mut Session) -> Result<(), russh::Error> {
-        if !reply.output.is_empty() {
-            session.data(channel, reply.output)?;
-        }
-        for what in reply.after {
-            after(what);
-        }
-        if reply.done {
-            self.channels.remove(&channel);
-            session.exit_status_request(channel, reply.status)?;
-            session.eof(channel)?;
-            session.close(channel)?;
-        }
-        Ok(())
-    }
-
     async fn finish_exec(&self, channel: ChannelId, command: &str, stdin: &[u8], session: &mut Session) -> Result<(), russh::Error> {
         let out = shell::run(command, stdin).await;
         session.data(channel, out.bytes)?;
@@ -390,7 +340,7 @@ impl russh::server::Handler for Client {
         reply: ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
-        self.channels.insert(channel.id(), Chan::Idle { pty: false });
+        self.channels.insert(channel.id(), Chan::Idle { pty: None });
         self.unclaimed.insert(channel.id(), channel);
         reply.accept().await;
         Ok(())
@@ -442,49 +392,72 @@ impl russh::server::Handler for Client {
     async fn pty_request(
         &mut self,
         channel: ChannelId,
-        _term: &str,
-        _cols: u32,
-        _rows: u32,
+        term: &str,
+        cols: u32,
+        rows: u32,
         _pix_width: u32,
         _pix_height: u32,
         _modes: &[(russh::Pty, u32)],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         if let Some(Chan::Idle { pty }) = self.channels.get_mut(&channel) {
-            *pty = true;
+            *pty = Some(Pty { term: term.to_owned(), cols, rows });
         }
         session.channel_success(channel)
     }
 
+    /// The shell's prompt, as a task with the channel, until it's over.
     async fn shell_request(&mut self, channel: ChannelId, session: &mut Session) -> Result<(), Self::Error> {
-        self.unclaimed.remove(&channel);
+        let handle = self.unclaimed.remove(&channel);
+        let pty = match self.channels.remove(&channel) {
+            Some(Chan::Idle { pty }) => pty,
+            _ => None,
+        };
         session.channel_success(channel)?;
         // Someone is typing: Wi-Fi power saving would add 100 ms to every key.
         self.hold.set(self.hold.needs() | Needs::LOW_LATENCY);
-        let pty = matches!(self.channels.get(&channel), Some(Chan::Idle { pty: true }));
-        let term = repl::Session::new(pty);
-        let greeting = term.greeting();
-        self.channels.insert(channel, Chan::Shell(term));
-        session.data(channel, greeting)
+        if let Some(handle) = handle {
+            tokio::spawn(async move {
+                let mut term = terminal::Ssh::new(handle, pty);
+                if let Some(status) = repl::serve(&mut term).await {
+                    term.finish(status).await;
+                }
+            });
+        }
+        Ok(())
     }
 
     async fn exec_request(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
         let command = String::from_utf8_lossy(data).into_owned();
         let handle = self.unclaimed.remove(&channel);
         session.channel_success(channel)?;
-        let pty = matches!(self.channels.get(&channel), Some(Chan::Idle { pty: true }));
+        let pty = matches!(self.channels.get(&channel), Some(Chan::Idle { pty: Some(_) }));
+        if let Some(what) = shell::takeover(&command, pty) {
+            let pty = match self.channels.remove(&channel) {
+                Some(Chan::Idle { pty }) => pty,
+                _ => None,
+            };
+            if pty.is_some() {
+                // Someone is typing, as at the prompt.
+                self.hold.set(self.hold.needs() | Needs::LOW_LATENCY);
+            }
+            if let Some(handle) = handle {
+                tokio::spawn(async move {
+                    let mut term = terminal::Ssh::new(handle, pty);
+                    // What the client sends is the program's.
+                    if let Ended::Status(status) = terminal::take_over(&mut term, what, Vec::new(), true).await {
+                        term.finish(status).await;
+                    }
+                });
+            }
+            return Ok(());
+        }
         if pty && shell::wants_raw_stdout(&command) {
             self.channels.remove(&channel);
             session.data(channel, format!("{command}: that's an image, for a file or a pipe: run it without a terminal\n").into_bytes())?;
             session.exit_status_request(channel, 1)?;
             session.eof(channel)?;
             session.close(channel)
-        } else if shell::wants_follow(&command) {
-            self.channels.remove(&channel);
-            if let Some(handle) = handle {
-                tokio::spawn(follow(handle));
-            }
-            Ok(())
         } else if let Some(path) = shell::file_to_send(&command) {
             self.channels.remove(&channel);
             log!("shell: {command}");
@@ -512,10 +485,6 @@ impl russh::server::Handler for Client {
                     stdin.extend_from_slice(data);
                 }
             }
-            Some(Chan::Shell(term)) => {
-                let reply = term.feed(data).await;
-                self.answer(channel, reply, session)?;
-            }
             _ => {}
         }
         Ok(())
@@ -540,10 +509,6 @@ impl russh::server::Handler for Client {
 
     async fn channel_eof(&mut self, channel: ChannelId, session: &mut Session) -> Result<(), Self::Error> {
         match self.channels.get_mut(&channel) {
-            Some(Chan::Shell(term)) => {
-                let reply = term.eof().await;
-                self.answer(channel, reply, session)?;
-            }
             Some(Chan::Exec { .. }) => {
                 if let Some(Chan::Exec { command, stdin }) = self.channels.remove(&channel) {
                     self.finish_exec(channel, &command, &stdin, session).await?;

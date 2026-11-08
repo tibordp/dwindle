@@ -299,9 +299,10 @@ fn localtime() -> io::Result<Option<String>> {
 }
 
 /// Starts `command` in the chroot, as `who`, with the given standard streams: with none, the
-/// user's shell, as a login shell. Starts the chroot first if nothing's running in it. Returns
-/// once it's running, or with what kept it from running.
-pub fn spawn(name: &str, who: &Who, command: &[String], stdin: Stdio, stdout: Stdio, stderr: Stdio) -> io::Result<process::Running> {
+/// user's shell, as a login shell. With a `terminal` type, the streams are a terminal's, which
+/// becomes the controlling terminal of a session of its own, and `TERM`. Starts the chroot first
+/// if nothing's running in it. Returns once it's running, or with what kept it from running.
+pub fn spawn(name: &str, who: &Who, command: &[String], terminal: Option<&str>, stdin: Stdio, stdout: Stdio, stderr: Stdio) -> io::Result<process::Running> {
     available()?;
     let chroot = get(name).ok_or_else(|| io::Error::other(format!("there's no chroot called {name}")))?;
     let _one_at_a_time = SPAWNING.lock().unwrap_or_else(|e| e.into_inner());
@@ -332,6 +333,13 @@ pub fn spawn(name: &str, who: &Who, command: &[String], stdin: Stdio, stdout: St
     }
     for e in env {
         args.extend(["--env".into(), e]);
+    }
+    if let Some(term) = terminal {
+        args.push("--terminal".into());
+        // A client with no TERM of its own sends none.
+        if !term.is_empty() {
+            args.extend(["--env".into(), format!("TERM={term}")]);
+        }
     }
     match who {
         Who::Root => args.push("--root".into()),
