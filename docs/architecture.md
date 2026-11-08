@@ -165,7 +165,7 @@ starts the service table, and the main thread parks for good.
  crates/sim           a Mac window that behaves like the panel; depends only on dwindle-ui
  crates/api           dwindle-api: what apps ask of the system, the wire format, HTTPS, rasters
  crates/apps          dwindle-apps: the apps in processes of their own
- crates/ext3          dwindle-ext3: makes an empty ext3 filesystem; std only, used by nothing yet
+ crates/ext3          dwindle-ext3: makes an empty ext3 filesystem, for chroot create; std only
  .  (src/)            dwindle: PID 1 and the binary
 
  dwindle ──► dwindle-apps ──► dwindle-api
@@ -724,6 +724,36 @@ all it had mounted, and the loop device lets go of the image. Nothing here notic
 `chroots::stop` freezes the cgroup, kills everything in it, thaws it, and waits for it to be
 empty and the image let go of. Every chroot is stopped so before a reboot or power off.
 
+**Making one, and moving its files,** is `chroot create`, `import` and `export`:
+
+- **`create NAME SIZE [IMAGE]`** writes an empty ext3 image with `crates/ext3`, in `Chroots/`
+  on the store unless given a path, and adds the chroot. Every block is written, as FAT has no
+  holes in files, so a gigabyte is about a minute, shown as it goes; on the store it's under
+  4 GiB, and there has to be room for it. It's in PID 1, and finishes if the client goes.
+- **`import NAME FROM`** unpacks a tar archive, gzipped or not, into the image: from a file, an
+  `https://` URL (`dwindle-api`'s `download`, which streams it, however big, as long as the
+  server keeps sending), or `-`, SSH's stdin. Owners, modes, times, links, device nodes and
+  named pipes are kept, and the extended attributes this kernel has (`user.`, `security.`, `trusted.`); others, as
+  macOS puts in its archives, are left out and named.
+- **`export NAME [PATH]`** writes its files as a gzipped tar archive, extended attributes
+  included, to a new file, or to stdout, which on a terminal it won't. A file with several names
+  goes in once, and its other names as hard links to it; device nodes and named pipes go in as
+  such; sockets are left out.
+
+The tar crate does most of it. Hard links, device nodes and named pipes are ours: it doesn't
+notice hard links when writing, names device nodes and pipes by their path on the Kindle when
+writing them, which it then refuses, and unpacks them as empty files.
+
+The helper does both of the last as root, run as for a program but not exec'ing: in a copy of
+the chroot's namespace with the manifest's mounts taken off, so that an archive reaches the image
+alone, never the store or `/dev`, and what the manifest hides is there to export. That leaves it
+no `/dev/urandom` either, which Rust's std falls back on for `HashMap`'s seed on a kernel
+without `getrandom`, so what runs in there doesn't use one. Joining the
+chroot passes over these helpers, which say what they are on their command line. An image some
+loop device has already, which an unpacking can leave mounted after the chroot's own namespace
+has gone, is mounted through that device again, never a second one: two would be two
+filesystems writing the same blocks.
+
 Root in a chroot is the Kindle's root, with every capability: what keeps it in there is only
 that its namespace holds nothing else. There's no PID namespace, so a chroot sees every process.
 Orphans come to PID 1 as any orphan does, and the reaper says nothing of them.
@@ -787,7 +817,9 @@ small, because it talks directly to netlink and ioctls.
   otherwise, whether the address is leased or fixed. A fixed address has none of its own, so
   with none set nothing can be looked up, and Settings says so.
 - **HTTPS** is rustls and webpki roots with hyper, in `dwindle-api`, one connection per request.
-  Certificates are checked against the clock, so a clock far enough off fails, saying so.
+  Certificates are checked against the clock, so a clock far enough off fails, saying so. `get`
+  takes at most 4 MiB in 30 s, into memory; `download` writes what comes to where it's told, of
+  any size, as long as the server doesn't go quiet for 30 s.
 
 Nothing on the network gets an answer while the system sleeps.
 

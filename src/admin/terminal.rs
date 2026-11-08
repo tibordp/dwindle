@@ -148,6 +148,15 @@ pub enum Takeover {
     /// `chroot run`.
     #[cfg(feature = "chroots")]
     Chroot { name: String, who: Who, command: Vec<String> },
+    /// `chroot create`: an image of so many bytes, where given or on the store.
+    #[cfg(feature = "chroots")]
+    ChrootCreate { name: String, bytes: u64, image: Option<String> },
+    /// `chroot import`: a tar archive from a file, an `https://` URL, or `-`, stdin.
+    #[cfg(feature = "chroots")]
+    ChrootImport { name: String, from: String },
+    /// `chroot export`: a gzipped tar archive, to a file, or without one, to stdout.
+    #[cfg(feature = "chroots")]
+    ChrootExport { name: String, to: Option<String> },
 }
 
 /// What to ask for, for a command that reads stdin.
@@ -177,11 +186,17 @@ pub async fn take_over(term: &mut impl Terminal, what: Takeover, typed: Vec<u8>,
         Takeover::Follow => follow(term).await,
         Takeover::Typed(typed_in) => run_typed(term, typed_in, typed).await,
         #[cfg(feature = "chroots")]
-        Takeover::Chroot { name, who, command } => {
-            let ended = if term.is_terminal() {
-                program::on_pty(term, name, who, command, typed).await
-            } else {
-                program::on_pipes(term, name, who, command, stdin).await
+        chroot => {
+            let ended = match chroot {
+                Takeover::Chroot { name, who, command } if term.is_terminal() => program::on_pty(term, name, who, command, typed).await,
+                Takeover::Chroot { name, who, command } => {
+                    let feed = if stdin { program::Feed::Client } else { program::Feed::Nothing };
+                    program::on_pipes(term, name, who, program::Job::Run(command), feed, program::Out::Client).await
+                }
+                Takeover::ChrootCreate { name, bytes, image } => program::create(term, name, bytes, image).await,
+                Takeover::ChrootImport { name, from } => program::import(term, name, from, stdin).await,
+                Takeover::ChrootExport { name, to } => program::export(term, name, to).await,
+                Takeover::Follow | Takeover::Typed(_) => unreachable!(),
             };
             match ended {
                 Ok(ended) => ended,
@@ -372,24 +387,79 @@ mod program {
         if libc::WIFEXITED(raw) { libc::WEXITSTATUS(raw) as u32 } else { 128 + libc::WTERMSIG(raw) as u32 }
     }
 
-    async fn spawn(name: String, who: Who, command: Vec<String>, terminal: Option<String>, streams: [Stdio; 3]) -> io::Result<process::Running> {
+    /// What the helper's to do, as [`chroots::What`] but its own.
+    pub(super) enum Job {
+        Run(Vec<String>),
+        Unpack,
+        Pack,
+    }
+
+    /// What a program without a terminal reads.
+    pub(super) enum Feed {
+        /// What the client sends, until its EOF.
+        Client,
+        Nothing,
+        File(File),
+        /// What's at an `https://` URL, as it comes.
+        Download(String),
+    }
+
+    /// Where what it writes to stdout goes. Its stderr goes to the client either way.
+    pub(super) enum Out {
+        Client,
+        File(File),
+    }
+
+    async fn spawn(name: String, who: Who, job: Job, terminal: Option<String>, streams: [Stdio; 3]) -> io::Result<process::Running> {
         tokio::task::spawn_blocking(move || {
             let [stdin, stdout, stderr] = streams;
-            chroots::spawn(&name, &who, &command, terminal.as_deref(), stdin, stdout, stderr)
+            let what = match &job {
+                Job::Run(command) => chroots::What::Run(command),
+                Job::Unpack => chroots::What::Unpack,
+                Job::Pack => chroots::What::Pack,
+            };
+            chroots::spawn(&name, &who, what, terminal.as_deref(), stdin, stdout, stderr)
         })
         .await
         .unwrap_or_else(|e| Err(io::Error::other(e)))
     }
 
-    /// Three pipes: stdin fed as it comes, if it's to be, and closed at EOF; stdout and stderr sent
-    /// until both have ended, and the program has, as OpenSSH does. Without stdin, nothing that
-    /// comes in is read, so the other end going is only seen once it's done.
-    pub(super) async fn on_pipes(term: &mut impl Terminal, name: String, who: Who, command: Vec<String>, stdin: bool) -> io::Result<Ended> {
+    /// What a program writes, for the terminal: on one, lines end in CRLF.
+    fn shown(term: &impl Terminal, bytes: &[u8]) -> Vec<u8> {
+        if !term.is_terminal() {
+            return bytes.to_vec();
+        }
+        let mut out = Vec::with_capacity(bytes.len());
+        for &b in bytes {
+            if b == b'\n' {
+                out.push(b'\r');
+            }
+            out.push(b);
+        }
+        out
+    }
+
+    /// Three pipes, or what stands in for them: stdin fed as it comes, and closed at EOF;
+    /// stdout and stderr sent until both have ended, and the program has, as OpenSSH does. With
+    /// nothing from the client for stdin, nothing that comes in is read, so the other end going is
+    /// only seen once it's done.
+    pub(super) async fn on_pipes(term: &mut impl Terminal, name: String, who: Who, job: Job, feed: Feed, out_to: Out) -> io::Result<Ended> {
         let (stdin_read, stdin_write) = io::pipe()?;
         let (out_read, out_write) = io::pipe()?;
         let (err_read, err_write) = io::pipe()?;
-        let program_stdin: Stdio = if stdin { stdin_read.into() } else { Stdio::null() };
-        let running = spawn(name, who, command, None, [program_stdin, out_write.into(), err_write.into()]).await?;
+        let from_client = matches!(feed, Feed::Client);
+        let (program_stdin, download): (Stdio, _) = match feed {
+            Feed::Client => (stdin_read.into(), None),
+            Feed::Nothing => (Stdio::null(), None),
+            Feed::File(file) => (file.into(), None),
+            Feed::Download(url) => (stdin_read.into(), Some(url)),
+        };
+        let is_download = download.is_some();
+        let (program_stdout, mut out_open): (Stdio, _) = match out_to {
+            Out::Client => (out_write.into(), true),
+            Out::File(file) => (file.into(), false),
+        };
+        let running = spawn(name, who, job, None, [program_stdin, program_stdout, err_write.into()]).await?;
         let mut feeding = pipe::Sender::from_owned_fd(OwnedFd::from(stdin_write))?;
         let mut out = pipe::Receiver::from_owned_fd(OwnedFd::from(out_read))?;
         let mut err = pipe::Receiver::from_owned_fd(OwnedFd::from(err_read))?;
@@ -397,29 +467,35 @@ mod program {
         let mut ended = running.ended;
         // Its own task, so that a program not reading doesn't hold the rest up.
         let (feed, mut fed) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-        let mut feed = stdin.then_some(feed);
-        tokio::spawn(async move {
-            while let Some(bytes) = fed.recv().await {
-                if feeding.write_all(&bytes).await.is_err() {
-                    break;
+        let mut feed = from_client.then_some(feed);
+        let downloading = tokio::spawn(async move {
+            match download {
+                Some(url) => dwindle_api::http::download(&url, &mut feeding).await.map(Some),
+                None => {
+                    while let Some(bytes) = fed.recv().await {
+                        if feeding.write_all(&bytes).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None)
                 }
             }
         });
-        let (mut out_open, mut err_open, mut status) = (true, true, None);
+        let (mut err_open, mut status) = (true, None);
         let (mut out_buf, mut err_buf) = (vec![0u8; 4096], vec![0u8; 4096]);
         while out_open || err_open || status.is_none() {
             tokio::select! {
                 read = out.read(&mut out_buf), if out_open => match read {
-                    Ok(n) if n > 0 => if term.output(&out_buf[..n]).await.is_err() { return Ok(hang_up(pid, status)) },
+                    Ok(n) if n > 0 => if term.output(&shown(term, &out_buf[..n])).await.is_err() { return Ok(hang_up(pid, status)) },
                     _ => out_open = false,
                 },
                 read = err.read(&mut err_buf), if err_open => match read {
-                    Ok(n) if n > 0 => if term.error(&err_buf[..n]).await.is_err() { return Ok(hang_up(pid, status)) },
+                    Ok(n) if n > 0 => if term.error(&shown(term, &err_buf[..n])).await.is_err() { return Ok(hang_up(pid, status)) },
                     _ => err_open = false,
                 },
                 reaped = &mut ended, if status.is_none() => status = Some(reaped.map_or(1, exit_code)),
                 // Without stdin, what comes in is the prompt's, and stays where it is for it.
-                input = term.input(), if stdin => match input {
+                input = term.input(), if from_client => match input {
                     Input::Data(data) => {
                         if let Some(feed) = &feed {
                             let _ = feed.send(data);
@@ -434,7 +510,87 @@ mod program {
                 },
             }
         }
+        // Feeding from the client ends with the program, whether the client's said EOF or not.
+        drop(feed);
+        if !downloading.is_finished() && !is_download {
+            downloading.abort();
+        }
+        // A download that failed is why, whatever the program made of what it got.
+        if is_download && let Ok(Err(e)) = downloading.await {
+            let eol = if term.is_terminal() { "\r\n" } else { "\n" };
+            return match term.error(format!("downloading: {e}{eol}").as_bytes()).await {
+                Ok(()) => Ok(Ended::Status(1)),
+                Err(_) => Ok(Ended::HungUp),
+            };
+        }
         Ok(Ended::Status(status.unwrap_or(1)))
+    }
+
+    /// `chroot create`: the image written with what's done shown as it goes, on a terminal as a
+    /// line that changes, else every quarter.
+    pub(super) async fn create(term: &mut impl Terminal, name: String, bytes: u64, image: Option<String>) -> io::Result<Ended> {
+        let _awake = crate::power::hold("chroot create").awake();
+        let (said, mut hear) = tokio::sync::mpsc::unbounded_channel::<(u64, u64)>();
+        let mut making = tokio::task::spawn_blocking(move || chroots::create(&name, bytes, image.as_deref(), |done, total| { let _ = said.send((done, total)); }));
+        let mut last = 0;
+        let made = loop {
+            tokio::select! {
+                made = &mut making => break made.unwrap_or_else(|e| Err(io::Error::other(e))),
+                Some((done, total)) = hear.recv() => {
+                    let (done_mib, total_mib) = (done >> 20, total >> 20);
+                    let line = if term.is_terminal() {
+                        Some(format!("\rwriting the image: {done_mib} of {total_mib} MiB"))
+                    } else {
+                        let quarter = done * 4 / total.max(1);
+                        (quarter > last).then(|| { last = quarter; format!("writing the image: {done_mib} of {total_mib} MiB\n") })
+                    };
+                    if let Some(line) = line && term.output(line.as_bytes()).await.is_err() {
+                        // It carries on: a half-made image is worse than an unwatched one.
+                        let _ = making.await;
+                        return Ok(Ended::HungUp);
+                    }
+                }
+            }
+        };
+        let eol = if term.is_terminal() { "\r\n" } else { "\n" };
+        let path = made?;
+        let start = if term.is_terminal() { eol } else { "" };
+        let said = format!("{start}made {path}, as the chroot it is now: chroot import it, or chroot run it{eol}");
+        Ok(if term.output(said.as_bytes()).await.is_ok() { Ended::Status(0) } else { Ended::HungUp })
+    }
+
+    /// `chroot import`: the archive unpacked by the helper, from a file, a download, or what the
+    /// client sends, which it can only as SSH's command.
+    pub(super) async fn import(term: &mut impl Terminal, name: String, from: String, stdin: bool) -> io::Result<Ended> {
+        let _awake = crate::power::hold("chroot import").awake();
+        let feed = if from == "-" {
+            if term.is_terminal() || !stdin {
+                return Err(io::Error::other(format!("an archive on stdin comes from a pipe: ssh kindle chroot import {name} - < root.tar.gz")));
+            }
+            Feed::Client
+        } else if from.starts_with("https://") {
+            Feed::Download(from)
+        } else if from.starts_with('/') {
+            Feed::File(File::open(&from).map_err(|e| io::Error::new(e.kind(), format!("{from}: {e}")))?)
+        } else {
+            return Err(io::Error::other("an archive is a whole path, from /, an https:// URL, or - for stdin"));
+        };
+        on_pipes(term, name, Who::Root, Job::Unpack, feed, Out::Client).await
+    }
+
+    /// `chroot export`: the image packed by the helper, into a new file or to the client, which
+    /// can only take it in a file or a pipe.
+    pub(super) async fn export(term: &mut impl Terminal, name: String, to: Option<String>) -> io::Result<Ended> {
+        let _awake = crate::power::hold("chroot export").awake();
+        let out = match to {
+            Some(path) if path.starts_with('/') => Out::File(File::create_new(&path).map_err(|e| io::Error::new(e.kind(), format!("{path}: {e}")))?),
+            Some(_) => return Err(io::Error::other("the archive goes to a whole path, from /")),
+            None if term.is_terminal() => {
+                return Err(io::Error::other(format!("that's an archive, for a file or a pipe: chroot export {name} PATH, or ssh kindle chroot export {name} > root.tar.gz")));
+            }
+            None => Out::Client,
+        };
+        on_pipes(term, name, Who::Root, Job::Pack, Feed::Nothing, out).await
     }
 
     fn hang_up(pid: i32, status: Option<u32>) -> Ended {
@@ -468,7 +624,7 @@ mod program {
         let (cols, rows) = term.size();
         let (master, slave) = open_pty(cols, rows)?;
         let streams = [slave.try_clone()?.into(), slave.try_clone()?.into(), slave.into()];
-        let running = spawn(name, who, command, Some(term.kind().to_owned()), streams).await?;
+        let running = spawn(name, who, Job::Run(command), Some(term.kind().to_owned()), streams).await?;
         let flags = unsafe { libc::fcntl(master.as_raw_fd(), libc::F_GETFL) };
         unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) };
         // An OwnedFd, open until the AsyncFd's dropped, as `register` asks.

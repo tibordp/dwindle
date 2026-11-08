@@ -4,7 +4,9 @@
 //! the clock, so a clock far enough off fails here, saying so.
 //!
 //! Dropping the future drops the connection, so an app that goes away takes its
-//! requests with it. What a server sends is limited in time and size.
+//! requests with it. What a server sends is limited in time and size, but for
+//! [`download`], which writes it out as it comes and only minds the server going
+//! quiet.
 
 use std::io;
 use std::net::SocketAddr;
@@ -16,6 +18,7 @@ use hyper::Request;
 use hyper::body::Bytes;
 use hyper::header::{ACCEPT, CONNECTION, HOST, LOCATION, USER_AGENT};
 use hyper_util::rt::TokioIo;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::pki_types::ServerName;
@@ -33,6 +36,10 @@ const TRIES: usize = 3;
 const REDIRECTS: usize = 5;
 /// The most a response may be; memory is what it would otherwise cost.
 const MOST: usize = 4 << 20;
+/// A download, however big, as long as the server keeps sending.
+const DOWNLOAD_WITHIN: Duration = Duration::from_secs(60 * 60);
+/// How long a server may say nothing in the middle of a response.
+const QUIET_WITHIN: Duration = Duration::from_secs(30);
 const AGENT: &str = concat!("dwindle/", env!("CARGO_PKG_VERSION"));
 
 static TLS: LazyLock<TlsConnector> = LazyLock::new(|| {
@@ -71,6 +78,26 @@ pub async fn get(url: &str) -> io::Result<Response> {
     })
     .await
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the server took too long"))?
+}
+
+/// Fetches `url`, as [`get`] does, writing what the server sends to `to` as it comes, however
+/// much there is. Returns how many bytes that was. A status other than success is an error,
+/// and nothing is written.
+pub async fn download(url: &str, to: &mut (dyn AsyncWrite + Unpin + Send)) -> io::Result<u64> {
+    let _awake = power::hold("download").awake().low_latency().at_most(DOWNLOAD_WITHIN);
+    tokio::time::timeout(NETWORK_WITHIN, net::online(NETWORK_WITHIN))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "there's no network"))?
+        .map_err(io::Error::other)?;
+    let mut url = Url::parse(url)?;
+    for _ in 0..=REDIRECTS {
+        let (response, location, written) = fetch(&url, Some(&mut *to)).await?;
+        match location.filter(|_| matches!(response.status, 301 | 302 | 303 | 307 | 308)) {
+            Some(location) => url = url.join(&location)?,
+            None => return response.ok().map(|_| written),
+        }
+    }
+    Err(io::Error::other("too many redirects"))
 }
 
 /// `text` as it can go in a URL's query.
@@ -145,7 +172,7 @@ impl Url {
 async fn follow(url: &str) -> io::Result<Response> {
     let mut url = Url::parse(url)?;
     for _ in 0..=REDIRECTS {
-        let (response, location) = fetch(&url).await?;
+        let (response, location, _) = fetch(&url, None).await?;
         match location.filter(|_| matches!(response.status, 301 | 302 | 303 | 307 | 308)) {
             Some(location) => url = url.join(&location)?,
             None => return Ok(response),
@@ -179,8 +206,10 @@ async fn connect(url: &Url) -> io::Result<TcpStream> {
     Err(last)
 }
 
-/// One request on one connection: the response, and where it redirects to if it does.
-async fn fetch(url: &Url) -> io::Result<(Response, Option<String>)> {
+/// One request on one connection: the response, where it redirects to if it does, and how
+/// much was written to `to`. A successful response's body goes there as it comes, if there's
+/// somewhere, rather than in the response.
+async fn fetch(url: &Url, mut to: Option<&mut (dyn AsyncWrite + Unpin + Send)>) -> io::Result<(Response, Option<String>, u64)> {
     let name = ServerName::try_from(url.host.clone()).map_err(|_| invalid(format!("{} isn't a host name", url.host)))?;
     let tcp = connect(url).await?;
     let tls = TLS.connect(name, tcp).await?;
@@ -197,15 +226,28 @@ async fn fetch(url: &Url) -> io::Result<(Response, Option<String>)> {
         let status = response.status().as_u16();
         let location = response.headers().get(LOCATION).and_then(|l| l.to_str().ok()).map(str::to_owned);
         let mut body = Vec::new();
-        while let Some(frame) = response.body_mut().frame().await {
-            if let Some(data) = frame.map_err(io::Error::other)?.data_ref() {
-                if body.len() + data.len() > MOST {
-                    return Err(io::Error::other(format!("the response is over {MOST} bytes")));
+        let mut written = 0u64;
+        let to = to.as_deref_mut().filter(|_| (200..300).contains(&status));
+        let mut to = to;
+        loop {
+            let frame = tokio::time::timeout(QUIET_WITHIN, response.body_mut().frame())
+                .await
+                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the server stopped sending"))?;
+            let Some(frame) = frame else { break };
+            let Some(data) = frame.map_err(io::Error::other)?.data_ref().cloned() else { continue };
+            match &mut to {
+                Some(to) => {
+                    to.write_all(&data).await?;
+                    written += data.len() as u64;
                 }
-                body.extend_from_slice(data);
+                None if body.len() + data.len() > MOST => return Err(io::Error::other(format!("the response is over {MOST} bytes"))),
+                None => body.extend_from_slice(&data),
             }
         }
-        Ok((Response { status, body }, location))
+        if let Some(to) = &mut to {
+            to.flush().await?;
+        }
+        Ok((Response { status, body }, location, written))
     };
     // Together, so that dropping this drops the connection too. Reading the body is
     // what drives it, and it ends once the sender and the body are gone.

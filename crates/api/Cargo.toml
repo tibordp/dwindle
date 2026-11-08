@@ -21,7 +21,7 @@ tokio = { version = "1", features = ["macros", "rt", "sync"] }
 
 [features]
 # Fetching over HTTPS, in whichever process asks.
-https = ["dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:tokio-rustls", "dep:webpki-roots", "tokio/macros", "tokio/net", "tokio/time", "tokio/rt"]
+https = ["dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:tokio-rustls", "dep:webpki-roots", "tokio/macros", "tokio/net", "tokio/time", "tokio/rt", "tokio/io-util"]
 # Reading what's been printed.
 print = ["dep:flate2"]
 # A host that answers what can be answered, for tests of what uses this.

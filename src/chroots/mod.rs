@@ -12,6 +12,7 @@
 //! This needs our kernel, with cgroups and `setns` for mount namespaces: see
 //! `modules/README.md`. The setting up in the new process is [`helper`]'s.
 
+mod archive;
 pub mod helper;
 
 use std::fs::{self, File};
@@ -61,6 +62,17 @@ pub struct Mount {
     pub source: String,
     pub target: String,
     pub readonly: bool,
+}
+
+/// What the helper does in the chroot, as root for all but running a program.
+#[derive(Clone, Copy, Debug)]
+pub enum What<'a> {
+    /// Runs this, or with nothing, the user's shell.
+    Run(&'a [String]),
+    /// Unpacks the tar archive, gzipped or not, on its stdin into the image.
+    Unpack,
+    /// Writes the image as a gzipped tar archive to its stdout.
+    Pack,
 }
 
 /// Whom a program runs as.
@@ -298,11 +310,12 @@ fn localtime() -> io::Result<Option<String>> {
     Ok(Some("UTC0".into()))
 }
 
-/// Starts `command` in the chroot, as `who`, with the given standard streams: with none, the
-/// user's shell, as a login shell. With a `terminal` type, the streams are a terminal's, which
-/// becomes the controlling terminal of a session of its own, and `TERM`. Starts the chroot first
-/// if nothing's running in it. Returns once it's running, or with what kept it from running.
-pub fn spawn(name: &str, who: &Who, command: &[String], terminal: Option<&str>, stdin: Stdio, stdout: Stdio, stderr: Stdio) -> io::Result<process::Running> {
+/// Starts what's asked in the chroot, with the given standard streams. A program runs as `who`,
+/// with no command the user's shell, as a login shell; with a `terminal` type, the streams are
+/// a terminal's, which becomes the controlling terminal of a session of its own, and `TERM`.
+/// Unpacking and packing are root's, on the image alone: see [`helper`]. Starts the chroot
+/// first if nothing's running in it. Returns once it's under way, or with what kept it from it.
+pub fn spawn(name: &str, who: &Who, what: What, terminal: Option<&str>, stdin: Stdio, stdout: Stdio, stderr: Stdio) -> io::Result<process::Running> {
     available()?;
     let chroot = get(name).ok_or_else(|| io::Error::other(format!("there's no chroot called {name}")))?;
     let _one_at_a_time = SPAWNING.lock().unwrap_or_else(|e| e.into_inner());
@@ -341,7 +354,15 @@ pub fn spawn(name: &str, who: &Who, command: &[String], terminal: Option<&str>, 
             args.extend(["--env".into(), format!("TERM={term}")]);
         }
     }
+    let command = match what {
+        What::Run(command) => command,
+        What::Unpack | What::Pack => {
+            args.push((if matches!(what, What::Unpack) { JOB_UNPACK } else { JOB_PACK }).into());
+            &[]
+        }
+    };
     match who {
+        _ if !matches!(what, What::Run(_)) => args.push("--root".into()),
         Who::Root => args.push("--root".into()),
         Who::User(user) => args.extend(["--user".into(), user.clone()]),
         Who::Default if chroot.user.is_empty() => args.push("--root".into()),
@@ -397,12 +418,22 @@ fn pass(fds: &[(RawFd, RawFd)]) -> io::Result<()> {
     Ok(())
 }
 
+/// How a helper unpacking or packing says so, on its command line, which is still its own: it
+/// doesn't exec. Its namespace is a copy without the manifest, not the chroot's to join.
+const JOB_UNPACK: &str = "--unpack";
+const JOB_PACK: &str = "--pack";
+
+fn is_job(pid: u32) -> bool {
+    fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| line.split(|b| *b == 0).any(|arg| arg == JOB_UNPACK.as_bytes() || arg == JOB_PACK.as_bytes()))
+}
+
 /// The mount namespace of a process in the chroot, if there's one. A pid that's still in the
 /// cgroup after its namespace was opened was that process all along: one that ended and came
 /// back as something else wouldn't be in there.
 fn joinable(name: &str) -> Option<File> {
     for pid in tasks(name) {
-        if let Ok(namespace) = File::open(format!("/proc/{pid}/ns/mnt"))
+        if !is_job(pid)
+            && let Ok(namespace) = File::open(format!("/proc/{pid}/ns/mnt"))
             && tasks(name).contains(&pid)
         {
             return Some(namespace);
@@ -412,7 +443,10 @@ fn joinable(name: &str) -> Option<File> {
 }
 
 /// Points a free loop device at the chroot's image, to let go of it by itself once nothing
-/// has it, and says what's on it.
+/// has it, and says what's on it. If one has it already, mounted by something that isn't the
+/// chroot's namespace (an unpacking, or a file still open in there), it's that one: two
+/// devices on the one image would be two filesystems writing the same blocks. Holding it open
+/// keeps it from letting go before the helper's mounted it.
 fn attach(chroot: &Chroot) -> io::Result<(&'static str, Filesystem, bool, File)> {
     if chroot.image.starts_with("/var/run/store/") && store::path().is_none() {
         return Err(io::Error::other("its image is on the user store, which a computer has now"));
@@ -420,6 +454,12 @@ fn attach(chroot: &Chroot) -> io::Result<(&'static str, Filesystem, bool, File)>
     let probe = File::open(&chroot.image).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", chroot.image)))?;
     let kind = Filesystem::of(&probe).map_err(|e| io::Error::other(format!("{}: {e}", chroot.image)))?;
     let readonly = !chroot.writable || kind == Filesystem::Squashfs;
+    if let Some(device) = loop_of(&chroot.image) {
+        let looped = File::options().read(true).write(!readonly).open(device)?;
+        if loop_of(&chroot.image) == Some(device) {
+            return Ok((device, kind, readonly, looped));
+        }
+    }
     let backing = File::options().read(true).write(!readonly).open(&chroot.image)?;
     let device = LOOPS
         .into_iter()
@@ -427,6 +467,72 @@ fn attach(chroot: &Chroot) -> io::Result<(&'static str, Filesystem, bool, File)>
         .ok_or_else(|| io::Error::other("every loop device is taken: seven chroots are running"))?;
     let looped = looped::attach(device, &backing, 0, 0, looped::AUTOCLEAR, &chroot.image)?;
     Ok((device, kind, readonly, looped))
+}
+
+/// The biggest image FAT can hold, a byte under 4 GiB, in whole blocks.
+const FAT_MOST: u64 = (4 << 30) - dwindle_ext3::BLOCK as u64;
+
+/// Where `chroot create` puts an image it isn't told where to put.
+fn usual_image(name: &str) -> io::Result<std::path::PathBuf> {
+    let store = store::path().ok_or_else(|| io::Error::other("the user store isn't here, as a computer has it: give the image a path"))?;
+    Ok(store.join("Chroots").join(format!("{name}.ext3")))
+}
+
+/// Makes an empty ext3 image of `bytes` at `image`, or in `Chroots/` on the store, telling
+/// `progress` how many bytes are written as it goes, and adds a chroot for it. Every block is
+/// written, for FAT, which has no holes in files. A half-made image is removed.
+pub fn create(name: &str, bytes: u64, image: Option<&str>, mut progress: impl FnMut(u64, u64)) -> io::Result<String> {
+    if !valid_name(name) {
+        return Err(io::Error::other(format!("{name:?} can't be a chroot's name: letters, digits, -, _ and . only")));
+    }
+    if get(name).is_some() {
+        return Err(io::Error::other(format!("there's a chroot called {name} already")));
+    }
+    let path = match image {
+        Some(path) if path.starts_with('/') => std::path::PathBuf::from(path),
+        Some(_) => return Err(io::Error::other("the image is given by its whole path, from /")),
+        None => usual_image(name)?,
+    };
+    if path.starts_with("/var/run/store") && bytes > FAT_MOST {
+        return Err(io::Error::other("the store is FAT, which can't hold a file of 4 GiB or more"));
+    }
+    let mut label = name.to_owned();
+    label.truncate(16);
+    let (mut uuid, mut hash_seed) = ([0u8; 16], [0u8; 16]);
+    sys::rng::read_urandom(&mut uuid)?;
+    sys::rng::read_urandom(&mut hash_seed)?;
+    // A version 4 UUID, as mke2fs makes.
+    uuid[6] = (uuid[6] & 0x0f) | 0x40;
+    uuid[8] = (uuid[8] & 0x3f) | 0x80;
+    let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as u32);
+    let layout = dwindle_ext3::Layout::new(bytes, &dwindle_ext3::Options { label, uuid, hash_seed, time }).map_err(io::Error::other)?;
+    let parent = path.parent().ok_or_else(|| io::Error::other("that's not a file's path"))?;
+    fs::create_dir_all(parent)?;
+    let free = free_bytes(parent)?;
+    if layout.bytes() > free {
+        return Err(io::Error::other(format!("{} has {} MiB free, and the image is {} MiB", parent.display(), free >> 20, layout.bytes() >> 20)));
+    }
+    let shown = path.to_string_lossy().into_owned();
+    let mut file = File::create_new(&path).map_err(|e| io::Error::new(e.kind(), format!("{shown}: {e}")))?;
+    let total = layout.bytes();
+    let written = layout.write(&mut file, |done| progress(done, total)).and_then(|()| file.sync_all());
+    if let Err(e) = written.and_then(|()| add(name, &shown)) {
+        drop(file);
+        let _ = fs::remove_file(&path);
+        return Err(e);
+    }
+    log!("chroots: {name} created, {} MiB at {shown}", total >> 20);
+    Ok(shown)
+}
+
+/// What's free for an unprivileged user on the filesystem `path` is on.
+fn free_bytes(path: &Path) -> io::Result<u64> {
+    let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).map_err(io::Error::other)?;
+    let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut stats) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(stats.f_bavail as u64 * stats.f_frsize as u64)
 }
 
 /// Stops everything in the chroot: freezes it, so nothing forks in between, kills it all, and

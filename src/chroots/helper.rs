@@ -31,6 +31,12 @@ struct Start {
     staging: String,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Job {
+    Unpack,
+    Pack,
+}
+
 #[derive(Default)]
 struct Args {
     tasks: String,
@@ -41,6 +47,8 @@ struct Args {
     env: Vec<String>,
     /// Its standard streams are a terminal's, to be its controlling terminal.
     terminal: bool,
+    /// Unpacking or packing, instead of running anything.
+    job: Option<Job>,
     command: Vec<String>,
 }
 
@@ -69,6 +77,8 @@ fn parse(args: &[String]) -> Option<Args> {
             "--group" => parsed.groups.push(next()?.parse().ok()?),
             "--env" => parsed.env.push(next()?),
             "--terminal" => parsed.terminal = true,
+            "--unpack" => parsed.job = Some(Job::Unpack),
+            "--pack" => parsed.job = Some(Job::Pack),
             "--" => {
                 parsed.command = it.cloned().collect();
                 break;
@@ -105,7 +115,43 @@ pub fn main(args: &[String]) -> ! {
         fail(format!("joining its cgroup: {e}"));
     }
     drop(tasks);
-    become_user(&args)
+    match args.job {
+        Some(job) => work(job, &args.mounts),
+        None => become_user(&args),
+    }
+}
+
+/// Unpacks or packs, as root, on the image alone: in a copy of the namespace with the manifest's
+/// mounts taken off, so that an archive reaches nothing of dwindle's, the store included, and
+/// what the manifest hides is there. Says how it went on stderr, and ends.
+fn work(job: Job, mounts: &[[String; 4]]) -> ! {
+    if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
+        fail(format!("a namespace of its own: {}", io::Error::last_os_error()));
+    }
+    // The deepest first, though taking one off takes what's under it too.
+    let mut targets: Vec<&str> = mounts.iter().map(|m| m[2].as_str()).collect();
+    targets.sort_by_key(|t| std::cmp::Reverse(t.matches('/').count()));
+    for target in targets {
+        if let Ok(c) = CString::new(target) {
+            unsafe { libc::umount2(c.as_ptr(), libc::MNT_DETACH) };
+        }
+    }
+    // Under way: PID 1 stops waiting to hear otherwise.
+    unsafe { libc::close(SAY) };
+    let done = match job {
+        Job::Unpack => super::archive::unpack(io::stdin().lock(), Path::new("/")),
+        Job::Pack => super::archive::pack(io::stdout().lock(), Path::new("/")),
+    };
+    match done {
+        Ok(said) => {
+            eprintln!("{said}");
+            std::process::exit(0)
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1)
+        }
+    }
 }
 
 /// A namespace of its own, holding the image and the manifest's mounts and nothing else.

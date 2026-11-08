@@ -188,6 +188,16 @@ const HELP_CHROOT: &str = "  chroot              each chroot: its image, and wha
                       run CMD in it, or the user's shell, as the chroot's user unless
                       told, with this terminal, or over ssh without one, with its
                       stdin and output as they come
+  chroot create NAME SIZE [IMAGE]
+                      make an empty ext3 image of SIZE (512M, 2G), at IMAGE or in
+                      Chroots/ on the user store, and a chroot from it
+  chroot import NAME PATH|URL|-
+                      unpack a root filesystem into it: a tar archive, gzipped or
+                      not, from a file, an https:// URL, or stdin (ssh kindle
+                      chroot import NAME - < root.tar.gz)
+  chroot export NAME [PATH]
+                      its files as a gzipped tar archive, to a new file, or to
+                      stdout (ssh kindle chroot export NAME > root.tar.gz)
   chroot stop NAME    stop everything in it
   chroot remove NAME  forget a stopped chroot, keeping its image
 ";
@@ -277,9 +287,11 @@ pub(super) fn complete(words: &[String], partial: &str) -> Vec<String> {
         #[cfg(feature = "apps")]
         ["kiosk"] => ui::names().iter().map(|n| n.to_string()).chain(["off".to_owned()]).collect(),
         #[cfg(feature = "chroots")]
-        ["chroot"] => words(&["add", "run", "stop", "remove"]),
+        ["chroot"] => words(&["add", "create", "import", "export", "run", "stop", "remove"]),
         #[cfg(feature = "chroots")]
-        ["chroot", "run" | "stop" | "remove"] => crate::chroots::all().into_iter().map(|c| c.name).collect(),
+        ["chroot", "run" | "stop" | "remove" | "import" | "export"] => crate::chroots::all().into_iter().map(|c| c.name).collect(),
+        #[cfg(feature = "chroots")]
+        ["chroot", "import" | "export", _] => return files(partial, Path::new("/")),
         #[cfg(feature = "chroots")]
         ["chroot", "add", _] => return files(partial, Path::new("/")),
         ["services"] => vec!["stop".into(), "start".into()],
@@ -483,6 +495,14 @@ fn takes_over(w: &[&str]) -> Option<super::terminal::Takeover> {
             let (who, command) = run_args(rest);
             Some(Takeover::Chroot { name: name.to_string(), who, command })
         }
+        #[cfg(feature = "chroots")]
+        ["chroot", "create", name, size, image @ ..] if image.len() <= 1 => {
+            Some(Takeover::ChrootCreate { name: name.to_string(), bytes: parse_size(size)?, image: image.first().map(|i| i.to_string()) })
+        }
+        #[cfg(feature = "chroots")]
+        ["chroot", "import", name, from] => Some(Takeover::ChrootImport { name: name.to_string(), from: from.to_string() }),
+        #[cfg(feature = "chroots")]
+        ["chroot", "export", name, to @ ..] if to.len() <= 1 => Some(Takeover::ChrootExport { name: name.to_string(), to: to.first().map(|t| t.to_string()) }),
         _ => None,
     }
 }
@@ -826,9 +846,27 @@ async fn chroot_command(args: &[&str]) -> Output {
             let name = name.to_string();
             blocking(move || chroots::stop(&name)).await.map(|n| Output::ok(format!("stopped {n} {}\n", if n == 1 { "process" } else { "processes" })))
         }
-        _ => return Output::err("usage: chroot [add NAME IMAGE | run NAME [-u USER | --root] [--] [CMD..] | stop NAME | remove NAME]\n".into()),
+        ["create", ..] => return Output::err("usage: chroot create NAME SIZE [IMAGE], the size as 512M or 2G\n".into()),
+        ["import", ..] => return Output::err("usage: chroot import NAME PATH|URL|-\n".into()),
+        ["export", ..] => return Output::err("usage: chroot export NAME [PATH]\n".into()),
+        _ => return Output::err("usage: chroot [add NAME IMAGE | create NAME SIZE [IMAGE] | import NAME FROM | export NAME [PATH] | run NAME [-u USER | --root] [--] [CMD..] | stop NAME | remove NAME]\n".into()),
     };
     result.unwrap_or_else(|e| Output::err(format!("chroot: {e}\n")))
+}
+
+/// A size as `512M`, `2G` or `2GiB`, binary either way, or bytes.
+#[cfg(feature = "chroots")]
+fn parse_size(text: &str) -> Option<u64> {
+    let upper = text.to_ascii_uppercase();
+    let digits = upper.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let shift = match &upper[digits.len()..] {
+        "" | "B" => 0,
+        "K" | "KB" | "KIB" => 10,
+        "M" | "MB" | "MIB" => 20,
+        "G" | "GB" | "GIB" => 30,
+        _ => return None,
+    };
+    digits.parse::<u64>().ok()?.checked_mul(1 << shift)
 }
 
 /// Whom `chroot run`'s words after the name ask for, and what to run.
@@ -1368,4 +1406,17 @@ mod tests {
         assert!(!wants_stdin("wifi join 'My Net' hunter2hunter2"));
         assert!(wants_stdin("install") && wants_stdin("install recovery") && !wants_stdin("wifi forget"));
     }
+
+    #[cfg(feature = "chroots")]
+    #[test]
+    fn sizes_read_as_people_write_them() {
+        assert_eq!(parse_size("512M"), Some(512 << 20));
+        assert_eq!(parse_size("2g"), Some(2 << 30));
+        assert_eq!(parse_size("2GiB"), Some(2 << 30));
+        assert_eq!(parse_size("4096"), Some(4096));
+        assert_eq!(parse_size("1T"), None);
+        assert_eq!(parse_size("M"), None);
+        assert_eq!(parse_size("99999999999G"), None);
+    }
+
 }

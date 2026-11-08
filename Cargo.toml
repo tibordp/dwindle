@@ -16,6 +16,7 @@ argon2 = { version = "0.6", default-features = false, features = ["alloc"], opti
 base64ct = { version = "1", features = ["alloc"], optional = true }
 dwindle-api = { path = "crates/api" }
 dwindle-apps = { path = "crates/apps", optional = true }
+dwindle-ext3 = { path = "crates/ext3", optional = true }
 dwindle-ui = { path = "crates/ui" }
 hmac = "0.13"
 http-body-util = { version = "0.1", optional = true }
@@ -31,6 +32,8 @@ serde = { version = "1", features = ["derive"], optional = true }
 sha1 = "0.11"
 sha2 = "0.11"
 socket2 = { version = "0.6", features = ["all"] }
+# Importing and exporting chroots.
+tar = { version = "0.4", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros", "fs"] }
 tz-rs = { version = "0.7", optional = true }
 
@@ -49,7 +52,7 @@ https = ["dep:http-body-util", "dep:hyper", "dep:hyper-util", "dwindle-api/https
 kexec = []
 # Linux userlands to run programs in, each an image in a mount namespace and a cgroup of
 # its own: TODO.md. They need our kernel.
-chroots = ["apps", "persistence"]
+chroots = ["apps", "persistence", "dep:dwindle-ext3", "dep:tar"]
 # Suspending, whether asked for or when idle.
 sleep = []
 # Showing local time, with the tz database built in. Without it, everything's UTC.

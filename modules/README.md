@@ -125,7 +125,8 @@ into recovery, as from any slot, and should the kernel not be able to run it, it
 `modules/build-kernel.sh` builds it, in a tree of its own in the same Docker volume, and leaves
 it in `kernel/out/zImage`. It's Amazon's config with `kernel.config` over it: IPv6, with none of
 its tunnels, as those change `MAX_HEADER`, which stock's modules were built with; cgroups v1 with
-the freezer and CPU accounting only; and no initramfs. The cgroup fields come near the end of
+the freezer and CPU accounting only; ext3's `security.*` extended attributes, where file
+capabilities (`setcap`) are kept, for chroots; and no initramfs. The cgroup fields come near the end of
 `task_struct`, after anything a driver reaches; the scheduler's, memory's and cpusets' controllers
 would change structures before them, and are left out.
 
