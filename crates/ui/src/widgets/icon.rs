@@ -33,6 +33,12 @@ pub enum Icon {
     Clock,
     World,
     Server,
+    /// A prompt in a window.
+    Terminal,
+    /// Three dots: more of what can be done.
+    More,
+    /// A tick: what's chosen.
+    Check,
     Tablet,
     Mouse,
     Folder,
@@ -101,6 +107,9 @@ impl Icon {
             Icon::Clock => glyphs::CLOCK,
             Icon::World => glyphs::WORLD,
             Icon::Server => glyphs::SERVER,
+            Icon::Terminal => glyphs::TERMINAL_2,
+            Icon::More => glyphs::DOTS,
+            Icon::Check => glyphs::CHECK,
             Icon::Tablet => glyphs::DEVICE_TABLET,
             Icon::Mouse => glyphs::MOUSE,
             Icon::Folder => glyphs::FOLDER,
@@ -329,6 +338,7 @@ impl<M: Clone + Send + 'static> Widget<M> for AppTile<M> {
 pub struct IconButton<M> {
     icon: Icon,
     on_press: Option<M>,
+    menu: Vec<(String, M)>,
     lit: bool,
     small: bool,
     enabled: bool,
@@ -337,12 +347,19 @@ pub struct IconButton<M> {
 }
 
 pub fn icon_button<M: Clone + Send + 'static>(icon: Icon) -> IconButton<M> {
-    IconButton { icon, on_press: None, lit: false, small: false, enabled: true, height: None, instant: false }
+    IconButton { icon, on_press: None, menu: Vec::new(), lit: false, small: false, enabled: true, height: None, instant: false }
 }
 
 impl<M: Clone + Send + 'static> IconButton<M> {
     pub fn on_press(mut self, msg: M) -> Self {
         self.on_press = Some(msg);
+        self
+    }
+
+    /// Pressed, it offers these, and sends what's chosen: for what there's no room to have a
+    /// button each for.
+    pub fn menu(mut self, items: impl IntoIterator<Item = (impl Into<String>, M)>) -> Self {
+        self.menu = items.into_iter().map(|(label, msg)| (label.into(), msg)).collect();
         self
     }
 
@@ -377,7 +394,7 @@ impl<M: Clone + Send + 'static> IconButton<M> {
     }
 
     fn live(&self) -> bool {
-        self.enabled && self.on_press.is_some()
+        self.enabled && (self.on_press.is_some() || !self.menu.is_empty())
     }
 }
 
@@ -409,9 +426,18 @@ impl<M: Clone + Send + 'static> Widget<M> for IconButton<M> {
         if !for_me(cx) {
             return Status::Ignored;
         }
+        if let Event::Menu(i) = *event {
+            if let Some((_, msg)) = self.menu.get(i) {
+                cx.publish(msg.clone());
+            }
+            return Status::Handled;
+        }
         let size = tree.size;
         let (status, fired) = tree.state_mut::<Press>().event(size, self.live(), cx, event);
-        if fired && let Some(msg) = &self.on_press {
+        if fired && !self.menu.is_empty() {
+            let labels = self.menu.iter().map(|(label, _)| label.clone()).collect();
+            cx.open_menu(Rect::new(0, size.h, size.w, 0), labels, crate::widget::MenuKind::List);
+        } else if fired && let Some(msg) = &self.on_press {
             cx.publish(msg.clone());
         }
         status

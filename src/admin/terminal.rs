@@ -373,9 +373,10 @@ pub async fn session(session: dwindle_api::chroot::Session, term: String, cols: 
     use dwindle_api::chroot::Session;
     let (master, slave) = crate::sys::pty::open(cols, rows)?;
     match session {
-        Session::Chroot(name) => {
+        Session::Chroot { name, root } => {
             let streams = (slave.try_clone()?, slave.try_clone()?, slave);
-            tokio::task::spawn_blocking(move || crate::chroots::spawn(&name, &Who::Default, crate::chroots::What::Run(&[]), Some(&term), streams.0.into(), streams.1.into(), streams.2.into()))
+            let who = if root { Who::Root } else { Who::Default };
+            tokio::task::spawn_blocking(move || crate::chroots::spawn(&name, &who, crate::chroots::What::Run(&[]), Some(&term), streams.0.into(), streams.1.into(), streams.2.into()))
                 .await
                 .unwrap_or_else(|e| Err(io::Error::other(e)))?;
         }

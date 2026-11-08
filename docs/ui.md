@@ -353,6 +353,9 @@ pub enum Key {
   what has focus keeps it; with touch, a text field shows only its cursor.
 - An open dialog keeps focus inside: a widget it opens over loses focus (so
   the keyboard goes) and gets it back when the dialog closes.
+- `.autofocus()` on an element gives it focus when it first appears, as a tap would,
+  unless it's behind an open dialog: a terminal's grid as its tab opens, a field there is
+  to be typed into. Only as it appears: once left, it stays left.
 
 ## Components
 
@@ -459,7 +462,7 @@ fn scan(state: &mut State) -> Task<Msg> {
 ### Widgets
 
 Text (rich), button, icon button, app tile, checkbox, text field (single line), list
-item (with an icon, if wanted), a list of facts (labels and values, closer together, or a value under its label at full width for one too long to sit beside it), tabs, icon, text area, slider, meter, chart (a line over bars), tail, page, row, column, grid, corner, expand, space, rule, scroll container
+item (with an icon, if wanted), a card (a line round it, one of several of a kind), a list of facts (labels and values, closer together, or a value under its label at full width for one too long to sit beside it), tabs, icon, text area, slider, meter, chart (a line over bars), tail, page, row, column, grid, corner, expand, space, rule, scroll container
 (paged), modal dialogs, a terminal's grid (in `dwindle-term`), a sketchpad (fingers drawing), a trackpad (fingers
 moving a pointer on something else, which paints nothing as they do), and a picture.
 
@@ -497,7 +500,8 @@ modal(content, asking).into()
 - **Context menus** are a surface of their own in the runtime, painted over the tree.
   `context_menu(child).item("Rename", Msg::Rename)` puts one on anything: a long press
   opens a list at the finger, and what's inside goes on working otherwise. A touch off
-  the list closes it and does nothing else. It's not for text that can be selected,
+  the list closes it and does nothing else. `icon_button(Icon::More).menu([...])` opens
+  one when pressed, for what there's no room to have a button each for. It's not for text that can be selected,
   which has a long press of its own. A widget can open one itself with `cx.open_menu`:
   above what it's for if there's room, below if not, and always above the keyboard.
   Its choices come back as `Event::Menu`. Selection's menu is a strip of actions that

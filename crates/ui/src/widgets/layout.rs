@@ -263,6 +263,35 @@ impl<M: 'static> Widget<M> for Panel<M> {
     }
 }
 
+/// Something with a line round it and room inside: one of several of a kind, set apart.
+pub struct Card<M> {
+    child: [Element<M>; 1],
+}
+
+pub fn card<M: 'static>(child: impl Into<Element<M>>) -> Card<M> {
+    Card { child: [child.into()] }
+}
+
+/// What's between a card's edge and what's in it.
+const CARD_PADDING: i32 = theme::BORDER + theme::SPACE_S;
+
+impl<M: 'static> Widget<M> for Card<M> {
+    fn children(&self) -> &[Element<M>] {
+        &self.child
+    }
+
+    fn layout(&self, tree: &mut Tree, cx: &mut LayoutCx, c: Constraints) -> Size {
+        let inner = layout_child(&self.child[0], &mut tree.children[0], cx, c.shrink(2 * CARD_PADDING, 2 * CARD_PADDING));
+        tree.children[0].offset = Point::new(CARD_PADDING, CARD_PADDING);
+        c.constrain(Size::new(inner.w + 2 * CARD_PADDING, inner.h + 2 * CARD_PADDING))
+    }
+
+    fn paint(&self, tree: &Tree, cx: &mut PaintCx, p: &mut Painter) {
+        p.stroke_rounded(Rect::new(0, 0, tree.size.w, tree.size.h), theme::RADIUS, theme::BORDER, theme::INK);
+        paint_child(&self.child[0], &tree.children[0], cx, p);
+    }
+}
+
 /// Empty space.
 pub struct Space {
     size: Size,

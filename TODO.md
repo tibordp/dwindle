@@ -5,7 +5,6 @@ in any order, and being here doesn't mean it's decided.
 
 ## Toolkit
 
-- **An `.autofocus()` prop.**
 - **Skipping `view` for unchanged props**, when they're `PartialEq`. For now a parent's render
   renders its components too.
 - **Subscriptions:** external events (Wi-Fi status, a followed setting) arriving through
@@ -70,19 +69,16 @@ What there is, and how it works, is in [docs/architecture.md](docs/architecture.
 What there is is in [docs/architecture.md](docs/architecture.md#chroots): tabs of chroot shells
 and dwindle's prompt, over the terminal keyboard. Still to come, portrait only throughout:
 
-- **Managing chroots from its home screen:** stopping one, exporting it to a file on the store
-  or importing one from there, removing it (its image too, if asked), and its settings: default
-  user, writable, and the manifest as toggles. A new one from a short list of distros (Alpine
-  stable and edge, from `latest-releases.yaml`, checked against its SHA-256), a size, create and
-  import with progress, then a user made with `adduser` as root and used by default.
+- **Unpacking into a chroot that's there**, from the store, as `chroot import` does; for now the
+  Terminal makes a new one from an archive.
+- **More distros to make one from**, Debian's among them, which have no ready root filesystem
+  for armv7 as Alpine has.
 - **Its settings:** font size, scrollback length, black and white only for the fastest
   refreshes (the grid has it, nothing sets it), and which chroot a new tab opens in. Font size
   by pinching too.
 - **Mouse reporting,** so that a tap is a click in `htop` or `mc`.
 - **Wide characters** taking two cells, and italic slanted.
 - **The bell,** shown on its tab.
-- **Telling sessions from chroots** on the home screen, which can have the same name.
-- **An icon of its own**, by `scripts/icons.sh`; it borrows the server's.
 - **dwindle's prompt hearing the window change size**, which a chroot's shell does.
 
 ## The kernel

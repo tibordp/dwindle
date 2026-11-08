@@ -756,12 +756,26 @@ loop device has already, which an unpacking can leave mounted after the chroot's
 has gone, is mounted through that device again, never a second one: two would be two
 filesystems writing the same blocks.
 
-**The Terminal app** is how chroots are used on the Kindle itself. Its home screen lists the
-chroots, the sessions open and dwindle's own prompt; a session is a tab, a grid above the
-keyboard. It imports `dwindle:chroot`, which nothing else does, as running anything in a
-chroot is as good as root: `LIST`, and `SPAWN`, which starts a chroot's shell, or dwindle's
-prompt over a raw pty in PID 1, and answers with the pty's master, sent alongside the answer
-(`FromHost::Descriptors`). PID 1 keeps nothing of a session: closing its tab closes the master
+**The Terminal app** is how chroots are used and looked after on the Kindle itself. Its home
+screen has the sessions open, and a card for each chroot: what it is (its `os-release`, read
+through `/proc/PID/root` while it runs and kept in `/chroots/NAME/system`), how big and, while
+it runs, how full, with a shell as its user or as root, Stop, and Settings, Export and Remove
+behind ⋯. A session is a tab, a grid above the keyboard. It imports `dwindle:chroot`, which
+nothing else does, as running anything in a chroot is as good as root: `LIST`, `STOP`,
+`REMOVE` (stopping it first, and its image too if asked), `CONFIGURE` (writable, user, and the
+manifest's sources as toggles), `ROOM` (what's free on the store, and its archives), and
+`SPAWN`, which starts a chroot's shell, or dwindle's prompt over a raw pty in PID 1, and answers
+with the pty's master, sent alongside the answer (`FromHost::Descriptors`).
+
+`CREATE` and `EXPORT` start jobs in PID 1 (`chroots/jobs.rs`), which go on whether or not the
+app's still there, and are in `LIST` with how far they've got; a `Change::Chroots` notice says
+when one moves on, a second apart at most, as when a chroot's added, removed, started or
+stopped. Making one writes its image, then unpacks Alpine's latest minimal root filesystem for
+armv7 (stable or edge, from its `latest-releases.yaml`, held in memory and checked against its
+SHA-256 first) or an archive on the store into it, and makes its user with `useradd`, or
+BusyBox's `adduser` without it, as root. One that fails is taken away, image and all, and its
+job stays saying why until it's dismissed. An export goes to `Chroots/NAME-DATE-TIME.tar.gz`
+on the store, and is removed if it fails. PID 1 keeps nothing of a session: closing its tab closes the master
 and hangs it up, as the app ending does. The app gathers what a program writes for 40 ms,
 feeds it to `dwindle-term`'s `Term` (`xterm-256color`, with what its terminfo promises but
 wide characters and mouse reporting), and shows it with the grid widget, which draws again only

@@ -209,13 +209,50 @@ impl Connection {
                 }))
             }
             #[cfg(feature = "chroots")]
-            (api_chroot::NAME, api_chroot::LIST) => {
-                let listed: Vec<api_chroot::Chroot> = crate::chroots::all()
-                    .into_iter()
-                    .map(|c| api_chroot::Chroot { processes: crate::chroots::tasks(&c.name).len() as u32, name: c.name, image: c.image })
-                    .collect();
-                Outcome::Now(answer(&listed))
+            (api_chroot::NAME, api_chroot::LIST) => Outcome::Now(answer(&crate::chroots::listing())),
+            #[cfg(feature = "chroots")]
+            (api_chroot::NAME, api_chroot::STOP) => {
+                let name: String = args(bytes)?;
+                log!("api: {} stops {name}", self.name);
+                Outcome::Later(Box::pin(async move {
+                    let stopped = tokio::task::spawn_blocking(move || crate::chroots::stop(&name)).await.map_err(|e| Error::Failed(e.to_string()))?;
+                    stopped.map(|n| wire::to_bytes(&(n as u32))).map_err(|e| Error::Failed(e.to_string()))
+                }))
             }
+            #[cfg(feature = "chroots")]
+            (api_chroot::NAME, api_chroot::REMOVE) => {
+                let (name, image): (String, bool) = args(bytes)?;
+                log!("api: {} removes {name}{}", self.name, if image { " and its image" } else { "" });
+                Outcome::Later(Box::pin(async move {
+                    let removed = tokio::task::spawn_blocking(move || crate::chroots::remove_stopping(&name, image)).await.map_err(|e| Error::Failed(e.to_string()))?;
+                    removed.map(|()| wire::to_bytes(&())).map_err(|e| Error::Failed(e.to_string()))
+                }))
+            }
+            #[cfg(feature = "chroots")]
+            (api_chroot::NAME, api_chroot::CONFIGURE) => {
+                let (name, setting): (String, api_chroot::Setting) = args(bytes)?;
+                Outcome::Now(crate::chroots::configure(&name, &setting).map(|()| wire::to_bytes(&())).map_err(|e| Error::Failed(e.to_string())))
+            }
+            #[cfg(feature = "chroots")]
+            (api_chroot::NAME, api_chroot::CREATE) => {
+                let new: api_chroot::New = args(bytes)?;
+                log!("api: {} makes {} from {:?}, {} MiB", self.name, new.name, new.from, new.size >> 20);
+                Outcome::Later(Box::pin(async move { crate::chroots::jobs::create(new).map(|()| wire::to_bytes(&())).map_err(|e| Error::Failed(e.to_string())) }))
+            }
+            #[cfg(feature = "chroots")]
+            (api_chroot::NAME, api_chroot::EXPORT) => {
+                let name: String = args(bytes)?;
+                log!("api: {} exports {name}", self.name);
+                Outcome::Later(Box::pin(async move { crate::chroots::jobs::export(&name).map(|path| wire::to_bytes(&path)).map_err(|e| Error::Failed(e.to_string())) }))
+            }
+            #[cfg(feature = "chroots")]
+            (api_chroot::NAME, api_chroot::DISMISS) => {
+                let name: String = args(bytes)?;
+                crate::chroots::jobs::dismiss(&name);
+                Outcome::Now(answer(&()))
+            }
+            #[cfg(feature = "chroots")]
+            (api_chroot::NAME, api_chroot::ROOM) => Outcome::Now(answer(&crate::chroots::room())),
             #[cfg(feature = "chroots")]
             (api_chroot::NAME, api_chroot::SPAWN) => {
                 let (session, term, cols, rows): (api_chroot::Session, String, u16, u16) = args(bytes)?;

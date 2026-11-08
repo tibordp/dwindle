@@ -14,6 +14,7 @@
 
 mod archive;
 pub mod helper;
+pub mod jobs;
 
 use std::fs::{self, File};
 use std::io::{self, Read as _};
@@ -24,6 +25,7 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use crate::changes::{self, Change};
 use crate::settings::{self, Text, keys};
 use crate::sys::{self, looped, process};
 use crate::{log, store};
@@ -201,6 +203,7 @@ pub fn add(name: &str, image: &str) -> io::Result<()> {
     })
     .map_err(io::Error::other)?;
     log!("chroots: {name} added, from {image}");
+    changes::notify(Change::Chroots);
     Ok(())
 }
 
@@ -215,7 +218,136 @@ pub fn remove(name: &str) -> io::Result<()> {
     settings::write(|tx| tx.reset(&format!("/chroots/{name}"))).map_err(io::Error::other)?;
     let _ = fs::remove_dir(format!("{GROUPS}/{name}"));
     log!("chroots: {name} removed");
+    changes::notify(Change::Chroots);
     Ok(())
+}
+
+/// Stops `name` and removes it, with its image if `image`. What's being made or exported can't
+/// be.
+pub fn remove_stopping(name: &str, image: bool) -> io::Result<()> {
+    if jobs::busy(name) {
+        return Err(io::Error::other(format!("{name} is busy")));
+    }
+    let chroot = get(name).ok_or_else(|| io::Error::other(format!("there's no chroot called {name}")))?;
+    stop(name)?;
+    remove(name)?;
+    if image {
+        fs::remove_file(&chroot.image).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", chroot.image)))?;
+        log!("chroots: {} removed", chroot.image);
+    }
+    Ok(())
+}
+
+/// Changes one of `name`'s settings; what it has mounted changes the next time it starts.
+pub fn configure(name: &str, setting: &dwindle_api::chroot::Setting) -> io::Result<()> {
+    use dwindle_api::chroot::Setting;
+    let chroot = get(name).ok_or_else(|| io::Error::other(format!("there's no chroot called {name}")))?;
+    settings::write(|tx| match setting {
+        Setting::Writable(on) => tx.set_at(&keys::CHROOT_WRITABLE, &[name], *on),
+        Setting::User(user) => tx.set_at(&keys::CHROOT_USER, &[name], Text(user.clone().into())),
+        Setting::Mount(source, on) => {
+            let had: Vec<&Mount> = chroot.mounts.iter().filter(|m| m.source == *source).collect();
+            if *on && had.is_empty() {
+                let readonly = DEFAULT_MOUNTS.iter().find(|(s, _)| s == source).is_some_and(|(_, ro)| *ro);
+                tx.set_at(&keys::CHROOT_MOUNT_SOURCE, &[name, source], Text(source.clone().into()));
+                tx.set_at(&keys::CHROOT_MOUNT_READONLY, &[name, source], readonly);
+            }
+            if !on {
+                for m in had {
+                    tx.reset(&format!("/chroots/{name}/mounts/{}", m.name));
+                }
+            }
+        }
+    })
+    .map_err(io::Error::other)?;
+    changes::notify(Change::Chroots);
+    Ok(())
+}
+
+/// The chroots as the API lists them: how big, how full while running, and what they are,
+/// which is read from a running one's `/etc/os-release` and kept for when it isn't.
+pub fn listing() -> dwindle_api::chroot::Listing {
+    let chroots = all()
+        .into_iter()
+        .map(|c| {
+            let pids = tasks(&c.name);
+            let size = fs::metadata(&c.image).map_or(0, |m| m.len());
+            let mut system = settings::get_at(&keys::CHROOT_SYSTEM, &[&c.name]).0.into_owned();
+            let mut used = None;
+            if let Some(pid) = pids.first() {
+                let root = format!("/proc/{pid}/root");
+                used = used_bytes(Path::new(&root));
+                if let Some(now) = os_release(Path::new(&root))
+                    && now != system
+                {
+                    let _ = settings::write(|tx| tx.set_at(&keys::CHROOT_SYSTEM, &[&c.name], Text(now.clone().into())));
+                    system = now;
+                }
+            }
+            dwindle_api::chroot::Chroot {
+                processes: pids.len() as u32,
+                system,
+                size,
+                used,
+                writable: c.writable,
+                user: c.user,
+                mounts: c.mounts.into_iter().map(|m| m.source).collect(),
+                name: c.name,
+                image: c.image,
+            }
+        })
+        .collect();
+    dwindle_api::chroot::Listing { chroots, jobs: jobs::all() }
+}
+
+/// How much of the filesystem at `root` is in use.
+fn used_bytes(root: &Path) -> Option<u64> {
+    let c = std::ffi::CString::new(root.as_os_str().as_encoded_bytes()).ok()?;
+    let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut stats) } != 0 {
+        return None;
+    }
+    Some((stats.f_blocks - stats.f_bfree) as u64 * stats.f_frsize as u64)
+}
+
+/// What `/etc/os-release` under `root` calls the system.
+fn os_release(root: &Path) -> Option<String> {
+    let text = fs::read_to_string(root.join("etc/os-release")).or_else(|_| fs::read_to_string(root.join("usr/lib/os-release"))).ok()?;
+    system_name(&text)
+}
+
+/// What an `os-release` calls the system: its PRETTY_NAME, or NAME and VERSION_ID.
+fn system_name(text: &str) -> Option<String> {
+    let field = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).map(|v| v.trim().trim_matches('"').to_owned());
+    field("PRETTY_NAME").or_else(|| Some(format!("{} {}", field("NAME")?, field("VERSION_ID").unwrap_or_default()).trim().to_owned()))
+}
+
+/// What there's room for on the store, and the archives there a chroot can be made from.
+pub fn room() -> dwindle_api::chroot::Room {
+    let store = store::path();
+    let free = store.as_ref().and_then(|s| free_bytes(s).ok());
+    let mut archives = Vec::new();
+    if let Some(store) = &store {
+        find_archives(store, 3, &mut archives);
+    }
+    archives.sort();
+    dwindle_api::chroot::Room { free, most: FAT_MOST, archives }
+}
+
+fn find_archives(dir: &Path, depth: u32, out: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(t) if t.is_dir() && depth > 0 => find_archives(&path, depth - 1, out),
+            Ok(t) if t.is_file() && [".tar", ".tar.gz", ".tgz"].iter().any(|e| name.to_ascii_lowercase().ends_with(e)) => out.push(path.to_string_lossy().into_owned()),
+            _ => {}
+        }
+    }
 }
 
 fn group(name: &str) -> String {
@@ -393,6 +525,7 @@ pub fn spawn(name: &str, who: &Who, what: What, terminal: Option<&str>, stdin: S
     }
     if starting {
         log!("chroots: {name} started");
+        changes::notify(Change::Chroots);
     }
     Ok(running)
 }
@@ -562,6 +695,7 @@ pub fn stop(name: &str) -> io::Result<usize> {
         log!("chroots: {name} has stopped, but something still has its image");
     }
     log!("chroots: {name} stopped ({} processes)", pids.len());
+    changes::notify(Change::Chroots);
     Ok(pids.len())
 }
 

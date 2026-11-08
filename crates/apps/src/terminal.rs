@@ -1,9 +1,12 @@
 //! Terminal: shells in the chroots, and dwindle's own prompt, each in a tab of its own. The
-//! home screen lists the chroots and the sessions running; a session is a grid over the
+//! home screen has the tabs open, and a card for each chroot: what it is, how big, and its
+//! shells, as its user or as root. From there chroots are made (from Alpine, or an archive
+//! on the store), stopped, exported, set up and removed. A session is a grid over the
 //! keyboard, with a bar above it to go between them.
 //!
 //! The system starts a session on a pty and hands this its master; the session lives as
-//! long as that's open here, so closing a tab, or this app ending, hangs it up.
+//! long as that's open here, so closing a tab, or this app ending, hangs it up. Making and
+//! exporting a chroot go on in the system, whether or not this is still there.
 
 use std::fs::File;
 use std::io;
@@ -11,15 +14,20 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dwindle_api::chroot::{self, Chroot, Session as Target};
+use dwindle_api::changes::{self, Change};
+use dwindle_api::chroot::{self, Chroot, Doing, Job, Listing, New, Room, Session as Target, Setting, Source};
 use dwindle_api::system::Request;
 use dwindle_term::{Term, grid};
 use dwindle_ui::component::{Component, Task, Update, component};
+use dwindle_ui::text::TextStyle;
 use dwindle_ui::theme;
 use dwindle_ui::widget::{Element, Keyed};
-use dwindle_ui::widgets::{Align, Icon, button, column, expand, icon_button, list_item, page, row, scroll, space, text};
+use dwindle_ui::widgets::{
+    Align, Icon, Track, button, card, checkbox, column, dialog, expand, grid as layout_grid, icon_button, list_item, meter, modal, page, row, scroll, space, text, text_input,
+};
 use tokio::io::unix::AsyncFd;
 use tokio::sync::Notify;
+use tokio::sync::broadcast::error::RecvError;
 
 /// What a program's output is gathered for before it's shown, so that a burst of it is one
 /// update of the panel rather than many.
@@ -27,6 +35,21 @@ const GATHER: Duration = Duration::from_millis(40);
 /// The most gathered at once.
 const GATHER_MOST: usize = 64 << 10;
 const TERM: &str = "xterm-256color";
+const MIB: u64 = 1 << 20;
+/// The sizes a new chroot's image can be, besides the most the store can hold.
+const SIZES: [u64; 3] = [512 * MIB, 1024 * MIB, 2048 * MIB];
+
+/// What of dwindle's a chroot can have mounted, and where.
+const MOUNTS: [(&str, &str, fn(bool) -> Msg); 8] = [
+    ("proc", "/proc", |on| Msg::Mount("proc", on)),
+    ("sys", "/sys", |on| Msg::Mount("sys", on)),
+    ("dev", "/dev", |on| Msg::Mount("dev", on)),
+    ("tmp", "/tmp and /run", |on| Msg::Mount("tmp", on)),
+    ("resolv", "/etc/resolv.conf", |on| Msg::Mount("resolv", on)),
+    ("hostname", "/etc/hostname", |on| Msg::Mount("hostname", on)),
+    ("localtime", "/etc/localtime", |on| Msg::Mount("localtime", on)),
+    ("store", "User store, at /mnt/store", |on| Msg::Mount("store", on)),
+];
 
 struct Terminal;
 
@@ -60,27 +83,118 @@ impl Session {
     }
 }
 
+/// Which screen's shown, when no session is.
+#[derive(Clone, Default, PartialEq)]
+enum Screen {
+    #[default]
+    Home,
+    Settings(String),
+    New,
+}
+
+/// What a new chroot's made from.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum From {
+    #[default]
+    Alpine,
+    Edge,
+    Archive,
+}
+
+impl From {
+    fn name(self) -> &'static str {
+        match self {
+            From::Alpine => "alpine",
+            From::Edge => "edge",
+            From::Archive => "",
+        }
+    }
+}
+
+/// The new chroot's page, as it's filled in.
+struct Form {
+    from: From,
+    archive: Option<String>,
+    name: String,
+    size: u64,
+    user: String,
+    error: Option<String>,
+    making: bool,
+}
+
+impl Default for Form {
+    fn default() -> Form {
+        Form { from: From::Alpine, archive: None, name: From::Alpine.name().to_owned(), size: SIZES[1], user: String::new(), error: None, making: false }
+    }
+}
+
 #[derive(Default)]
 struct State {
-    chroots: Vec<Chroot>,
-    error: Option<String>,
+    listing: Listing,
+    room: Option<Room>,
+    /// What went wrong, or what's become of something asked for.
+    note: Option<String>,
     sessions: Vec<Session>,
-    /// The session shown; none is the home screen.
+    /// The session shown, over whatever screen's under it.
     shown: Option<u64>,
     next: u64,
+    screen: Screen,
+    /// What's typed for the user on a chroot's settings.
+    user: String,
+    /// The chroot asked about removing.
+    removing: Option<String>,
+    form: Form,
+}
+
+impl State {
+    fn chroot(&self, name: &str) -> Option<&Chroot> {
+        self.listing.chroots.iter().find(|c| c.name == name)
+    }
+
+    fn job(&self, name: &str) -> Option<&Job> {
+        self.listing.jobs.iter().find(|j| j.chroot == name)
+    }
 }
 
 #[derive(Clone)]
 enum Msg {
-    Listed(Vec<Chroot>),
-    Open(Target, String),
-    Opened(String, Arc<Mutex<Option<File>>>),
+    Listed(Listing),
+    Roomed(Room),
     Failed(String),
+    /// Something about the chroots has changed.
+    Changed,
+    /// A shell in this chroot, as root or not, or with none, dwindle's own prompt.
+    Open(Option<String>, bool),
+    Opened(String, Arc<Mutex<Option<File>>>),
     Output(u64, Arc<Vec<u8>>),
     Ended(u64),
     Input(Vec<u8>),
     Show(Option<u64>),
     Close(u64),
+    /// What an action came to: what to say if it failed.
+    Done(Option<String>),
+    Stop(String),
+    Export(String),
+    Exported(String),
+    Dismiss(String),
+    AskRemove(String),
+    /// Remove the chroot asked about, with its image or not.
+    Remove(bool),
+    Cancel,
+    Home,
+    Settings(String),
+    Writable(bool),
+    User(String),
+    SaveUser,
+    Mount(&'static str, bool),
+    New,
+    NewFrom(From),
+    NewArchive(String),
+    NewName(String),
+    NewSize(u64),
+    NewUser(String),
+    Create,
+    Created(Result<(), String>),
 }
 
 fn resize(fd: RawFd, cols: usize, rows: usize) {
@@ -125,12 +239,40 @@ fn read(session: &Session) -> Task<Msg> {
     })
 }
 
-fn list() -> Task<Msg> {
-    Task::future(async {
-        match tokio::task::spawn_blocking(chroot::list).await {
-            Ok(Ok(chroots)) => Msg::Listed(chroots),
+/// A call that answers at once, off this task, as it waits for the system.
+fn now<T: Send + 'static>(call: impl FnOnce() -> Result<T, chroot::Error> + Send + 'static, then: fn(T) -> Msg) -> Task<Msg> {
+    Task::future(async move {
+        match tokio::task::spawn_blocking(call).await {
+            Ok(Ok(value)) => then(value),
             Ok(Err(e)) => Msg::Failed(e.to_string()),
             Err(e) => Msg::Failed(e.to_string()),
+        }
+    })
+}
+
+fn list() -> Task<Msg> {
+    now(chroot::list, Msg::Listed)
+}
+
+fn room() -> Task<Msg> {
+    now(chroot::room, Msg::Roomed)
+}
+
+/// What's said once a call that answers later has.
+fn done<T>(result: Result<T, chroot::Error>) -> Msg {
+    Msg::Done(result.err().map(|e| e.to_string()))
+}
+
+/// The next change to the chroots, or to anything they show.
+fn watch() -> Task<Msg> {
+    let mut changes = changes::subscribe();
+    Task::future(async move {
+        loop {
+            match changes.recv().await {
+                Ok(Change::Chroots | Change::Settings | Change::Store) | Err(RecvError::Lagged(_)) => return Msg::Changed,
+                Ok(_) => {}
+                Err(RecvError::Closed) => std::future::pending::<()>().await,
+            }
         }
     })
 }
@@ -141,15 +283,41 @@ impl Component for Terminal {
     type Out = Request;
 
     fn mount(&self, _state: &mut State) -> Task<Msg> {
-        list()
+        Task::batch([watch(), list()])
     }
 
     fn update(&self, state: &mut State, msg: Msg) -> Update<Msg, Request> {
         match msg {
-            Msg::Listed(chroots) => state.chroots = chroots,
-            Msg::Failed(e) => state.error = Some(e),
-            Msg::Open(target, label) => {
-                state.error = None;
+            Msg::Listed(listing) => {
+                if let Screen::Settings(name) = &state.screen {
+                    if let Some(c) = listing.chroots.iter().find(|c| c.name == *name) {
+                        if state.chroot(name).is_none_or(|old| old.user != c.user) {
+                            state.user = c.user.clone();
+                        }
+                    } else {
+                        state.screen = Screen::Home;
+                    }
+                }
+                state.listing = listing;
+            }
+            Msg::Roomed(room) => state.room = Some(room),
+            Msg::Failed(e) => state.note = Some(e),
+            Msg::Changed => {
+                let mut tasks = vec![watch(), list()];
+                if state.screen == Screen::New {
+                    tasks.push(room());
+                }
+                return Update::task(Task::batch(tasks));
+            }
+            Msg::Open(name, root) => {
+                state.note = None;
+                let (target, label) = match name {
+                    Some(name) => {
+                        let label = if root { format!("root@{name}") } else { name.clone() };
+                        (Target::Chroot { name, root }, label)
+                    }
+                    None => (Target::Prompt, "dwindle".to_owned()),
+                };
                 return Update::task(Task::future(async move {
                     match chroot::spawn(target, TERM, 80, 24).await {
                         Ok(master) => Msg::Opened(label, Arc::new(Mutex::new(Some(master)))),
@@ -166,7 +334,7 @@ impl Component for Terminal {
                 let master = match unsafe { AsyncFd::register(master) } {
                     Ok(master) => Arc::new(master),
                     Err(e) => {
-                        state.error = Some(e.into_parts().1.to_string());
+                        state.note = Some(e.into_parts().1.to_string());
                         return Update::none();
                     }
                 };
@@ -213,50 +381,377 @@ impl Component for Terminal {
                     session.closed.notify_one();
                 }
             }
+            Msg::Done(failed) => state.note = failed,
+            Msg::Stop(name) => {
+                state.note = None;
+                return Update::task(Task::future(async move { done(chroot::stop(&name).await) }));
+            }
+            Msg::Export(name) => {
+                state.note = None;
+                return Update::task(Task::future(async move {
+                    match chroot::export(&name).await {
+                        Ok(path) => Msg::Exported(path),
+                        Err(e) => Msg::Failed(e.to_string()),
+                    }
+                }));
+            }
+            Msg::Exported(path) => state.note = Some(format!("Exporting to {}", shown_path(&path))),
+            Msg::Dismiss(name) => return Update::task(now(move || chroot::dismiss(&name), |()| Msg::Done(None))),
+            Msg::AskRemove(name) => state.removing = Some(name),
+            Msg::Cancel => state.removing = None,
+            Msg::Remove(image) => {
+                let Some(name) = state.removing.take() else { return Update::none() };
+                state.note = None;
+                if state.screen == Screen::Settings(name.clone()) {
+                    state.screen = Screen::Home;
+                }
+                return Update::task(Task::future(async move { done(chroot::remove(&name, image).await) }));
+            }
+            Msg::Home => {
+                state.screen = Screen::Home;
+                return Update::task(list());
+            }
+            Msg::Settings(name) => {
+                state.user = state.chroot(&name).map(|c| c.user.clone()).unwrap_or_default();
+                state.screen = Screen::Settings(name);
+            }
+            Msg::Writable(on) => return configure(state, Setting::Writable(on)),
+            Msg::User(user) => state.user = user,
+            Msg::SaveUser => return configure(state, Setting::User(state.user.trim().to_owned())),
+            Msg::Mount(source, on) => return configure(state, Setting::Mount(source.to_owned(), on)),
+            Msg::New => {
+                state.form = Form::default();
+                state.screen = Screen::New;
+                return Update::task(room());
+            }
+            Msg::NewFrom(from) => {
+                let form = &mut state.form;
+                // A name that was only what the last choice suggested goes with it.
+                let suggested = [From::Alpine.name(), From::Edge.name()].contains(&form.name.as_str()) || form.archive.as_deref().is_some_and(|a| archive_name(a) == form.name);
+                if suggested {
+                    form.name = from.name().to_owned();
+                    if from == From::Archive
+                        && let Some(archive) = &form.archive
+                    {
+                        form.name = archive_name(archive);
+                    }
+                }
+                form.from = from;
+            }
+            Msg::NewArchive(path) => {
+                let form = &mut state.form;
+                if form.name.is_empty() || form.archive.as_deref().is_some_and(|a| archive_name(a) == form.name) {
+                    form.name = archive_name(&path);
+                }
+                form.archive = Some(path);
+            }
+            Msg::NewName(name) => state.form.name = name,
+            Msg::NewSize(size) => state.form.size = size,
+            Msg::NewUser(user) => state.form.user = user,
+            Msg::Create => {
+                let form = &mut state.form;
+                let from = match form.from {
+                    From::Alpine => Source::Alpine { edge: false },
+                    From::Edge => Source::Alpine { edge: true },
+                    From::Archive => match &form.archive {
+                        Some(path) => Source::Archive(path.clone()),
+                        None => {
+                            form.error = Some("Choose an archive".to_owned());
+                            return Update::none();
+                        }
+                    },
+                };
+                form.error = None;
+                form.making = true;
+                let new = New { name: form.name.trim().to_owned(), from, size: form.size, user: form.user.trim().to_owned() };
+                return Update::task(Task::future(async move { Msg::Created(chroot::create(new).await.map_err(|e| e.to_string())) }));
+            }
+            Msg::Created(result) => {
+                state.form.making = false;
+                match result {
+                    Ok(()) => {
+                        state.screen = Screen::Home;
+                        return Update::task(list());
+                    }
+                    Err(e) => state.form.error = Some(e),
+                }
+            }
         }
         Update::none()
     }
 
     fn view(&self, state: &State) -> Element<Msg> {
-        match state.sessions.iter().find(|s| Some(s.id) == state.shown) {
-            Some(session) => page(1, session_view(state, session)).into(),
-            None => page(0, home(state)).into(),
+        if let Some(session) = state.sessions.iter().find(|s| Some(s.id) == state.shown) {
+            return page(1, session_view(state, session));
         }
+        let screen = match &state.screen {
+            Screen::Home => page(0, home(state)),
+            Screen::Settings(name) => match state.chroot(name) {
+                Some(chroot) => page(2, settings(state, chroot)),
+                None => page(0, home(state)),
+            },
+            Screen::New => page(3, new_page(state)),
+        };
+        let asking = state.removing.as_ref().map(|name| {
+            let image = state.chroot(name).map(|c| shown_path(&c.image)).unwrap_or_default();
+            dialog(format!("Stops it first. Removing the image deletes {image}."))
+                .title(format!("Remove {name}?"))
+                .button("Cancel", Msg::Cancel)
+                .button("Remove with image", Msg::Remove(true))
+                .primary("Remove", Msg::Remove(false))
+        });
+        modal(screen, asking).into()
     }
 }
 
-/// The chroots, dwindle's own prompt, and the sessions there are.
+/// Changes a setting of the chroot whose settings are shown.
+fn configure(state: &mut State, setting: Setting) -> Update<Msg, Request> {
+    let Screen::Settings(name) = &state.screen else { return Update::none() };
+    let name = name.clone();
+    Update::task(now(move || chroot::configure(&name, setting), |()| Msg::Done(None)))
+}
+
+/// A path on the store as someone looking at the store sees it.
+fn shown_path(path: &str) -> String {
+    path.strip_prefix("/var/run/store/").unwrap_or(path).to_owned()
+}
+
+/// What a chroot made from the archive at `path` might be called: its name, up to the first dot.
+fn archive_name(path: &str) -> String {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let stem = file.split('.').next().unwrap_or(file);
+    stem.chars().filter(|c| c.is_ascii_alphanumeric() || "-_".contains(*c)).take(32).collect()
+}
+
+/// `n` bytes, as people say them: a whole number of gigabytes without a point.
+fn bytes(n: u64) -> String {
+    let mib = n as f64 / MIB as f64;
+    if mib < 1000.0 {
+        return format!("{mib:.0} MB");
+    }
+    let gb = format!("{:.1}", mib / 1024.0);
+    format!("{} GB", gb.strip_suffix(".0").unwrap_or(&gb))
+}
+
+fn small(s: impl Into<String>) -> Element<Msg> {
+    text(s).style(TextStyle { grey: theme::DARK, ..theme::small() }).into()
+}
+
+fn heading(s: &str) -> Element<Msg> {
+    text(s).style(theme::small()).into()
+}
+
+/// The tabs open, the chroots, and dwindle's own prompt.
 fn home(state: &State) -> Element<Msg> {
-    let mut items: Vec<Element<Msg>> = Vec::new();
-    for session in &state.sessions {
-        items.push(list_item(session.title()).icon(Icon::Play).detail("Open").on_press(Msg::Show(Some(session.id))).key(format!("session {}", session.id)));
+    let mut content = vec![row([text("Terminal").style(theme::title()).into(), expand(space(0, 0)).into(), button("New").on_press(Msg::New).into()]).align(Align::Center).into()];
+    if !state.sessions.is_empty() {
+        content.push(heading("Open"));
+        let tabs = state.sessions.iter().map(|s| button(tab_label(s)).on_press(Msg::Show(Some(s.id))).key(format!("tab {}", s.id)));
+        content.push(layout_grid([Track::Fr(1), Track::Fr(1), Track::Fr(1)], tabs).spacing(theme::SPACE_S).into());
     }
-    for c in &state.chroots {
-        let detail = match c.processes {
-            0 => "Stopped".to_owned(),
-            1 => "1 process".to_owned(),
-            n => format!("{n} processes"),
-        };
-        items.push(list_item(c.name.clone()).icon(Icon::Server).detail(detail).on_press(Msg::Open(Target::Chroot(c.name.clone()), c.name.clone())).key(format!("chroot {}", c.name)));
+    let mut cards: Vec<Element<Msg>> = Vec::new();
+    for c in &state.listing.chroots {
+        cards.push(chroot_card(c, state.job(&c.name)).key(format!("chroot {}", c.name)));
     }
-    items.push(list_item("dwindle").icon(Icon::Tablet).detail("dwindle's own shell").on_press(Msg::Open(Target::Prompt, "dwindle".to_owned())).key("prompt"));
-    let mut content = vec![row([text("Terminal").style(theme::title()).into()]).into()];
-    if let Some(e) = &state.error {
-        content.push(text(e.clone()).into());
+    // Being made, before there's a chroot to show.
+    for job in state.listing.jobs.iter().filter(|j| state.chroot(&j.chroot).is_none()) {
+        cards.push(job_card(job).key(format!("making {}", job.chroot)));
     }
-    content.push(expand(scroll(column(items))).into());
+    cards.push(
+        card(column([
+            text("dwindle").style(theme::body().bold()).into(),
+            row([button("Shell").primary().on_press(Msg::Open(None, false)).into()]).into(),
+        ])
+        .spacing(theme::SPACE_S))
+        .key("dwindle"),
+    );
+    content.push(expand(scroll(column(cards).spacing(theme::SPACE_M))).into());
+    // Under the cards, so that it coming and going moves none of them.
+    if let Some(note) = &state.note {
+        content.push(text(note.clone()).into());
+    }
     column(content).spacing(theme::SPACE_M).padding(theme::SPACE_M).into()
+}
+
+fn tab_label(session: &Session) -> String {
+    let mut label = session.title();
+    if label.chars().count() > 18 {
+        label = label.chars().take(17).collect::<String>() + "…";
+    }
+    label
+}
+
+/// What a chroot is, how big, and whom its shells are.
+fn about(c: &Chroot) -> String {
+    let mut parts = Vec::new();
+    if !c.system.is_empty() {
+        parts.push(c.system.clone());
+    }
+    parts.push(match c.used {
+        Some(used) => format!("{} of {}", bytes(used), bytes(c.size)),
+        None => bytes(c.size),
+    });
+    parts.push(if c.user.is_empty() { "root".to_owned() } else { c.user.clone() });
+    parts.join(" · ")
+}
+
+fn running(c: &Chroot) -> String {
+    match c.processes {
+        0 => "stopped".to_owned(),
+        1 => "running · 1 process".to_owned(),
+        n => format!("running · {n} processes"),
+    }
+}
+
+fn chroot_card(c: &Chroot, job: Option<&Job>) -> Element<Msg> {
+    let state = match job {
+        Some(j) if j.failed.is_some() => "failed".to_owned(),
+        Some(j) if j.doing == Doing::Exporting => "exporting".to_owned(),
+        Some(_) => "creating".to_owned(),
+        None => running(c),
+    };
+    let mut lines = vec![
+        row([text(c.name.clone()).style(theme::body().bold()).into(), expand(space(0, 0)).into(), small(state)]).align(Align::Center).into(),
+        small(about(c)),
+    ];
+    match job {
+        Some(job) => lines.extend(progress(job)),
+        None => {
+            let mut buttons = vec![
+                button("Shell").primary().on_press(Msg::Open(Some(c.name.clone()), false)).into(),
+                button("Root shell").on_press(Msg::Open(Some(c.name.clone()), true)).into(),
+            ];
+            if c.processes > 0 {
+                buttons.push(button("Stop").on_press(Msg::Stop(c.name.clone())).into());
+            }
+            buttons.push(expand(space(0, 0)).into());
+            let more = [("Settings", Msg::Settings(c.name.clone())), ("Export", Msg::Export(c.name.clone())), ("Remove", Msg::AskRemove(c.name.clone()))];
+            buttons.push(icon_button(Icon::More).small().menu(more).into());
+            lines.push(row(buttons).spacing(theme::SPACE_S).align(Align::Center).into());
+        }
+    }
+    card(column(lines).spacing(theme::SPACE_S)).into()
+}
+
+/// A chroot that's being made, before it's a chroot.
+fn job_card(job: &Job) -> Element<Msg> {
+    let state = if job.failed.is_some() { "failed" } else { "creating" };
+    let mut lines = vec![row([text(job.chroot.clone()).style(theme::body().bold()).into(), expand(space(0, 0)).into(), small(state)]).align(Align::Center).into()];
+    lines.extend(progress(job));
+    card(column(lines).spacing(theme::SPACE_S)).into()
+}
+
+/// How far a job's got, or why it failed.
+fn progress(job: &Job) -> Vec<Element<Msg>> {
+    if let Some(why) = &job.failed {
+        let what = if job.doing == Doing::Exporting { "Couldn't export" } else { "Couldn't create" };
+        return vec![text(format!("{what}: {why}")).into(), row([button("OK").on_press(Msg::Dismiss(job.chroot.clone())).into()]).into()];
+    }
+    let of = |done: u64| match job.total {
+        Some(total) => format!("{} of {}", bytes(done), bytes(total)),
+        None => bytes(done),
+    };
+    let line = match job.doing {
+        Doing::Writing => format!("Writing image · {}", of(job.done)),
+        Doing::Downloading => format!("Downloading · {}", of(job.done)),
+        Doing::Unpacking => format!("Unpacking · {}", of(job.done)),
+        Doing::AddingUser => "Adding user".to_owned(),
+        Doing::Exporting => format!("Exporting · {}", bytes(job.done)),
+    };
+    let mut out = vec![small(line)];
+    if let Some(total) = job.total.filter(|t| *t > 0) {
+        out.push(meter((job.done.saturating_mul(100) / total) as u32, 16 * 1024, 24).into());
+    }
+    out
+}
+
+/// A chroot's settings: whether it's writable, whom its shells are, and what it has of dwindle's.
+fn settings(state: &State, c: &Chroot) -> Element<Msg> {
+    let mut items: Vec<Element<Msg>> = vec![
+        row([icon_button(Icon::Back).on_press(Msg::Home).into(), expand(text(c.name.clone()).style(theme::title())).into()]).spacing(theme::SPACE_M).align(Align::Center).into(),
+        small(format!("{} · {}", shown_path(&c.image), about(c))),
+        checkbox("Writable", c.writable).on_toggle(Msg::Writable).into(),
+        heading("User"),
+        row([
+            expand(text_input(&state.user).placeholder("root").on_change(Msg::User).on_submit(Msg::SaveUser)).into(),
+            button("Save").enabled(state.user.trim() != c.user).on_press(Msg::SaveUser).into(),
+        ])
+        .spacing(theme::SPACE_S)
+        .align(Align::Center)
+        .into(),
+        heading("Mounts"),
+    ];
+    for (source, label, toggle) in MOUNTS {
+        items.push(checkbox(label, c.mounts.iter().any(|m| m == source)).on_toggle(toggle).into());
+    }
+    for path in c.mounts.iter().filter(|m| m.starts_with('/')) {
+        items.push(small(path.clone()));
+    }
+    items.push(small("Takes effect when it next starts."));
+    if let Some(note) = &state.note {
+        items.push(text(note.clone()).into());
+    }
+    expand(scroll(column(items).spacing(theme::SPACE_M).padding(theme::SPACE_M))).into()
+}
+
+/// Making a chroot: what from, what it's called, how big, and its user.
+fn new_page(state: &State) -> Element<Msg> {
+    let form = &state.form;
+    let choice = |label: &str, chosen: bool, msg: Msg| -> Element<Msg> {
+        let b = button(label).on_press(msg);
+        if chosen { b.primary() } else { b }.into()
+    };
+    let mut items: Vec<Element<Msg>> = vec![
+        row([icon_button(Icon::Back).on_press(Msg::Home).into(), expand(text("New chroot").style(theme::title())).into()]).spacing(theme::SPACE_M).align(Align::Center).into(),
+        heading("From"),
+        row([
+            choice("Alpine", form.from == From::Alpine, Msg::NewFrom(From::Alpine)),
+            choice("Alpine edge", form.from == From::Edge, Msg::NewFrom(From::Edge)),
+            choice("Archive", form.from == From::Archive, Msg::NewFrom(From::Archive)),
+        ])
+        .spacing(theme::SPACE_S)
+        .into(),
+    ];
+    match form.from {
+        From::Alpine | From::Edge => {}
+        From::Archive => {
+            let archives = state.room.as_ref().map(|r| r.archives.as_slice()).unwrap_or_default();
+            if archives.is_empty() {
+                items.push(small("No .tar or .tar.gz on the user store"));
+            }
+            for path in archives {
+                let chosen = form.archive.as_deref() == Some(path.as_str());
+                let item = list_item(shown_path(path)).on_press(Msg::NewArchive(path.clone()));
+                items.push(if chosen { item.icon(Icon::Check) } else { item.icon(Icon::File) }.key(format!("archive {path}")));
+            }
+        }
+    }
+    items.push(heading("Name"));
+    items.push(text_input(&form.name).on_change(Msg::NewName).into());
+    items.push(heading("Size"));
+    let most = state.room.as_ref().map_or(4096 * MIB, |r| r.most);
+    let sizes: Vec<Element<Msg>> = SIZES.iter().chain([&most]).map(|&size| choice(&bytes(size), form.size == size, Msg::NewSize(size))).collect();
+    let free = match state.room.as_ref().map(|r| r.free) {
+        Some(Some(free)) => format!("{} free", bytes(free)),
+        Some(None) => "the store isn't here".to_owned(),
+        None => String::new(),
+    };
+    items.push(row(sizes).spacing(theme::SPACE_S).into());
+    items.push(small(free));
+    items.push(heading("User"));
+    items.push(text_input(&form.user).placeholder("root").on_change(Msg::NewUser).into());
+    items.push(row([button(if form.making { "Creating…" } else { "Create" }).primary().enabled(!form.making).on_press(Msg::Create).into()]).into());
+    if let Some(error) = &form.error {
+        items.push(text(error.clone()).into());
+    }
+    expand(scroll(column(items).spacing(theme::SPACE_M).padding(theme::SPACE_M))).into()
 }
 
 /// A bar to go between sessions, over the terminal.
 fn session_view(state: &State, session: &Session) -> Element<Msg> {
     let mut bar: Vec<Element<Msg>> = vec![icon_button(Icon::Back).on_press(Msg::Show(None)).into()];
     for s in &state.sessions {
-        let mut label = s.title();
-        if label.chars().count() > 18 {
-            label = label.chars().take(17).collect::<String>() + "…";
-        }
-        let tab = button(label).on_press(Msg::Show(Some(s.id)));
+        let tab = button(tab_label(s)).on_press(Msg::Show(Some(s.id)));
         let tab = if s.id == session.id { tab.primary() } else { tab };
         bar.push(tab.into());
     }
@@ -265,7 +760,7 @@ fn session_view(state: &State, session: &Session) -> Element<Msg> {
     column([
         row(bar).spacing(theme::SPACE_S).padding(theme::SPACE_S).into(),
         // At the top: it's shorter than its room while the keyboard's up.
-        expand(row([space(theme::SPACE_S, 0).into(), expand(grid(session.term.clone(), Msg::Input)).into(), space(theme::SPACE_S, 0).into()]).align(Align::Start))
+        expand(row([space(theme::SPACE_S, 0).into(), expand(grid(session.term.clone(), Msg::Input).autofocus()).into(), space(theme::SPACE_S, 0).into()]).align(Align::Start))
             .key(format!("grid {}", session.id)),
     ])
     .into()
@@ -273,4 +768,23 @@ fn session_view(state: &State, session: &Session) -> Element<Msg> {
 
 pub fn root() -> Element<Request> {
     component(Terminal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_archive_suggests_a_name() {
+        assert_eq!(archive_name("/var/run/store/Chroots/alpine-20261108-1640.tar.gz"), "alpine-20261108-1640");
+        assert_eq!(archive_name("/var/run/store/debian 13.tar"), "debian13");
+    }
+
+    #[test]
+    fn sizes_are_said_as_people_say_them() {
+        assert_eq!(bytes(512 * MIB), "512 MB");
+        assert_eq!(bytes(2048 * MIB), "2 GB");
+        assert_eq!(bytes(1536 * MIB), "1.5 GB");
+        assert_eq!(bytes((4 << 30) - 4096), "4 GB");
+    }
 }

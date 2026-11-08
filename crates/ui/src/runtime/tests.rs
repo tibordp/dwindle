@@ -420,6 +420,48 @@ fn tab_moves_focus_and_a_tap_elsewhere_leaves_the_field() {
     assert_eq!(ui.focused(), None);
 }
 
+/// A button that brings up a field to type into.
+struct Opening;
+
+#[derive(Clone)]
+struct Open;
+
+impl Component for Opening {
+    type State = bool;
+    type Msg = Open;
+    type Out = ();
+
+    fn update(&self, open: &mut bool, _: Open) -> Update<Open, ()> {
+        *open = true;
+        Update::none()
+    }
+
+    fn view(&self, open: &bool) -> Element<Open> {
+        let mut items = vec![button("Open").on_press(Open).into()];
+        if *open {
+            items.push(text_input("").autofocus());
+        }
+        column(items).spacing(20).into()
+    }
+}
+
+#[test]
+fn a_field_that_appears_to_be_typed_into_takes_focus_once() {
+    let (mut ui, mut s) = start(component(Opening));
+    assert_eq!(ui.focused(), None);
+    let open = centre(&ui, 0);
+    tap(&mut ui, open, ms(0));
+    render(&mut ui, &mut s);
+    assert_eq!(ui.purpose(), Some(Purpose::Text), "the keyboard comes up");
+    // Left, it stays left: it took focus as it appeared, not whenever it's there.
+    tap(&mut ui, Point::new(W - 5, H - 5), ms(10));
+    render(&mut ui, &mut s);
+    assert_eq!(ui.focused(), None);
+    tap(&mut ui, open, ms(20));
+    render(&mut ui, &mut s);
+    assert_ne!(ui.purpose(), Some(Purpose::Text));
+}
+
 #[test]
 fn the_focus_ring_goes_at_a_touch_or_out_of_sight_and_focus_stays() {
     let (mut ui, _) = start(component(Form));
@@ -1024,6 +1066,20 @@ mod selecting {
         press(ui, r.x + r.w / 2, r.y + r.h / 2, TouchPhase::Down, now);
         press(ui, r.x + r.w / 2, r.y + r.h / 2, TouchPhase::Up, now);
         ui.render();
+    }
+
+    #[test]
+    fn a_button_with_a_menu_offers_it_and_sends_whats_chosen() {
+        let root: Element<u8> = column([crate::widgets::icon_button(crate::widgets::Icon::More).menu([("Stop", 1), ("Remove", 2)]).into()]).into();
+        let mut ui = Ui::new(root, 600, 800);
+        ui.render();
+        press(&mut ui, 10, 10, TouchPhase::Down, Duration::ZERO);
+        press(&mut ui, 10, 10, TouchPhase::Up, Duration::from_millis(50));
+        ui.render();
+        assert_eq!(ui.menu_rects().len(), 2);
+        assert!(ui.output().is_empty(), "pressing only opens it");
+        choose(&mut ui, 1, Duration::from_millis(100));
+        assert_eq!(ui.output(), [2]);
     }
 
     #[test]

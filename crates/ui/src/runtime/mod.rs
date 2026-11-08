@@ -494,6 +494,9 @@ impl<O: 'static> Ui<O> {
                 }
             }
         }
+        if let Some(f) = self.tree.take_autofocus() {
+            self.set_focus(Some(f), false, now);
+        }
     }
 
     /// Scrolls the focused widget into the part of the screen that shows,

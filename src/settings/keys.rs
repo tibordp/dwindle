@@ -98,6 +98,10 @@ pub const CHROOT_USER: Key<Text> =
     Key::new("/chroots/*/user", Text(Cow::Borrowed("")), "whom programs run as in the chroot when nobody says, by name in its /etc/passwd; root if none");
 
 #[cfg(feature = "chroots")]
+pub const CHROOT_SYSTEM: Key<Text> =
+    Key::new("/chroots/*/system", Text(Cow::Borrowed("")), "what the chroot is, as its /etc/os-release said when it last ran; kept by dwindle");
+
+#[cfg(feature = "chroots")]
 pub const CHROOT_MOUNT_SOURCE: Key<Text> = Key::new(
     "/chroots/*/mounts/*/source",
     Text(Cow::Borrowed("")),
@@ -118,6 +122,8 @@ pub(super) static ALL: &[&dyn Entry] = &[
     &CHROOT_WRITABLE,
     #[cfg(feature = "chroots")]
     &CHROOT_USER,
+    #[cfg(feature = "chroots")]
+    &CHROOT_SYSTEM,
     #[cfg(feature = "chroots")]
     &CHROOT_MOUNT_SOURCE,
     #[cfg(feature = "chroots")]

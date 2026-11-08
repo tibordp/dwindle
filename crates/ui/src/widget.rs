@@ -197,11 +197,12 @@ pub struct Element<M> {
     widget: Box<dyn Widget<M>>,
     tag: TypeId,
     key: Option<u64>,
+    autofocus: bool,
 }
 
 impl<M: 'static> Element<M> {
     pub fn new<W: Widget<M>>(widget: W) -> Element<M> {
-        Element { widget: Box::new(widget), tag: TypeId::of::<W>(), key: None }
+        Element { widget: Box::new(widget), tag: TypeId::of::<W>(), key: None, autofocus: false }
     }
 
     /// Ties this element's state to `key` among its siblings, rather than
@@ -213,15 +214,26 @@ impl<M: 'static> Element<M> {
         self
     }
 
+    /// Takes focus when it first appears, as if tapped, unless it's behind an open dialog: a
+    /// field there is to be typed into, or a terminal. Of several at once, the first.
+    pub fn autofocus(mut self) -> Element<M> {
+        self.autofocus = true;
+        self
+    }
+
     pub fn widget(&self) -> &dyn Widget<M> {
         &*self.widget
     }
 }
 
-/// `.key(…)` on anything that becomes an element.
+/// `.key(…)` and `.autofocus()` on anything that becomes an element.
 pub trait Keyed<M: 'static>: Into<Element<M>> {
     fn key(self, key: impl Hash) -> Element<M> {
         self.into().key(key)
+    }
+
+    fn autofocus(self) -> Element<M> {
+        self.into().autofocus()
     }
 }
 
@@ -241,6 +253,8 @@ pub struct Tree {
     pub purpose: Option<Purpose>,
     pub modal: bool,
     pub page_id: Option<u64>,
+    /// It's new, and is to take focus.
+    autofocus: bool,
 }
 
 impl Tree {
@@ -257,6 +271,7 @@ impl Tree {
             purpose: e.widget.purpose(),
             modal: e.widget.modal(),
             page_id: e.widget.page_id(),
+            autofocus: e.autofocus,
         };
         e.widget.diff(&mut tree);
         tree
@@ -355,6 +370,24 @@ impl Tree {
     /// Whether `id` is here and not behind an open dialog.
     pub fn is_live(&self, id: NodeId) -> bool {
         self.id == id || self.live_children().iter().any(|c| c.is_live(id))
+    }
+
+    /// The first node that's new and is to take focus, if it's focusable and not behind an
+    /// open dialog; none of them is to any more.
+    pub fn take_autofocus(&mut self) -> Option<NodeId> {
+        fn clear(tree: &mut Tree) {
+            tree.autofocus = false;
+            tree.children.iter_mut().for_each(clear);
+        }
+        fn first(tree: &Tree) -> Option<NodeId> {
+            if tree.autofocus && tree.focusable {
+                return Some(tree.id);
+            }
+            tree.live_children().iter().find_map(first)
+        }
+        let found = first(self);
+        clear(self);
+        found
     }
 
     /// Every focusable node not behind an open dialog, in tree order.

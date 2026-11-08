@@ -38,6 +38,8 @@ pub enum Change {
     Time,
     /// A setting, any setting.
     Settings,
+    /// A chroot was added, removed, started or stopped, or something being done to one moved on.
+    Chroots,
 }
 
 /// Notices from now on. A receiver that falls behind gets `Lagged`: some notices were

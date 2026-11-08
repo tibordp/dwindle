@@ -60,7 +60,7 @@ pub fn shell() -> Shell {
         App { name: "snake", label: "Snake", icon: Icon::Gamepad, root: Box::new(snake::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: true, exports: &[], imports: &[power::NAME] },
         // Anything run in a chroot is as good as root: nothing else imports dwindle:chroot.
         #[cfg(feature = "chroots")]
-        App { name: "terminal", label: "Terminal", icon: Icon::Server, root: Box::new(dwindle_apps::terminal::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: true, exports: &[], imports: &[dwindle_api::chroot::NAME] },
+        App { name: "terminal", label: "Terminal", icon: Icon::Terminal, root: Box::new(dwindle_apps::terminal::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: true, exports: &[], imports: &[dwindle_api::chroot::NAME, dwindle_api::changes::NAME] },
     ];
     #[cfg(feature = "apps")]
     {

@@ -12,6 +12,7 @@ backspace
 battery-2
 calculator
 calendar
+check
 chevron-left
 chevron-right
 clipboard
@@ -24,6 +25,7 @@ cloud-storm
 device-gamepad-2
 device-tablet
 divide
+dots
 droplet
 equal
 eraser
@@ -56,6 +58,7 @@ sun
 sunrise
 sunset
 tag
+terminal-2
 trash
 usb
 wind
