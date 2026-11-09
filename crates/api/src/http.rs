@@ -13,10 +13,11 @@ use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use http_body_util::{BodyExt, Empty};
+use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper::body::Bytes;
-use hyper::header::{ACCEPT, CONNECTION, CONTENT_TYPE, HOST, LOCATION, USER_AGENT};
+use hyper::header::{ACCEPT, CONNECTION, CONTENT_TYPE, COOKIE, HOST, LOCATION, SET_COOKIE, USER_AGENT};
+use hyper::Method;
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -24,7 +25,8 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::pki_types::ServerName;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore, crypto};
 
-use crate::{net, power};
+use crate::cookies::Cookies;
+use crate::{clock, net, power};
 
 /// All of a request, redirects included.
 const WITHIN: Duration = Duration::from_secs(30);
@@ -82,18 +84,21 @@ pub async fn get(url: &str) -> io::Result<Response> {
     let _awake = power::hold("https").awake().low_latency().at_most(WITHIN);
     tokio::time::timeout(WITHIN, async {
         net::online(NETWORK_WITHIN).await.map_err(io::Error::other)?;
-        follow(url, ANYTHING).await
+        follow(url, ANYTHING, None, None).await
     })
     .await
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the server took too long"))?
 }
 
-/// Fetches `url` as [`get`] does, asking for something to show: HTML, or else text.
-pub async fn page(url: &str) -> io::Result<Response> {
+/// Fetches `url` as [`get`] does, asking for something to show: HTML, or else text. With
+/// `cookies`, it sends what's kept there for each address on the way, and keeps what's set.
+/// With `form`, it sends that by `POST` (as `application/x-www-form-urlencoded`), as far as
+/// a redirect that says to go on with `GET`.
+pub async fn page(url: &str, cookies: Option<&Cookies>, form: Option<&str>) -> io::Result<Response> {
     let _awake = power::hold("https").awake().low_latency().at_most(WITHIN);
     tokio::time::timeout(WITHIN, async {
         net::online(NETWORK_WITHIN).await.map_err(io::Error::other)?;
-        follow(url, PAGES).await
+        follow(url, PAGES, cookies, form).await
     })
     .await
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the server took too long"))?
@@ -110,7 +115,7 @@ pub async fn download(url: &str, to: &mut (dyn AsyncWrite + Unpin + Send)) -> io
         .map_err(io::Error::other)?;
     let mut url = Url::parse(url)?;
     for _ in 0..=REDIRECTS {
-        let (response, location, written) = fetch(&url, ANYTHING, Some(&mut *to)).await?;
+        let (response, location, written) = fetch(&url, ANYTHING, None, None, Some(&mut *to)).await?;
         match location.filter(|_| matches!(response.status, 301 | 302 | 303 | 307 | 308)) {
             Some(location) => url = url.join(&location)?,
             None => return response.ok().map(|_| written),
@@ -192,12 +197,19 @@ impl Url {
     }
 }
 
-async fn follow(url: &str, accept: &str) -> io::Result<Response> {
+async fn follow(url: &str, accept: &str, cookies: Option<&Cookies>, mut form: Option<&str>) -> io::Result<Response> {
     let mut url = Url::parse(url)?;
     for _ in 0..=REDIRECTS {
-        let (response, location, _) = fetch(&url, accept, None).await?;
+        let (response, location, _) = fetch(&url, accept, cookies, form, None).await?;
         match location.filter(|_| matches!(response.status, 301 | 302 | 303 | 307 | 308)) {
-            Some(location) => url = url.join(&location)?,
+            Some(location) => {
+                url = url.join(&location)?;
+                // Only these two say to send the form again; the rest go on with `GET`, as
+                // browsers do.
+                if !matches!(response.status, 307 | 308) {
+                    form = None;
+                }
+            }
             None => return Ok(Response { url: url.text(), ..response }),
         }
     }
@@ -232,23 +244,42 @@ async fn connect(url: &Url) -> io::Result<TcpStream> {
 /// One request on one connection: the response, where it redirects to if it does, and how
 /// much was written to `to`. A successful response's body goes there as it comes, if there's
 /// somewhere, rather than in the response.
-async fn fetch(url: &Url, accept: &str, mut to: Option<&mut (dyn AsyncWrite + Unpin + Send)>) -> io::Result<(Response, Option<String>, u64)> {
+async fn fetch(
+    url: &Url,
+    accept: &str,
+    cookies: Option<&Cookies>,
+    form: Option<&str>,
+    mut to: Option<&mut (dyn AsyncWrite + Unpin + Send)>,
+) -> io::Result<(Response, Option<String>, u64)> {
     let name = ServerName::try_from(url.host.clone()).map_err(|_| invalid(format!("{} isn't a host name", url.host)))?;
     let tcp = connect(url).await?;
     let tls = TLS.connect(name, tcp).await?;
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls)).await.map_err(io::Error::other)?;
-    let request = Request::get(url.target.as_str())
+    let path = url.target.split('?').next().unwrap_or("/").to_owned();
+    let mut request = Request::builder().method(if form.is_some() { Method::POST } else { Method::GET }).uri(url.target.as_str());
+    if form.is_some() {
+        request = request.header(CONTENT_TYPE, "application/x-www-form-urlencoded");
+    }
+    if let Some(cookie) = cookies.and_then(|c| c.header(&url.host, &path, clock::now())) {
+        request = request.header(COOKIE, cookie);
+    }
+    let request = request
         .header(HOST, url.authority())
         .header(USER_AGENT, AGENT)
         .header(ACCEPT, accept)
         .header(CONNECTION, "close")
-        .body(Empty::<Bytes>::new())
+        .body(Full::new(Bytes::from(form.unwrap_or_default().to_owned())))
         .map_err(|e| invalid(e.to_string()))?;
     let exchange = async move {
         let mut response = sender.send_request(request).await.map_err(io::Error::other)?;
         let status = response.status().as_u16();
         let location = response.headers().get(LOCATION).and_then(|l| l.to_str().ok()).map(str::to_owned);
         let content_type = response.headers().get(CONTENT_TYPE).and_then(|l| l.to_str().ok()).map(str::to_owned);
+        if let Some(cookies) = cookies {
+            for set in response.headers().get_all(SET_COOKIE).iter().filter_map(|v| v.to_str().ok()) {
+                cookies.store(&url.host, &path, set, clock::now());
+            }
+        }
         let mut body = Vec::new();
         let mut written = 0u64;
         let to = to.as_deref_mut().filter(|_| (200..300).contains(&status));
@@ -331,17 +362,23 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn https_against_real_servers() {
-        let ok = follow("https://api.open-meteo.com/v1/forecast?latitude=46&longitude=14&current=temperature_2m", ANYTHING).await.unwrap();
+        let ok = follow("https://api.open-meteo.com/v1/forecast?latitude=46&longitude=14&current=temperature_2m", ANYTHING, None, None).await.unwrap();
         assert_eq!(ok.status, 200);
         assert!(std::str::from_utf8(&ok.body).unwrap().contains("temperature_2m"));
 
         // "latest" redirects to whichever release that is.
-        let redirected = follow("https://github.com/rustls/rustls/releases/latest", ANYTHING).await.unwrap();
+        let redirected = follow("https://github.com/rustls/rustls/releases/latest", ANYTHING, None, None).await.unwrap();
         assert_eq!(redirected.status, 200);
+
+        // A form by POST, and a 303 after one going on with GET.
+        let posted = follow("https://httpbin.org/post", ANYTHING, None, Some("a=1&b=two+words")).await.unwrap();
+        assert!(std::str::from_utf8(&posted.body).unwrap().contains("two words"));
+        let then = follow("https://httpbin.org/redirect-to?url=%2Fget&status_code=303", ANYTHING, None, Some("a=1")).await.unwrap();
+        assert_eq!((then.status, then.url.as_str()), (200, "https://httpbin.org/get"));
 
         // The roots are what say no to these.
         for bad in ["https://expired.badssl.com/", "https://self-signed.badssl.com/", "https://wrong.host.badssl.com/", "https://untrusted-root.badssl.com/"] {
-            let e = follow(bad, ANYTHING).await.expect_err(bad);
+            let e = follow(bad, ANYTHING, None, None).await.expect_err(bad);
             println!("{bad}: {e}");
         }
     }

@@ -169,7 +169,7 @@ starts the service table, and the main thread parks for good.
  crates/apps          dwindle-apps: the apps in processes of their own
  crates/ext3          dwindle-ext3: makes an empty ext3 filesystem, for chroot create; std only
  crates/term          dwindle-term: a terminal's state from what a program writes, its keys, and its grid widget
- crates/html          dwindle-html: HTML read into blocks of styled, linked text; knows nothing of the screen
+ crates/html          dwindle-html: HTML read into blocks of styled, linked text, with CSS's display and an article found; knows nothing of the screen
  .  (src/)            dwindle: PID 1 and the binary
 
  dwindle ──► dwindle-apps ──► dwindle-api
@@ -464,7 +464,7 @@ Everything on screen is in the table in `apps/mod.rs`:
 | Paper | process | stop | repaint | changes, clock, power, print, store, system |
 | Browser | process | keep | screen | net, power |
 
-Notes and Widgets export `dwindle:open`. An empty imports list still leaves what takes no
+Notes, Widgets and Browser export `dwindle:open`. An empty imports list still leaves what takes no
 asking: reading the clock, its own folder, painting.
 
 The launcher is first, so it's in front at boot and it's what `Request::Home` goes to. Recovery's
@@ -811,6 +811,36 @@ or as SSH's command (see [Ways in](#ways-in)):
 - Signals the client sends go to the program, or on a terminal to what's in front. Hanging up
   sends it SIGHUP, or hangs up the terminal.
 
+## The browser
+
+The Browser app (`crates/apps/src/browser.rs`) reads pages with `dwindle-html`, which knows
+nothing of the screen or the network: it parses with html5ever and says what the page needs
+fetched.
+
+- **What's read.** By default only a page's article, found as Firefox's reader view finds it:
+  paragraphs score what they're in, names like `article` or `sidebar` count for or against,
+  links count against, and inside the best, what's mostly links or furniture is dropped. A page
+  with nothing like one is read whole, as is any page on asking.
+- **CSS** decides only whether something shows: rules that set `display` or `visibility`, for a
+  536 CSS pixel wide, monochrome, touch screen, without rules that need a pseudo-class. Style
+  sheets are fetched before the page is shown, with the 24 latest kept.
+- **Nothing runs.** `<noscript>` is shown, a `<meta>` refresh soon is followed in the page's
+  place, and a closed `<details>` shows its summary.
+- **Pictures** (PNG, JPEG, WebP, GIF) are decoded and dithered to 16 greys by
+  `dwindle_ui::image`, at twice the width the page gives them, no wider than the screen. None
+  takes more than 12 megapixels to decode, nor all of a page's 24 shown. Only the page on
+  screen and the one before keep theirs.
+- **Forms** are shown with their text fields (passwords as dots) and buttons, and sent by `GET`
+  or `POST` as the page or the button says; the rest of a form's fields are sent as the page
+  has them. A form that sends files isn't shown. Reloading a page a form was sent to sends it
+  again, unless the server sent the browser on from there.
+- **One refresh a page:** what's on screen stays until the next page has its HTML, CSS and
+  pictures, or until its pictures have had 3 s; any later come together.
+- **History:** 30 pages, each coming back to where it was read to. Links to `#places` go to
+  them. Cookies are kept in memory while the browser runs. `.html` files open from Files.
+- Words without a dot are searched for on DuckDuckGo's HTML results page. Plain HTTP isn't
+  fetched: `http://` links go to `https://`.
+
 ## Networking
 
 There's no NetworkManager, wpa_supplicant, dhclient or anything else: it's all here, and all
@@ -870,8 +900,9 @@ small, because it talks directly to netlink and ioctls.
   servers themselves.
 - **HTTPS** is rustls and webpki roots with hyper, in `dwindle-api`, one connection per request.
   Certificates are checked against the clock, so a clock far enough off fails, saying so. `get`
-  takes at most 4 MiB in 30 s, into memory, as does `page`, which asks for HTML or text to show;
-  both say where a response came from after redirects, and its `Content-Type`. `download` writes
+  takes at most 4 MiB in 30 s, into memory, as does `page`, which asks for HTML or text to show
+  and sends and keeps cookies in a jar it's given; both say where a response came from after
+  redirects, and its `Content-Type`. `download` writes
   what comes to where it's told, of any size, as long as the server doesn't go quiet for 30 s.
 
 Nothing on the network gets an answer while the system sleeps.

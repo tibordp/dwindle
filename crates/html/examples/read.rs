@@ -1,6 +1,7 @@
-//! Prints a page as the reader sees it: `cargo run -p dwindle-html --example read FILE URL [whole]`.
+//! Prints a page as the reader sees it, and the style sheets it asks for:
+//! `cargo run -p dwindle-html --example read FILE URL [whole] [SHEET…]`.
 
-use dwindle_html::{Block, Kind, Options, read};
+use dwindle_html::{Block, Kind, Options, decode, read, stylesheets};
 
 fn show(blocks: &[Block], indent: &str, links: &[url::Url]) {
     for b in blocks {
@@ -27,17 +28,25 @@ fn show(blocks: &[Block], indent: &str, links: &[url::Url]) {
             }
             Block::Quote(inner) => show(inner, &format!("{indent}> "), links),
             Block::Rule => println!("{indent}---"),
+            Block::Image { image, alt, .. } => println!("{indent}[image {image}: {alt}]"),
+            Block::Field { form, field } => println!("{indent}[field {form}.{field}]"),
+            Block::Anchor(name) => println!("{indent}#{name}"),
         }
     }
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let html = std::fs::read(&args[1]).unwrap();
+    let html = decode(&std::fs::read(&args[1]).unwrap(), None);
     let url = url::Url::parse(&args[2]).unwrap();
+    for sheet in stylesheets(&html, &url) {
+        eprintln!("sheet: {sheet}");
+    }
+    let whole = args.get(3).is_some_and(|a| a == "whole");
+    let sheets: Vec<String> = args.iter().skip(3).filter(|a| *a != "whole").map(|p| std::fs::read_to_string(p).unwrap()).collect();
     let start = std::time::Instant::now();
-    let doc = read(&String::from_utf8_lossy(&html), &url, Options { whole_page: args.get(3).is_some() });
-    eprintln!("read in {:?}: {} blocks, {} links, partial {}", start.elapsed(), doc.blocks.len(), doc.links.len(), doc.partial);
+    let doc = read(&html, &url, &sheets, Options { whole_page: whole });
+    eprintln!("read in {:?}: {} blocks, {} links, {} images, {} forms, article {} partial {}", start.elapsed(), doc.blocks.len(), doc.links.len(), doc.images.len(), doc.forms.len(), doc.has_article, doc.partial);
     println!("TITLE: {}", doc.title);
     show(&doc.blocks, "", &doc.links);
 }

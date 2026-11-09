@@ -208,9 +208,7 @@ impl<M: 'static> Element<M> {
     /// Ties this element's state to `key` among its siblings, rather than
     /// to its position: for lists whose items move.
     pub fn key(mut self, key: impl Hash) -> Element<M> {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        key.hash(&mut h);
-        self.key = Some(h.finish());
+        self.key = Some(Tree::hash_key(key));
         self
     }
 
@@ -365,6 +363,22 @@ impl Tree {
             return self.children.last().map(Tree::bounds);
         }
         self.children.iter().find_map(|c| c.dialog().map(|r| r.offset(c.offset.x, c.offset.y)))
+    }
+
+    /// Where the first node keyed `key` (as [`Element::key`] hashes it) is, in this node's
+    /// coordinates, as last laid out.
+    pub fn find_keyed(&self, key: u64) -> Option<Point> {
+        if self.key == Some(key) {
+            return Some(Point::default());
+        }
+        self.children.iter().find_map(|c| c.find_keyed(key).map(|p| Point::new(p.x + c.offset.x, p.y + c.offset.y)))
+    }
+
+    /// A key as [`Element::key`] hashes it.
+    pub fn hash_key(key: impl Hash) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut h);
+        h.finish()
     }
 
     /// Whether `id` is here and not behind an open dialog.

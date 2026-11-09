@@ -9,11 +9,11 @@ in any order, and being here doesn't mean it's decided.
   renders its components too.
 - **Subscriptions:** external events (Wi-Fi status, a followed setting) arriving through
   subscriptions, cancelled along with the component, rather than a task waiting on `changes`.
-- **Callbacks as closures**, not only `fn` pointers. Props then need an explicit comparison.
+- **Callbacks as closures**, not only `fn` pointers, everywhere: so far only a text field's
+  `on_change` takes one. Props then need an explicit comparison.
 - **A JSX-like macro**, purely as syntax over the builders.
 - **A general canvas:** raw touches and drawing. The sketchpad stands in for now.
-- **Images:** decoding (`png`, `zune-jpeg`) and dithering to 16 greys once, at decode time:
-  Floyd–Steinberg for photos, ordered for anything partly redrawn.
+- **Pictures turned as the camera held them:** EXIF orientation isn't followed.
 - **Snapshot tests:** rendering trees headlessly and comparing them to reference images in the
   repository, with a command to accept intended changes.
 
@@ -83,20 +83,18 @@ and dwindle's prompt, over the terminal keyboard. Still to come, portrait only t
 
 ## The browser
 
-What there is: pages fetched over HTTPS and shown as text in pages to turn, links, back and
-forward, and a page's `<main>` first with the whole page on asking. Still to come:
+What there is is in [docs/architecture.md](docs/architecture.md#the-browser). Still to come:
 
-- **Reader mode:** finding a page's article by itself, where it has no `<main>` or its `<main>`
-  holds menus that CSS would hide (Wikipedia's languages and tools).
-- **Images**, once the toolkit decodes them (see the toolkit).
-- **Links within a page** (`#fragment`), going to where they point; for now they do nothing.
-- **Coming back to where you were** in a page, going back to it.
-- **Forms:** searches that ask by `GET` first, such as a site's own search box.
-- **Opening `.html` files** from Files, through `dwindle:open`.
-- **Some CSS:** `display: none` from style sheets, at least.
-- **Character sets** named only in the page's `<meta>`; for now it's UTF-8 unless the server
-  says Latin-1.
-- **Cookies,** for sites that need them to show anything.
+- **Choosing in a form's lists, boxes and buttons:** for now those are sent as the page has
+  them. Forms that send files.
+- **SVG pictures,** and tapping a picture that's a link.
+- **More of CSS** than whether something shows, and more of `visibility` than hiding all that's
+  inside.
+- **Character sets** other than UTF-8 and the Western single-byte ones.
+- **Cookies kept** past the browser stopping, and refused for a whole public suffix (`co.uk`),
+  which needs the list of them.
+- **A link to the same place twice** going there again: for now the second does nothing.
+- **Back from a file** opened from Files going back to Files.
 
 ## The kernel
 

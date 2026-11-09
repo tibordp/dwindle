@@ -436,10 +436,34 @@ pub const SLOP: i32 = 35;
 /// up with.
 pub struct Scroll<M> {
     child: [Element<M>; 1],
+    start: i32,
+    reveal: Option<u64>,
+    on_turn: Option<fn(i32) -> M>,
 }
 
 pub fn scroll<M: 'static>(child: impl Into<Element<M>>) -> Scroll<M> {
-    Scroll { child: [child.into()] }
+    Scroll { child: [child.into()], start: 0, reveal: None, on_turn: None }
+}
+
+impl<M> Scroll<M> {
+    /// Scrolled this far down when it first appears: to come back to where a reader was.
+    pub fn start_at(mut self, offset: i32) -> Self {
+        self.start = offset;
+        self
+    }
+
+    /// Scrolled so that what's keyed `key` inside is at the top, whenever this is given a
+    /// key it wasn't given last time.
+    pub fn reveal(mut self, key: Option<impl std::hash::Hash>) -> Self {
+        self.reveal = key.map(Tree::hash_key);
+        self
+    }
+
+    /// Says how far down it is each time a page is turned.
+    pub fn on_turn(mut self, f: fn(i32) -> M) -> Self {
+        self.on_turn = Some(f);
+        self
+    }
 }
 
 #[derive(Default)]
@@ -448,6 +472,8 @@ struct ScrollState {
     /// Where the page was when the current touch started.
     page: i32,
     drag: Option<Drag>,
+    started: bool,
+    revealed: Option<u64>,
 }
 
 struct Drag {
@@ -478,8 +504,18 @@ impl<M: 'static> Widget<M> for Scroll<M> {
         let size = c.constrain(Size::new(content.w, content.h.min(c.max.h)));
         tree.size = size;
         let max = Self::max_offset(tree);
+        let wanted = self.reveal.filter(|k| tree.state::<ScrollState>().revealed != Some(*k)).and_then(|k| tree.children[0].find_keyed(k).map(|at| (k, at.y)));
         let s: &mut ScrollState = tree.state_mut();
+        if !s.started {
+            s.started = true;
+            s.offset = self.start;
+        }
+        if let Some((key, y)) = wanted {
+            s.revealed = Some(key);
+            s.offset = y;
+        }
         s.offset = s.offset.clamp(0, max);
+        s.page = if s.drag.is_none() { s.offset } else { s.page };
         tree.children[0].offset = Point::new(0, -s.offset);
         size
     }
@@ -554,6 +590,9 @@ impl<M: 'static> Widget<M> for Scroll<M> {
                 tree.children[0].offset = Point::new(0, -offset);
                 // Settled on a page: content, not motion.
                 cx.invalidate();
+                if let Some(f) = self.on_turn {
+                    cx.publish(f(offset));
+                }
                 Status::Handled
             }
             Event::Cancel(_) if ours => {
@@ -665,4 +704,37 @@ mod tests {
         assert_eq!(t.size, Size::new(200, 300));
         assert_eq!(t.children[0].size.h, 1000);
     }
+
+    #[test]
+    fn a_scroll_starts_where_its_told_reveals_a_key_and_says_where_its_turned_to() {
+        use std::time::Duration;
+
+        use crate::input::{Touch, TouchPhase};
+        use crate::runtime::Ui;
+
+        use crate::widget::Keyed;
+
+        let content = || column((0..40).map(|i| Keyed::<i32>::key(space(10, 100), format!("item {i}"))));
+        let turn = |ui: &mut Ui<i32>| {
+            for (phase, y) in [(TouchPhase::Down, 700), (TouchPhase::Move, 300), (TouchPhase::Up, 300)] {
+                ui.touch(Touch { finger: 0, at: Point::new(50, y), phase }, Duration::ZERO);
+            }
+            ui.render();
+            ui.output()
+        };
+        let step = 800 - theme::SPACE_L;
+
+        let mut ui = Ui::new(scroll(content()).start_at(1000).on_turn(|o| o).into(), 400, 800);
+        ui.render();
+        assert_eq!(turn(&mut ui), [1000 + step]);
+
+        let mut ui = Ui::new(scroll(content()).reveal(Some("item 15")).on_turn(|o| o).into(), 400, 800);
+        ui.render();
+        assert_eq!(turn(&mut ui), [1500 + step]);
+        // Given the same again, it stays where it was turned to.
+        ui.set_root(scroll(content()).reveal(Some("item 15")).on_turn(|o| o).into());
+        ui.render();
+        assert_eq!(turn(&mut ui), [1500 + 2 * step]);
+    }
 }
+

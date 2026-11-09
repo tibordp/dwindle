@@ -1,6 +1,7 @@
 //! The standard widgets: text, button, checkbox, list item, text field.
 
 use std::any::Any;
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::icon::{Icon, ROW_SIZE};
@@ -854,7 +855,7 @@ impl<M: Clone + Send + 'static> Widget<M> for TextArea<M> {
 pub struct TextInput<M> {
     value: String,
     placeholder: String,
-    on_change: Option<fn(String) -> M>,
+    on_change: Option<Arc<dyn Fn(String) -> M + Send + Sync>>,
     on_submit: Option<M>,
     /// Submitting leaves the field, and the keyboard goes.
     leaves: bool,
@@ -872,8 +873,10 @@ impl<M: Clone + Send + 'static> TextInput<M> {
         self
     }
 
-    pub fn on_change(mut self, f: fn(String) -> M) -> Self {
-        self.on_change = Some(f);
+    /// What to send when what's typed changes: a closure, so one of several fields can say
+    /// which it is.
+    pub fn on_change(mut self, f: impl Fn(String) -> M + Send + Sync + 'static) -> Self {
+        self.on_change = Some(Arc::new(f));
         self
     }
 
@@ -966,6 +969,9 @@ impl<M: Clone + Send + 'static> Widget<M> for TextInput<M> {
         } else if x < s.scroll_x {
             s.scroll_x = x;
         }
+        // No further than the text needs: text that's replaced by shorter text shows.
+        let width = s.editor.as_ref().map_or(0, |e| e.size().0);
+        s.scroll_x = s.scroll_x.min((width + theme::BORDER - inner).max(0));
         size
     }
 
@@ -1090,7 +1096,7 @@ impl<M: Clone + Send + 'static> Widget<M> for TextInput<M> {
         }
         cx.feedback(bounds);
         let after = editor.text().to_owned();
-        if after != before && let Some(f) = self.on_change {
+        if after != before && let Some(f) = &self.on_change {
             cx.publish(f(after));
         }
         Status::Handled

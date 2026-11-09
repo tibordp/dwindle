@@ -13,6 +13,8 @@ pub mod changes;
 pub mod chroot;
 pub mod client;
 pub mod clock;
+#[cfg(feature = "https")]
+pub mod cookies;
 pub mod files;
 #[cfg(feature = "https")]
 pub mod http;

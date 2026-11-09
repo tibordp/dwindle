@@ -1460,3 +1460,15 @@ fn text_that_keeps_its_lines_is_as_tall_whatever_it_says() {
     assert_eq!(height(""), height("short"));
     assert_eq!(height("short"), height(&long));
 }
+
+#[test]
+fn a_field_given_shorter_text_shows_it() {
+    let field = |v: &str| -> Element<()> { column([text_input(v).into()]).into() };
+    let mut ui = Ui::new(field(&"a long address that goes well past the end of the field ".repeat(3)), W, H);
+    ui.render();
+    ui.set_root(field("short"));
+    ui.render();
+    let f = ui.frame();
+    let ink = (12..W / 3).flat_map(|x| (12..68).map(move |y| (x, y))).filter(|&(x, y)| f.get(x, y) < 128).count();
+    assert!(ink > 200, "the short text shows at the start of the field ({ink} dark pixels)");
+}

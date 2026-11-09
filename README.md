@@ -36,8 +36,8 @@ process; other software runs only in chroots.
   shells over SSH or in the Terminal app.
 - **For the network:** a driverless printer (IPP Everywhere and AirPrint),
   and the screen over VNC.
-- **A browser** that shows web pages as text, with links to follow. Nothing on a page runs,
-  and there are no images yet.
+- **A browser** that shows web pages as text and pictures, an article on its own where there
+  is one, with links to follow and searches. Nothing on a page runs.
 
 ## How it boots
 
@@ -141,7 +141,7 @@ into it; `scripts/test.sh` builds and tests both builds.
   compositor's core ([`docs/ui.md`](docs/ui.md) has the design).
 - `crates/api`: the app API.
 - `crates/apps`: the apps that run in processes of their own.
-- `crates/html`: HTML read into blocks of text and links, for the browser.
+- `crates/html`: HTML read into blocks of text, links, pictures and fields, for the browser.
 - `crates/sim`: the simulator.
 - `crates/shim`: `/sbin/init`, which chooses what boots.
   `scripts/test-shim.sh` and `scripts/test-shim-qemu.sh` run it through its cases.

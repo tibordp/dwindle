@@ -8,6 +8,7 @@
 //!   components that keep their own state, and the runtime that runs one
 //!   as an app.
 //! - `theme`, `input`: the look, and what input looks like.
+//! - `image`: pictures from PNG, JPEG, WebP and GIF files, in the panel's greys.
 //! - `keyboard`: the on-screen keyboard.
 //! - `gesture`: the swipe that opens the system sheet.
 //!
@@ -17,6 +18,7 @@ pub mod component;
 pub mod compositor;
 pub mod geom;
 pub mod gesture;
+pub mod image;
 pub mod input;
 pub mod keyboard;
 pub mod runtime;

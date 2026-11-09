@@ -7,6 +7,7 @@ mod dialog;
 mod facts;
 mod icon;
 mod icon_glyphs;
+mod image;
 pub(crate) mod layout;
 mod level;
 mod linked;
@@ -24,6 +25,7 @@ pub use self::controls::{
 pub use self::dialog::{Dialog, Modal, dialog, modal};
 pub use self::facts::{Facts, facts};
 pub use self::icon::{AppTile, Icon, IconButton, IconView, app_tile, icon, icon_button};
+pub use self::image::{ImageView, image_view};
 pub use self::layout::{
     Align, Card, Corner, Expand, Flex, Grid, Page, Panel, Rule, SLOP, Scroll, Space, Track, card, column, corner, expand, grid, page, panel, reveal, row, rule, scroll, space,
 };
@@ -50,7 +52,7 @@ macro_rules! into_element {
 pub trait Any {}
 impl<T> Any for T {}
 
-into_element!(Any: Text, FitText, Space, Rule, Sketchpad, Chart, IconView, Checkbox<M>, Flex<M>, Expand<M>, Grid<M>, Scroll<M>, Modal<M>, Meter, Corner<M>, Panel<M>, Card<M>, Trackpad<M>, Tail, Facts<M>);
+into_element!(Any: Text, FitText, Space, Rule, Sketchpad, Chart, IconView, ImageView, Checkbox<M>, Flex<M>, Expand<M>, Grid<M>, Scroll<M>, Modal<M>, Meter, Corner<M>, Panel<M>, Card<M>, Trackpad<M>, Tail, Facts<M>);
 /// What a widget holding a message to send needs of it.
 pub trait Message: Clone + Send {}
 impl<T: Clone + Send> Message for T {}

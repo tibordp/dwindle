@@ -49,7 +49,7 @@ pub fn shell() -> Shell {
         #[cfg(all(feature = "apps", feature = "persistence"))]
         App { name: "weather", label: "Weather", icon: Icon::PartlyCloudy { day: true }, root: Box::new(weather::root), asleep: Asleep::Repaint, hidden: Hidden::Stop, landscape: false, process: true, exports: &[], imports: &[clock::NAME, net::NAME, power::NAME, settings_api::NAME, system::NAME] },
         #[cfg(feature = "apps")]
-        App { name: "browser", label: "Browser", icon: Icon::World, root: Box::new(browser::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: true, exports: &[], imports: &[net::NAME, power::NAME] },
+        App { name: "browser", label: "Browser", icon: Icon::World, root: Box::new(browser::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: true, exports: &[Export { interface: open::NAME, kinds: &["html", "htm", "xhtml"] }], imports: &[net::NAME, power::NAME] },
         #[cfg(feature = "apps")]
         App { name: "files", label: "Files", icon: Icon::Folder, root: Box::new(files::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: false, process: true, exports: &[], imports: &[changes::NAME, clock::NAME, open::NAME, power::NAME, store::NAME] },
         #[cfg(feature = "apps")]
