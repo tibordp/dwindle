@@ -19,6 +19,29 @@ pub const PRESS_DELAY: Duration = Duration::from_millis(100);
 /// How long a quick tap shows pressed.
 const TAP_SHOWN: Duration = Duration::from_millis(150);
 
+/// What an arrow, Home or End does: moves the cursor, a word at a time with Ctrl or Alt, and
+/// with Shift, takes the selection with it.
+fn moving(key: Key, word: bool, shift: bool) -> Edit {
+    match (key, word, shift) {
+        (Key::Left, false, false) => Edit::Left,
+        (Key::Left, true, false) => Edit::WordLeft,
+        (Key::Left, false, true) => Edit::SelectLeft,
+        (Key::Left, true, true) => Edit::SelectWordLeft,
+        (Key::Right, false, false) => Edit::Right,
+        (Key::Right, true, false) => Edit::WordRight,
+        (Key::Right, false, true) => Edit::SelectRight,
+        (Key::Right, true, true) => Edit::SelectWordRight,
+        (Key::Up, _, false) => Edit::Up,
+        (Key::Up, _, true) => Edit::SelectUp,
+        (Key::Down, _, false) => Edit::Down,
+        (Key::Down, _, true) => Edit::SelectDown,
+        (Key::Home, _, false) => Edit::Home,
+        (Key::Home, _, true) => Edit::SelectHome,
+        (_, _, false) => Edit::End,
+        (_, _, true) => Edit::SelectEnd,
+    }
+}
+
 /// Rich text, wrapped to the width it gets.
 pub struct Text {
     spans: Vec<Span>,
@@ -788,14 +811,19 @@ impl<M: Clone + Send + 'static> Widget<M> for TextArea<M> {
                 return Status::Handled;
             }
             Did::Cut => editor.edit(cx.fonts, Edit::Backspace),
+            Did::Pan(_) => return Status::Handled,
+            Did::Tap(at) => {
+                editor.edit(cx.fonts, Edit::To(Point::new(at.x - theme::SPACE_M, at.y - theme::SPACE_S + scroll_y)));
+                s.selecting.tapped(editor, rules, origin, cx);
+                cx.feedback(bounds);
+                return Status::Handled;
+            }
         }
         match event {
             Event::Paste(text) => editor.edit(cx.fonts, Edit::Insert(text.clone())),
             Event::Menu(_) => {}
             Event::Touch(Touch { at, phase: TouchPhase::Down, .. }) if bounds.contains(*at) => {
                 cx.focus();
-                editor.edit(cx.fonts, Edit::To(Point::new(at.x - theme::SPACE_M, at.y - theme::SPACE_S + scroll_y)));
-                cx.feedback(bounds);
                 return Status::Handled;
             }
             Event::Touch(_) | Event::Focus(_) => return Status::Handled,
@@ -820,12 +848,12 @@ impl<M: Clone + Send + 'static> Widget<M> for TextArea<M> {
                     (Key::Tab, _) => return Status::Ignored,
                     (Key::Backspace, _) => editor.edit(cx.fonts, Edit::Backspace),
                     (Key::Delete, _) => editor.edit(cx.fonts, Edit::Delete),
-                    (Key::Left, _) => editor.edit(cx.fonts, if word { Edit::WordLeft } else { Edit::Left }),
-                    (Key::Right, _) => editor.edit(cx.fonts, if word { Edit::WordRight } else { Edit::Right }),
-                    (Key::Up, _) => editor.edit(cx.fonts, Edit::Up),
-                    (Key::Down, _) => editor.edit(cx.fonts, Edit::Down),
-                    (Key::Home, _) => editor.edit(cx.fonts, Edit::Home),
-                    (Key::End, _) => editor.edit(cx.fonts, Edit::End),
+                    (key @ (Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End), _) => {
+                        editor.edit(cx.fonts, moving(key, word, k.modifiers.shift));
+                        if k.modifiers.shift {
+                            cx.selecting();
+                        }
+                    }
                     (_, Some(c)) if !k.modifiers.ctrl && !k.modifiers.meta => editor.edit(cx.fonts, Edit::Insert(c.to_string())),
                     _ => return Status::Ignored,
                 }
@@ -859,12 +887,14 @@ pub struct TextInput<M> {
     on_submit: Option<M>,
     /// Submitting leaves the field, and the keyboard goes.
     leaves: bool,
+    /// Coming into it selects all of it.
+    select_on_focus: bool,
     purpose: Purpose,
     secret: bool,
 }
 
 pub fn text_input<M: Clone + Send + 'static>(value: impl Into<String>) -> TextInput<M> {
-    TextInput { value: value.into(), placeholder: String::new(), on_change: None, on_submit: None, leaves: false, purpose: Purpose::Text, secret: false }
+    TextInput { value: value.into(), placeholder: String::new(), on_change: None, on_submit: None, leaves: false, select_on_focus: false, purpose: Purpose::Text, secret: false }
 }
 
 impl<M: Clone + Send + 'static> TextInput<M> {
@@ -892,6 +922,13 @@ impl<M: Clone + Send + 'static> TextInput<M> {
         self
     }
 
+    /// Coming into the field selects all of it, so that what's typed replaces it, and it goes
+    /// on showing its start: for an address, whose start says the most.
+    pub fn select_all_on_focus(mut self) -> Self {
+        self.select_on_focus = true;
+        self
+    }
+
     pub fn purpose(mut self, purpose: Purpose) -> Self {
         self.purpose = purpose;
         self
@@ -912,6 +949,13 @@ struct InputState {
     placeholder: Option<TextLayout>,
     /// How far the text is shifted left so the cursor shows.
     scroll_x: i32,
+    /// Whether it scrolls to keep the cursor in view: not while it isn't being typed in, or
+    /// once a finger has slid the text, until the cursor moves again.
+    follow: bool,
+    /// Where the text was when the finger sliding it came down.
+    pan_from: i32,
+    /// All of it was selected on coming in: the tap that came in leaves it so.
+    selected_on_focus: bool,
     selecting: Selecting,
 }
 
@@ -964,7 +1008,8 @@ impl<M: Clone + Send + 'static> Widget<M> for TextInput<M> {
         let s: &InputState = tree.state();
         let x = self.cursor_x(s, cx.fonts);
         let s: &mut InputState = tree.state_mut();
-        if x - s.scroll_x > inner - theme::BORDER {
+        if !s.follow {
+        } else if x - s.scroll_x > inner - theme::BORDER {
             s.scroll_x = x - inner + theme::BORDER;
         } else if x < s.scroll_x {
             s.scroll_x = x;
@@ -1018,25 +1063,24 @@ impl<M: Clone + Send + 'static> Widget<M> for TextInput<M> {
         let s: &mut InputState = tree.state_mut();
         let Some(editor) = s.editor.as_mut() else { return Status::Ignored };
         let before = editor.text().to_owned();
+        let selected = editor.selection();
         let line_h = editor.size().1;
         let origin = Point::new(theme::SPACE_M - s.scroll_x, (bounds.h - line_h) / 2);
         let rules = Rules { editable: true, no_copying: self.secret, whole: false };
         match s.selecting.event(editor, rules, origin, bounds, cx, event) {
-            Did::Nothing | Did::Down => {}
+            Did::Nothing => {}
+            Did::Down => s.pan_from = s.scroll_x,
             Did::Handled => {
+                // A handle dragged or a word chosen: the cursor's to be seen.
+                if editor.selection() != selected {
+                    s.follow = true;
+                }
                 cx.invalidate();
                 return Status::Handled;
             }
             Did::Cut => editor.edit(cx.fonts, Edit::Backspace),
-        }
-        match event {
-            Event::Paste(text) => {
-                let line: String = text.chars().filter(|c| !c.is_control()).collect();
-                editor.edit(cx.fonts, Edit::Insert(line));
-            }
-            Event::Menu(_) => {}
-            Event::Touch(Touch { at, phase: TouchPhase::Down, .. }) if bounds.contains(*at) => {
-                cx.focus();
+            Did::Tap(_) if std::mem::take(&mut s.selected_on_focus) => return Status::Handled,
+            Did::Tap(at) => {
                 let x = at.x - theme::SPACE_M + s.scroll_x;
                 if self.secret {
                     // Each dot is as wide as the next.
@@ -1050,11 +1094,49 @@ impl<M: Clone + Send + 'static> Widget<M> for TextInput<M> {
                 } else {
                     editor.edit(cx.fonts, Edit::To(Point::new(x, at.y)));
                 }
+                s.follow = true;
+                s.selecting.tapped(editor, rules, origin, cx);
                 cx.feedback(bounds);
                 return Status::Handled;
             }
+            Did::Pan(dx) => {
+                let most = (editor.size().0 + theme::BORDER - (bounds.w - 2 * theme::SPACE_M)).max(0);
+                s.scroll_x = (s.pan_from - dx).clamp(0, most);
+                s.follow = false;
+                cx.feedback(bounds);
+                return Status::Handled;
+            }
+        }
+        match event {
+            Event::Paste(text) => {
+                let line: String = text.chars().filter(|c| !c.is_control()).collect();
+                editor.edit(cx.fonts, Edit::Insert(line));
+            }
+            Event::Menu(_) => {}
+            Event::Touch(Touch { at, phase: TouchPhase::Down, .. }) if bounds.contains(*at) => {
+                cx.focus();
+                return Status::Handled;
+            }
             Event::Touch(_) => return Status::Handled,
-            Event::Focus(_) => return Status::Handled,
+            Event::Focus(true) => {
+                // Selected all, it goes on showing what it showed: its start.
+                if self.select_on_focus && !self.secret {
+                    editor.select_all(cx.fonts);
+                    cx.selecting();
+                    s.follow = false;
+                    s.selected_on_focus = true;
+                    cx.feedback(bounds);
+                }
+                return Status::Handled;
+            }
+            Event::Focus(false) => {
+                // Not being typed in, it shows its start.
+                s.follow = false;
+                s.selected_on_focus = false;
+                s.scroll_x = 0;
+                cx.feedback(bounds);
+                return Status::Handled;
+            }
             Event::Key(k) if k.state == KeyState::Pressed => {
                 let word = k.modifiers.ctrl || k.modifiers.alt;
                 if k.modifiers.ctrl
@@ -1084,16 +1166,20 @@ impl<M: Clone + Send + 'static> Widget<M> for TextInput<M> {
                     (Key::Tab, _) => return Status::Ignored,
                     (Key::Backspace, _) => editor.edit(cx.fonts, Edit::Backspace),
                     (Key::Delete, _) => editor.edit(cx.fonts, Edit::Delete),
-                    (Key::Left, _) => editor.edit(cx.fonts, if word { Edit::WordLeft } else { Edit::Left }),
-                    (Key::Right, _) => editor.edit(cx.fonts, if word { Edit::WordRight } else { Edit::Right }),
-                    (Key::Home, _) => editor.edit(cx.fonts, Edit::Home),
-                    (Key::End, _) => editor.edit(cx.fonts, Edit::End),
+                    (key @ (Key::Left | Key::Right | Key::Home | Key::End), _) => {
+                        editor.edit(cx.fonts, moving(key, word, k.modifiers.shift));
+                        if k.modifiers.shift {
+                            cx.selecting();
+                        }
+                    }
                     (_, Some(c)) if !k.modifiers.ctrl && !k.modifiers.meta => editor.edit(cx.fonts, Edit::Insert(c.to_string())),
                     _ => return Status::Ignored,
                 }
             }
             _ => return Status::Ignored,
         }
+        // Typed or pasted, or the cursor moved by a key: it's to be seen.
+        s.follow = true;
         cx.feedback(bounds);
         let after = editor.text().to_owned();
         if after != before && let Some(f) = &self.on_change {

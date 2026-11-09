@@ -500,6 +500,14 @@ modal(content, asking).into()
   `fit_text` opt in with `.selectable()`. A long press takes a word, or all of it for
   `fit_text`, and handles adjust it. It's shown inverted, as grey wouldn't survive the
   fast updates a drag uses. A selectable `tail` holds still while there's a selection.
+  With a keyboard, Shift and the arrows, Home and End select as they move, a word at a
+  time with Ctrl or Alt.
+- **Text too long for a field:** a finger sliding across it slides the text, to show
+  what's past either edge, and leaves the cursor where it was; a tap puts the cursor
+  where it lands, as the finger lifts. While it isn't being
+  typed in, a field shows the start of its text. `.select_all_on_focus()` selects all of
+  it on coming in, so that what's typed replaces it, and goes on showing the start, as an
+  address bar does; a second tap puts the cursor down.
 - **Context menus** are a surface of their own in the runtime, painted over the tree.
   `context_menu(child).item("Rename", Msg::Rename)` puts one on anything: a long press
   opens a list at the finger, and what's inside goes on working otherwise. A touch off

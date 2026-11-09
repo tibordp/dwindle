@@ -573,7 +573,13 @@ impl Component for Browser {
         if let Some(doc) = state.doc().filter(|d| d.has_article) {
             menu.push(if doc.partial { ("Show whole page".to_owned(), Msg::WholePage(true)) } else { ("Show article".to_owned(), Msg::WholePage(false)) });
         }
-        let field = text_input(&state.typed).placeholder("Address or search").purpose(Purpose::Url).on_change(Msg::Typed).on_submit(Msg::Go).leave_on_submit();
+        let field = text_input(&state.typed)
+            .placeholder("Address or search")
+            .purpose(Purpose::Url)
+            .on_change(Msg::Typed)
+            .on_submit(Msg::Go)
+            .leave_on_submit()
+            .select_all_on_focus();
         let field: Element<Msg> = if state.history.is_empty() { Element::from(field).autofocus() } else { field.into() };
         let bar = row([
             icon_button(Icon::Back).enabled(state.at.is_some_and(|i| i > 0)).on_press(Msg::Back).into(),

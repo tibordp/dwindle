@@ -1472,3 +1472,104 @@ fn a_field_given_shorter_text_shows_it() {
     let ink = (12..W / 3).flat_map(|x| (12..68).map(move |y| (x, y))).filter(|&(x, y)| f.get(x, y) < 128).count();
     assert!(ink > 200, "the short text shows at the start of the field ({ink} dark pixels)");
 }
+
+fn tap_any<O: 'static>(ui: &mut Ui<O>, at: Point, now: Duration) {
+    ui.touch(Touch { finger: 0, at, phase: TouchPhase::Down }, now);
+    ui.touch(Touch { finger: 0, at, phase: TouchPhase::Up }, now);
+}
+
+/// What's inside a field at the top of the screen, without its border.
+fn inside_field(ui: &Ui<String>) -> Vec<u8> {
+    let f = ui.frame();
+    (12..60).flat_map(|y| (16..W - 16).map(move |x| (x, y))).map(|(x, y)| f.get(x, y)).collect()
+}
+
+const LONG: &str = "https://en.wikipedia.org/wiki/E_Ink_with_a_path_that_goes_on_well_past_the_end_of_the_field";
+
+fn field_and_room(field: crate::widgets::TextInput<String>) -> Element<String> {
+    column([field.into(), space(0, 600).into()]).into()
+}
+
+#[test]
+fn shift_and_the_arrows_select() {
+    let mut ui = Ui::new(field_and_room(text_input("hello world").on_change(|s| s)).into(), W, H);
+    ui.render();
+    tap_any(&mut ui, Point::new(100, 40), ms(0));
+    let shifted = |key| KeyEvent { modifiers: crate::input::Modifiers { shift: true, ..Default::default() }, ..KeyEvent::press(key) };
+    ui.key(KeyEvent::press(Key::End), ms(1));
+    for _ in 0..5 {
+        ui.key(shifted(Key::Left), ms(2));
+    }
+    ui.key(KeyEvent::char('x'), ms(3));
+    assert_eq!(ui.output().last().map(String::as_str), Some("hello x"));
+    ui.key(shifted(Key::Home), ms(4));
+    ui.key(KeyEvent::char('y'), ms(5));
+    assert_eq!(ui.output().last().map(String::as_str), Some("y"));
+}
+
+#[test]
+fn sliding_a_finger_across_a_field_shows_whats_past_its_edge_and_leaving_it_shows_its_start() {
+    let mut start = Ui::new(field_and_room(text_input(LONG)).into(), W, H);
+    start.render();
+
+    let mut ui = Ui::new(field_and_room(text_input(LONG)).into(), W, H);
+    ui.render();
+    tap_any(&mut ui, Point::new(W - 40, 40), ms(0));
+    ui.key(KeyEvent::press(Key::End), ms(1));
+    ui.render();
+    assert_ne!(inside_field(&ui), inside_field(&start), "typing at the end, it shows the end");
+    // A finger slides the text right, as far as it goes.
+    ui.touch(Touch { finger: 0, at: Point::new(100, 40), phase: TouchPhase::Down }, ms(100));
+    ui.touch(Touch { finger: 0, at: Point::new(300, 40), phase: TouchPhase::Move }, ms(150));
+    ui.touch(Touch { finger: 0, at: Point::new(W * 4, 40), phase: TouchPhase::Move }, ms(200));
+    ui.touch(Touch { finger: 0, at: Point::new(W * 4, 40), phase: TouchPhase::Up }, ms(250));
+    ui.render();
+    let shows = inside_field(&ui);
+    let same = shows.iter().zip(inside_field(&start)).filter(|(a, b)| **a == *b).count();
+    assert!(same * 100 / shows.len() >= 99, "it shows the start, with the cursor somewhere in it");
+
+    // Typing at the end again, then leaving the field: its start.
+    ui.key(KeyEvent::press(Key::End), ms(300));
+    ui.render();
+    assert_ne!(inside_field(&ui), inside_field(&start));
+    tap_any(&mut ui, Point::new(100, 400), ms(400));
+    ui.render();
+    assert_eq!(inside_field(&ui), inside_field(&start));
+}
+
+#[test]
+fn a_field_that_selects_all_on_focus_is_replaced_by_whats_typed() {
+    let mut start = Ui::new(field_and_room(text_input(LONG)).into(), W, H);
+    start.render();
+    let mut ui = Ui::new(field_and_room(text_input(LONG).on_change(|s| s).select_all_on_focus()).into(), W, H);
+    ui.render();
+    tap_any(&mut ui, Point::new(W - 40, 40), ms(0));
+    ui.render();
+    // Selected, it's inverted, but it's the start that shows: the same text, dark for light.
+    let band = |ui: &Ui<String>| -> Vec<bool> { (28..52).flat_map(|y| (16..W - 16).map(move |x| (x, y))).map(|(x, y)| ui.frame().get(x, y) < 128).collect() };
+    let (a, b) = (band(&ui), band(&start));
+    let flipped = a.iter().zip(&b).filter(|(x, y)| x != y).count();
+    assert!(flipped * 100 / a.len() >= 97, "inverted, as selected, at the start ({}%)", flipped * 100 / a.len());
+    ui.key(KeyEvent::char('x'), ms(10));
+    assert_eq!(ui.output().last().map(String::as_str), Some("x"));
+}
+
+#[test]
+fn a_finger_sliding_a_field_leaves_its_cursor_and_a_tap_puts_it_down_as_it_lifts() {
+    let mut ui = Ui::new(field_and_room(text_input("hello world").on_change(|s| s)).into(), W, H);
+    ui.render();
+    tap_any(&mut ui, Point::new(W - 40, 40), ms(0));
+    ui.key(KeyEvent::press(Key::End), ms(1));
+    // The text fits, so sliding it can't move it: still, the cursor stays at the end.
+    ui.touch(Touch { finger: 0, at: Point::new(60, 40), phase: TouchPhase::Down }, ms(100));
+    ui.touch(Touch { finger: 0, at: Point::new(300, 40), phase: TouchPhase::Move }, ms(150));
+    ui.touch(Touch { finger: 0, at: Point::new(300, 40), phase: TouchPhase::Up }, ms(200));
+    ui.key(KeyEvent::char('!'), ms(300));
+    assert_eq!(ui.output().last().map(String::as_str), Some("hello world!"));
+    // A tap near the start: once it lifts, the cursor's there.
+    ui.touch(Touch { finger: 0, at: Point::new(20, 40), phase: TouchPhase::Down }, ms(400));
+    ui.touch(Touch { finger: 0, at: Point::new(20, 40), phase: TouchPhase::Up }, ms(450));
+    ui.key(KeyEvent::char('>'), ms(500));
+    assert_eq!(ui.output().last().map(String::as_str), Some(">hello world!"));
+}
+

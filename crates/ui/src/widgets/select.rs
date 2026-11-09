@@ -170,6 +170,12 @@ pub(super) enum Did {
     Down,
     /// The selection was copied, and has to go now.
     Cut,
+    /// A finger that came down off the handles has moved this far across: a field slides
+    /// its text, to show what's past its edges.
+    Pan(i32),
+    /// A tap, where it came down, off the handles and not long: an editor puts its cursor
+    /// there, then calls [`Selecting::tapped`].
+    Tap(Point),
 }
 
 /// The gesture under way, and what the menu last offered.
@@ -182,6 +188,8 @@ pub(super) struct Selecting {
     /// The finger came down on a handle, and if it moves, the handle goes with it.
     on_handle: bool,
     dragging: bool,
+    /// Sliding a field's text.
+    panning: bool,
     /// The menu was open when the finger came down, so it follows what the finger did.
     reoffer: bool,
     items: Vec<Item>,
@@ -216,6 +224,15 @@ impl Selecting {
         let rects = source.rects();
         let anchor = bounding(&rects).unwrap_or(source.caret(caret)).offset(origin.x, origin.y);
         cx.open_menu(anchor, self.items.iter().map(|i| i.label().to_owned()).collect(), MenuKind::Strip);
+    }
+
+    /// After an editor's put its cursor where [`Did::Tap`] says: the menu that was open goes
+    /// there too.
+    pub(super) fn tapped<M>(&mut self, source: &impl Source, rules: Rules, origin: Point, cx: &mut EventCx<M>) {
+        if std::mem::take(&mut self.reoffer) {
+            let at = Point::new(self.start.x - origin.x, self.start.y - origin.y);
+            self.offer(source, rules, origin, at, cx);
+        }
     }
 
     /// Handles what's to do with selecting. `origin` is where the text's top left is in
@@ -265,12 +282,25 @@ impl Selecting {
                 if self.dragging {
                     source.extend_to(cx.fonts(), local(at));
                     cx.feedback(bounds);
+                    return Did::Handled;
+                }
+                if rules.editable && !self.on_handle {
+                    self.panning = true;
+                    return Did::Pan(at.x - self.start.x);
                 }
                 Did::Handled
             }
-            Event::Touch(Touch { finger, phase: TouchPhase::Up, .. }) if self.finger == Some(finger) => {
+            Event::Touch(Touch { finger, at, phase: TouchPhase::Up }) if self.finger == Some(finger) => {
                 self.finger = None;
-                self.armed = false;
+                let tap = std::mem::take(&mut self.armed) && !self.on_handle;
+                if std::mem::take(&mut self.panning) {
+                    return Did::Pan(at.x - self.start.x);
+                }
+                // The cursor goes where a tap was only once it's sure to be one: a finger
+                // that slides the text, even one that can't, leaves it where it is.
+                if tap && rules.editable {
+                    return Did::Tap(self.start);
+                }
                 let on_handle = std::mem::take(&mut self.on_handle);
                 let dragged = std::mem::take(&mut self.dragging);
                 if on_handle && !dragged {
@@ -288,6 +318,7 @@ impl Selecting {
                 self.on_handle = false;
                 self.dragging = false;
                 self.reoffer = false;
+                self.panning = false;
                 cx.close_menu();
                 Did::Handled
             }

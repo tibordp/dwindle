@@ -498,6 +498,15 @@ pub enum Edit {
     Down,
     /// To the character nearest this point, in the text's coordinates.
     To(Point),
+    /// As the moves above, taking the selection's moving end with the cursor.
+    SelectLeft,
+    SelectRight,
+    SelectWordLeft,
+    SelectWordRight,
+    SelectHome,
+    SelectEnd,
+    SelectUp,
+    SelectDown,
 }
 
 /// A line of editable text, with a cursor.
@@ -568,6 +577,12 @@ impl Editor {
         self.inner.driver(&mut fonts.fcx, &mut fonts.lcx).move_to_text_end();
     }
 
+    /// Where the selection's ends are, as byte indexes, the one that moves last.
+    pub fn selection(&self) -> (usize, usize) {
+        let s = self.inner.raw_selection();
+        (s.anchor().index(), s.focus().index())
+    }
+
     /// The cursor, as a byte index into the text.
     pub fn cursor(&self) -> usize {
         self.inner.raw_selection().focus().index()
@@ -588,6 +603,14 @@ impl Editor {
             Edit::Up => d.move_up(),
             Edit::Down => d.move_down(),
             Edit::To(p) => d.move_to_point(p.x as f32, p.y as f32),
+            Edit::SelectLeft => d.select_left(),
+            Edit::SelectRight => d.select_right(),
+            Edit::SelectWordLeft => d.select_word_left(),
+            Edit::SelectWordRight => d.select_word_right(),
+            Edit::SelectHome => d.select_to_text_start(),
+            Edit::SelectEnd => d.select_to_text_end(),
+            Edit::SelectUp => d.select_up(),
+            Edit::SelectDown => d.select_down(),
         }
     }
 
