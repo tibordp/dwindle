@@ -715,7 +715,7 @@ impl Radio {
         }
         let gone = self.current.as_ref().is_some_and(|c| !self.networks.contains(c));
         if gone {
-            log!("wifi: leaving {}: forgotten, or its key changed", self.ssid());
+            log!("wifi: leaving {}: the network was forgotten, or its key changed", self.ssid());
             self.drop_link();
             self.current = None;
         }

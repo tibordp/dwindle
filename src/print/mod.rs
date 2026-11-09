@@ -212,7 +212,7 @@ impl Printer {
 
     async fn handle(self: Arc<Self>, request: Request<Incoming>) -> Response<Full<Bytes>> {
         if request.method() != Method::POST {
-            return http(StatusCode::OK, "text/plain", format!("{} is a printer. Print to it.\n", self.name).into_bytes());
+            return http(StatusCode::OK, "text/plain", format!("{} is a printer. Choose {} in a computer's or a phone's print dialog.\n", self.name, self.name).into_bytes());
         }
         let host = request.headers().get(HOST).and_then(|h| h.to_str().ok()).map(str::to_owned);
         let mut body = request.into_body();
@@ -487,9 +487,9 @@ async fn print(root: PathBuf, id: i32, name: String, start: Vec<u8>, mut body: I
 fn pages_of(spool: &Path, job: &Path) -> io::Result<Printed> {
     let mut input = File::open(spool)?;
     let mut magic = [0u8; raster::MAGIC_LEN];
-    input.read_exact(&mut magic).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "there's nothing in it"))?;
+    input.read_exact(&mut magic).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the print job is empty"))?;
     if raster::format_of(&magic).is_none() {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "it isn't a raster"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "the print job isn't a raster"));
     }
     fs::create_dir_all(job)?;
     let input = io::BufReader::new(File::open(spool)?);

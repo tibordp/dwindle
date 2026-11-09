@@ -99,14 +99,14 @@ impl Field {
 
     fn explanation(&self) -> &'static str {
         match self {
-            Field::Hostname => "Other devices can reach it as NAME.local.",
+            Field::Hostname => "Other devices can reach the Kindle as NAME.local.",
             Field::TimeServer => "An NTP server, or off to not set the clock.",
             #[cfg(feature = "apps")]
             Field::VncPassword => "Leave empty for no password. VNC uses only the first 8 characters.",
             Field::Nameservers => "Separate several with commas. Leave empty to use the network's.",
-            Field::Address(_) => "A fixed address, like 192.168.0.64/24. Leave it empty to get one by DHCP. The prefix length is /24 if you leave it out.",
+            Field::Address(_) => "A fixed address, like 192.168.0.64/24. With the field empty, DHCP gives the address. Without a prefix length, the prefix is /24.",
             Field::Router(_) => "The gateway for a fixed address. Leave empty to reach only this network.",
-            Field::Address6(_) => "A fixed address, like 2001:db8::64/64. Leave it empty to get one by SLAAC. The prefix length is /64 if you leave it out.",
+            Field::Address6(_) => "A fixed address, like 2001:db8::64/64. With the field empty, SLAAC gives the address. Without a prefix length, the prefix is /64.",
             Field::Router6(_) => "The gateway for a fixed IPv6 address, often the router's fe80:: address. Leave empty to reach only this network.",
         }
     }
@@ -627,7 +627,7 @@ fn root_page() -> Element<Msg> {
 }
 
 /// Why to wait before taking a drive away from a computer.
-pub(super) const EJECT_FIRST: &str = "Eject it on the computer first, or the computer may lose data it's writing.";
+pub(super) const EJECT_FIRST: &str = "Eject the drive on the computer first, or the computer may lose data it's still writing.";
 
 pub(super) fn usb_title(mode: usb::Mode) -> &'static str {
     match mode {
@@ -666,9 +666,9 @@ fn usb_page() -> Element<Msg> {
 fn printer_page() -> Element<Msg> {
     let on = settings::get(&keys::PRINT_ENABLED);
     let said = if on {
-        format!("Devices on this network can print to {} while it's awake. Pages appear in Paper.", net::hostname())
+        format!("Devices on this network can print to {} while the Kindle is awake. Pages appear in Paper.", net::hostname())
     } else {
-        "Nothing on this network can print to it.".to_owned()
+        format!("Nothing on this network can print to {}.", net::hostname())
     };
     column([checkbox("Printer", on).on_toggle(Msg::PrintOn).into(), text(said).into()]).spacing(theme::SPACE_M).into()
 }
@@ -751,7 +751,7 @@ fn ssh_page() -> Element<Msg> {
     ];
     #[cfg(feature = "https")]
     parts.push(action(Icon::World, "Add from GitHub", "a user's public keys", Msg::Open(Page::GitHub)));
-    parts.push(action(Icon::Folder, "Add from the user store", ".pub and authorized_keys files at its top level", Msg::KeysFromStore));
+    parts.push(action(Icon::Folder, "Add from the user store", ".pub and authorized_keys files at the top level", Msg::KeysFromStore));
     parts.push(text("Keys").style(theme::body().bold()).into());
     let listed: Vec<Element<Msg>> = match keys {
         Ok(keys) if keys.is_empty() => vec![text("None yet.").into()],
@@ -944,7 +944,7 @@ fn network_page(ssid: &str) -> Element<Msg> {
     };
     column([
         text(said).keep_lines(2).into(),
-        list_item("Passphrase").icon(Icon::Key).detail("enter it to rejoin now").on_press(Msg::Open(Page::Join(ssid.to_owned()))).into(),
+        list_item("Passphrase").icon(Icon::Key).detail("enter the passphrase to rejoin now").on_press(Msg::Open(Page::Join(ssid.to_owned()))).into(),
         list_item("IPv4 address").icon(Icon::Tag).detail(address_detail).on_press(Msg::Open(Page::Edit(Field::Address(name.clone())))).into(),
         list_item("IPv4 router").icon(Icon::Forward).detail(router_detail).on_press(Msg::Open(Page::Edit(Field::Router(name.clone())))).into(),
         list_item("IPv6 address").icon(Icon::Tag).detail(address6_detail).on_press(Msg::Open(Page::Edit(Field::Address6(name.clone())))).into(),

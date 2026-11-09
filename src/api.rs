@@ -99,7 +99,7 @@ impl Connection {
 
     fn call(&self, id: CallId, interface: &str, method: u16, args: &[u8], fds: Vec<OwnedFd>) {
         if self.imports.is_some_and(|imports| !imports.contains(&interface)) {
-            log!("api: {} asked for {interface}, which it doesn't import", self.name);
+            log!("api: {} asked for {interface}, which {} doesn't import", self.name, self.name);
             return self.reply(id, Err(Error::NotImported(interface.to_owned())));
         }
         let outcome = self.dispatch(id, interface, method, args, fds).unwrap_or_else(|e| Outcome::Now(Err(e)));

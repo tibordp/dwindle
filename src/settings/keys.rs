@@ -27,7 +27,7 @@ pub const USB_MODE: Key<crate::usb::Mode> =
     Key::new("/usb/mode", crate::usb::Mode::Network, "what a computer sees on the USB port when plugged in: network, drive, serial or charge");
 
 pub const WIFI_PMK: Key<Option<[u8; 32]>> =
-    Key::new("/wifi/networks/*/pmk", None, "WPA2 key as wpa_passphrase prints it; `wifi join` sets it").secret();
+    Key::new("/wifi/networks/*/pmk", None, "WPA2 key, as wpa_passphrase prints keys; set by `wifi join`").secret();
 
 pub const HOSTNAME: Key<Hostname> =
     Key::new("/system/hostname", Hostname(Cow::Borrowed("dwindle")), "name on the network (NAME.local) and on the screen");
@@ -65,7 +65,7 @@ pub const TIME_ZONE: Key<Zone> = Key::new("/time/zone", Zone(Cow::Borrowed("UTC"
 pub const WEATHER_PLACE: Key<Option<super::Place>> = Key::new("/weather/place", None, "place for the Weather app, as latitude longitude name (46.05 14.51 Ljubljana), or nowhere");
 
 #[cfg(feature = "apps")]
-pub const PRINT_ENABLED: Key<bool> = Key::new("/print/enabled", true, "whether others on the network can print to it; prints are shown on screen");
+pub const PRINT_ENABLED: Key<bool> = Key::new("/print/enabled", true, "whether others on the network can print to the Kindle; what's printed shows in Paper");
 
 #[cfg(feature = "apps")]
 pub const VNC_ENABLED: Key<bool> = Key::new("/vnc/enabled", false, "whether others on the network can see and use the screen over VNC");
@@ -82,7 +82,7 @@ pub const SSH_ENABLED: Key<bool> =
 
 #[cfg(feature = "persistence")]
 pub const SSH_PASSWORD: Key<super::PasswordHash> =
-    Key::new("/ssh/password", super::PasswordHash(None), "Argon2id hash of a password SSH accepts besides keys, or none; `ssh password` sets it").secret();
+    Key::new("/ssh/password", super::PasswordHash(None), "Argon2id hash of a password SSH accepts besides keys, or none; set by `ssh password`").secret();
 
 pub const WIFI_ENABLED: Key<bool> = Key::new("/wifi/enabled", true, "whether the Wi-Fi radio is on");
 
@@ -95,18 +95,18 @@ pub const CHROOT_WRITABLE: Key<bool> = Key::new("/chroots/*/writable", true, "wh
 
 #[cfg(feature = "chroots")]
 pub const CHROOT_USER: Key<Text> =
-    Key::new("/chroots/*/user", Text(Cow::Borrowed("")), "default user in the chroot: a name from its /etc/passwd, or a uid like 1000 or 1000:1000; empty for root");
+    Key::new("/chroots/*/user", Text(Cow::Borrowed("")), "default user in the chroot: a name from the chroot's /etc/passwd, or a uid like 1000 or 1000:1000; empty for root");
 
 #[cfg(feature = "chroots")]
 pub const CHROOT_RELEASE: Key<Text> = Key::new(
     "/chroots/*/release",
     Text(Cow::Borrowed("")),
-    "kernel release uname reports in the chroot, like 3.2.0, for software that checks it; empty for the real one",
+    "kernel release uname reports in the chroot, like 3.2.0, for software that checks the kernel's version; empty for the real release",
 );
 
 #[cfg(feature = "chroots")]
 pub const CHROOT_SYSTEM: Key<Text> =
-    Key::new("/chroots/*/system", Text(Cow::Borrowed("")), "OS name from the chroot's /etc/os-release, updated each time it runs; set by dwindle");
+    Key::new("/chroots/*/system", Text(Cow::Borrowed("")), "OS name from the chroot's /etc/os-release, updated each time the chroot runs; set by dwindle");
 
 #[cfg(feature = "chroots")]
 pub const CHROOT_MOUNT_SOURCE: Key<Text> = Key::new(
@@ -120,7 +120,7 @@ pub const CHROOT_MOUNT_TARGET: Key<Text> =
     Key::new("/chroots/*/mounts/*/target", Text(Cow::Borrowed("")), "path in the chroot; empty for the source's usual place");
 
 #[cfg(feature = "chroots")]
-pub const CHROOT_MOUNT_READONLY: Key<bool> = Key::new("/chroots/*/mounts/*/readonly", false, "whether it's mounted read-only");
+pub const CHROOT_MOUNT_READONLY: Key<bool> = Key::new("/chroots/*/mounts/*/readonly", false, "whether the mount is read-only");
 
 pub(super) static ALL: &[&dyn Entry] = &[
     #[cfg(feature = "chroots")]

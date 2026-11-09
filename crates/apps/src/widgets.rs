@@ -43,8 +43,8 @@ enum Asking {
 fn asking(which: Asking) -> Dialog<Msg> {
     let answer = |a: &str| Msg::Answered(a.to_owned());
     match which {
-        Asking::Confirm => dialog("Forget everything typed into the fields above?")
-            .title("Forget it?")
+        Asking::Confirm => dialog("Everything typed into the fields above will be forgotten.")
+            .title("Forget what's typed?")
             .button("Keep", answer("kept"))
             .primary("Forget", Msg::Forget),
         Asking::Notice => dialog("A dialog needs no title, and may have just the one button.").primary("OK", answer("OK")),

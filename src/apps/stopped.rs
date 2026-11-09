@@ -36,8 +36,8 @@ impl Component for Stopped {
             .into(),
             text(match (&self.not_started, self.kiosk) {
                 (Some(why), _) => why.clone(),
-                (None, true) => "It will start again in a moment.".to_owned(),
-                (None, false) => "Anything it hadn't saved has been lost.".to_owned(),
+                (None, true) => format!("{} will start again in a moment.", self.label),
+                (None, false) => format!("Unsaved changes in {} may have been lost.", self.label),
             })
             .into(),
             if self.kiosk {

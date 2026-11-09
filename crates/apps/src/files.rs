@@ -98,7 +98,7 @@ fn copy_all(from: &Path, to: &Path) -> io::Result<()> {
 /// Puts what's at `from` in the folder `dir`, under its own name unless that's taken:
 /// nothing is ever written over. Either all of it gets there, or none.
 fn paste(from: &Path, dir: &Path, moving: bool) -> io::Result<()> {
-    let name = from.file_name().and_then(|n| n.to_str()).ok_or_else(|| io::Error::other("it has no name"))?;
+    let name = from.file_name().and_then(|n| n.to_str()).ok_or_else(|| io::Error::other(format!("{} has no name", from.display())))?;
     if dir.starts_with(from) {
         return Err(io::Error::other("can't put a folder inside itself"));
     }
@@ -463,7 +463,7 @@ impl Component for Files {
         };
         let asking = s.asking.as_ref().map(|a| match a {
             Asking::Delete(entry) => {
-                let what = if entry.folder { "Everything in it is deleted too. This can't be undone." } else { "This can't be undone." };
+                let what = if entry.folder { format!("Everything in {} will be deleted too. This can't be undone.", entry.name) } else { "This can't be undone.".to_owned() };
                 dialog(what).title(format!("Delete {}?", entry.name)).button("Keep", Msg::Dismiss).primary("Delete", Msg::Delete(entry.clone()))
             }
             Asking::Problem(why) => dialog(why.clone()).primary("OK", Msg::Dismiss),
@@ -486,7 +486,7 @@ fn heading(title: String, back: Option<Msg>) -> Element<Msg> {
 fn away() -> Element<Msg> {
     column([
         text("Files").style(theme::title()).into(),
-        text("A computer is using the user store over USB. Eject it there, or change USB in Settings.").into(),
+        text("A computer is using the user store over USB. Eject the drive on the computer, or change USB in Settings.").into(),
         button("Open Settings").on_press(Msg::OpenSettings).into(),
     ])
     .spacing(theme::SPACE_M)

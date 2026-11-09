@@ -447,7 +447,7 @@ async fn start_of_file(path: &str) -> std::io::Result<Vec<u8>> {
     tokio::io::AsyncReadExt::read_to_end(&mut tokio::io::AsyncReadExt::take(file, CAT_AT_PROMPT + 1), &mut bytes).await?;
     if bytes.len() as u64 > CAT_AT_PROMPT {
         bytes.truncate(CAT_AT_PROMPT as usize);
-        bytes.extend_from_slice(format!("\n[first MiB only; for all of it: ssh kindle cat {path} > file]\n").as_bytes());
+        bytes.extend_from_slice(format!("\n[first MiB only; for the whole file: ssh kindle cat {path} > file]\n").as_bytes());
     }
     Ok(bytes)
 }
@@ -984,7 +984,7 @@ async fn ssh_command(args: &[&str], stdin: &[u8]) -> Output {
                 None if !stdin.is_empty() => String::from_utf8_lossy(stdin).trim_end_matches(['\r', '\n']).to_owned(),
                 // Nothing on stdin is nothing given, as at a prompt; an empty password is
                 // there for the asking, as ''.
-                None => return Output::err("ssh password: none given; pass it on stdin (read -s p; echo \"$p\" | ssh kindle ssh password), or '' for an empty one\n".into()),
+                None => return Output::err("ssh password: no password given; pass one on stdin (read -s p; echo \"$p\" | ssh kindle ssh password), or '' for an empty one\n".into()),
             };
             match blocking(move || Ok(logins::set_password(Some(&password)))).await {
                 Ok(Ok(())) => Output::ok("password set; keys still work too\n".into()),
@@ -1167,7 +1167,7 @@ async fn wifi_command(args: &[&str], stdin: &[u8]) -> Output {
             let piped = String::from_utf8_lossy(stdin);
             let passphrase = given.first().copied().unwrap_or(piped.trim_end_matches(['\r', '\n']));
             if passphrase.is_empty() {
-                return Output::err("wifi join: no passphrase; give it after the SSID, or on stdin (read -s p; echo \"$p\" | ssh kindle wifi join SSID)\n".into());
+                return Output::err("wifi join: no passphrase; give one after the SSID, or on stdin (read -s p; echo \"$p\" | ssh kindle wifi join SSID)\n".into());
             }
             wifi::join(ssid.as_bytes(), passphrase.as_bytes()).map(|()| format!("joining {ssid}; watch with: log -f\n"))
         }

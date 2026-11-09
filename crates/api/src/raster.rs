@@ -76,7 +76,7 @@ fn read_all_or_none(input: &mut impl Read, buf: &mut [u8]) -> io::Result<bool> {
     while got < buf.len() {
         match input.read(&mut buf[got..]) {
             Ok(0) if got == 0 => return Ok(false),
-            Ok(0) => return Err(invalid("it ends partway through a header")),
+            Ok(0) => return Err(invalid("the raster ends partway through a header")),
             Ok(n) => got += n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e),

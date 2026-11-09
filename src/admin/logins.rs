@@ -163,7 +163,7 @@ pub async fn from_github(user: &str) -> Result<Vec<PublicKey>, String> {
 /// and `authorized_keys`, as copied there over USB. Each is labelled with its file's name.
 pub fn from_store() -> Result<Vec<PublicKey>, String> {
     let Some(store) = crate::store::path() else {
-        return Err("A computer is using the user store as a USB drive. Eject it there first.".to_owned());
+        return Err("A computer is using the user store as a USB drive. Eject the drive on the computer first.".to_owned());
     };
     let entries = std::fs::read_dir(store).map_err(|e| format!("Couldn't read the user store: {e}"))?;
     let mut names: Vec<String> = entries
@@ -197,7 +197,7 @@ pub fn from_store() -> Result<Vec<PublicKey>, String> {
         return Err(format!("{} is over {} MiB, too big to be keys, so it wasn't read.", too_big.join(", "), BIGGEST_KEYS_FILE >> 20));
     }
     if keys.is_empty() {
-        return Err("No keys at the top of the user store. With USB set to Drive, copy one there from a computer, such as ~/.ssh/id_ed25519.pub, then eject it.".to_owned());
+        return Err("No keys at the top of the user store. With USB set to Drive, copy one there from a computer, such as ~/.ssh/id_ed25519.pub, then eject the drive.".to_owned());
     }
     Ok(keys)
 }

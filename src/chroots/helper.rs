@@ -215,7 +215,7 @@ fn own_uts(start: &Start) -> io::Result<()> {
     if unsafe { libc::unshare(libc::CLONE_NEWUTS) } != 0 {
         let e = io::Error::last_os_error();
         return match &start.release {
-            Some(_) => Err(context("giving it a kernel release of its own needs dwindle's kernel, with UTS namespaces", e)),
+            Some(_) => Err(context("setting the chroot's kernel release needs dwindle's kernel, which has UTS namespaces", e)),
             None => Ok(()),
         };
     }
@@ -239,7 +239,7 @@ fn make_room(at: &Path, directory: bool, writable: bool) -> io::Result<()> {
     match fs::symlink_metadata(at) {
         // A link would be followed out of the image.
         Ok(m) if m.file_type().is_symlink() && writable => fs::remove_file(at)?,
-        Ok(m) if m.file_type().is_symlink() => return Err(io::Error::other("it's a symlink, and the image is read-only")),
+        Ok(m) if m.file_type().is_symlink() => return Err(io::Error::other(format!("{} is a symlink, and the image is read-only", at.display()))),
         Ok(_) => return Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound && writable => {}
         Err(e) => return Err(e),

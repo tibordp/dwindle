@@ -29,7 +29,7 @@ pub fn kexec(why: &str) -> ! {
     before_leaving();
     unsafe { libc::sync() };
     let e = crate::sys::kexec::exec();
-    bail(&format!("couldn't start it: {e}"))
+    bail(&format!("couldn't start the loaded kernel: {e}"))
 }
 
 fn before_leaving() {

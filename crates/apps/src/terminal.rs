@@ -519,8 +519,8 @@ impl Component for Terminal {
         let asking = state.removing.as_ref().map(|name| {
             let chroot = state.chroot(name);
             let image = chroot.map(|c| shown_path(&c.image)).unwrap_or_default();
-            let running = if chroot.is_some_and(|c| c.processes > 0) { format!("{name} is running, so everything in it will be stopped first. ") } else { String::new() };
-            dialog(format!("{running}Its image is a file on the user store, {image}. Do you want to delete it as well?"))
+            let running = if chroot.is_some_and(|c| c.processes > 0) { format!("Everything running in {name} will be stopped first. ") } else { String::new() };
+            dialog(format!("{running}The image of {name} is a file on the user store, {image}. Do you want to delete the image as well?"))
                 .title(format!("Remove {name}?"))
                 .primary("Keep image", Msg::Remove(false))
                 .button("Delete image", Msg::Remove(true))
@@ -763,8 +763,8 @@ fn settings(state: &State, c: &Chroot) -> Element<Msg> {
         .align(Align::Center)
         .into(),
     );
-    items.push(small("What uname says in it, for software that won't run on a kernel as old as this one. Leave it empty for the real one."));
-    items.push(small("Changes to mounts and the kernel release take effect the next time it starts."));
+    items.push(small(format!("What uname reports in {}, for software that won't run on a kernel as old as this one. With the field empty, uname reports the real kernel release.", c.name)));
+    items.push(small(format!("Changes to mounts and the kernel release take effect the next time {} starts.", c.name)));
     if let Some(note) = &state.note {
         items.push(text(note.clone()).into());
     }

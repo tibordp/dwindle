@@ -164,7 +164,7 @@ async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, shared:
     } else {
         stream.write_all(&[1, security]).await?;
         if stream.read_u8().await? != security {
-            return Err(bad("it wants another kind of security"));
+            return Err(bad("the viewer wants another kind of security"));
         }
     }
     if security == SECURITY_NONE {
@@ -335,7 +335,7 @@ async fn send_updates<W: AsyncWrite + Unpin>(mut writer: W, shared: &Shared, scr
 async fn write<W: AsyncWrite + Unpin>(writer: &mut W, bytes: &[u8]) -> io::Result<()> {
     match tokio::time::timeout(WRITE_WITHIN, writer.write_all(bytes)).await {
         Ok(result) => result,
-        Err(_) => Err(bad("it stopped taking updates")),
+        Err(_) => Err(bad("the viewer stopped taking updates")),
     }
 }
 

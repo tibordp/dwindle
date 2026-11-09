@@ -429,7 +429,7 @@ fn mounts(chroot: &Chroot) -> io::Result<(Vec<[String; 4]>, Vec<u32>, Vec<String
             },
             "store" => {
                 let Some(store) = store::path() else {
-                    return Err(io::Error::other("it mounts the user store, which a computer is using as a drive"));
+                    return Err(io::Error::other(format!("{} mounts the user store, which a computer is using as a drive", chroot.name)));
                 };
                 op("bind", &store.to_string_lossy(), target("/mnt/store"));
                 groups.push(store::GROUP);
@@ -613,7 +613,7 @@ fn joinable(name: &str) -> Option<(File, Option<File>)> {
 /// keeps it from letting go before the helper's mounted it.
 fn attach(chroot: &Chroot) -> io::Result<(&'static str, Filesystem, bool, File)> {
     if chroot.image.starts_with("/var/run/store/") && store::path().is_none() {
-        return Err(io::Error::other("its image is on the user store, which a computer is using as a drive"));
+        return Err(io::Error::other(format!("the image of {} is on the user store, which a computer is using as a drive", chroot.name)));
     }
     let probe = File::open(&chroot.image).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", chroot.image)))?;
     let kind = Filesystem::of(&probe).map_err(|e| io::Error::other(format!("{}: {e}", chroot.image)))?;
@@ -638,7 +638,7 @@ const FAT_MOST: u64 = (4 << 30) - dwindle_ext3::BLOCK as u64;
 
 /// Where `chroot create` puts an image it isn't told where to put.
 fn usual_image(name: &str) -> io::Result<std::path::PathBuf> {
-    let store = store::path().ok_or_else(|| io::Error::other("the user store is in use as a drive: eject it on the computer, or give the image a path"))?;
+    let store = store::path().ok_or_else(|| io::Error::other("the user store is in use as a drive: eject the drive on the computer, or give the image a path"))?;
     Ok(store.join("Chroots").join(format!("{name}.ext3")))
 }
 
@@ -711,7 +711,7 @@ pub fn stop(name: &str) -> io::Result<usize> {
     fs::write(&state, "FROZEN")?;
     let frozen = until(Duration::from_secs(2), || fs::read_to_string(&state).is_ok_and(|s| s.trim() == "FROZEN"));
     if !frozen {
-        log!("chroots: {name} didn't all freeze; killing it anyway");
+        log!("chroots: not everything in {name} froze; killing what's running in {name} anyway");
     }
     let pids = tasks(name);
     for pid in &pids {

@@ -231,7 +231,7 @@ fn asking(what: Asking) -> Dialog<Msg> {
     match what {
         Asking::Boot => dialog("The Kindle will restart into dwindle.").title("Boot dwindle?").button("Stay", Msg::Dismiss).primary("Boot", Msg::Do(Request::Reboot)),
         Asking::Restart => dialog("The Kindle will restart into recovery again.").title("Restart recovery?").button("Stay", Msg::Dismiss).primary("Restart", Msg::Do(Request::Recovery)),
-        Asking::PowerOff => dialog("You can turn it back on with the power button, and it will start dwindle.").title("Power off?").button("Stay", Msg::Dismiss).primary("Power off", Msg::Do(Request::PowerOff)),
+        Asking::PowerOff => dialog("Turning the Kindle back on with the power button starts dwindle.").title("Power off?").button("Stay", Msg::Dismiss).primary("Power off", Msg::Do(Request::PowerOff)),
         Asking::Usb => dialog("Choose what a computer sees on the USB port.")
             .title("USB")
             .button(usb_title(usb::Mode::Network), Msg::PickUsb(usb::Mode::Network))

@@ -112,7 +112,7 @@ pub fn create(new: New) -> io::Result<()> {
     {
         return Err(io::Error::other(format!("no archive at {path}")));
     }
-    let free = store::path().map(|p| super::free_bytes(&p)).transpose()?.ok_or_else(|| io::Error::other("the user store is in use as a drive: eject it on the computer first"))?;
+    let free = store::path().map(|p| super::free_bytes(&p)).transpose()?.ok_or_else(|| io::Error::other("the user store is in use as a drive: eject the drive on the computer first"))?;
     if new.size > super::FAT_MOST {
         return Err(io::Error::other("the user store is FAT, so the image must be under 4 GiB"));
     }
@@ -361,7 +361,7 @@ async fn add_user(name: &str, user: &str) -> io::Result<()> {
 
 /// Where an export of `name` goes: `Chroots/` on the store, by name and when.
 fn export_path(name: &str) -> io::Result<PathBuf> {
-    let store = store::path().ok_or_else(|| io::Error::other("the user store is in use as a drive: eject it on the computer first"))?;
+    let store = store::path().ok_or_else(|| io::Error::other("the user store is in use as a drive: eject the drive on the computer first"))?;
     let c = sys::clock::local(sys::clock::now()).civil;
     let stem = format!("{name}-{:04}{:02}{:02}-{:02}{:02}", c.year, c.month, c.day, c.hour, c.minute);
     let dir = store.join("Chroots");
