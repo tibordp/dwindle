@@ -554,6 +554,11 @@ touches in the top 80 px are held back a moment in case they're the system sheet
   given rather than events, as a terminal's grid follows the program, can
   mark while it paints (`PaintCx::feedback`): that counts when the whole
   frame is painted, which new props make it.
+- **Nothing marked, nothing painted.** An event that marks nothing and asks
+  for no frame has changed nothing, so nothing is laid out, painted or
+  compared for it. That's most of what comes: a finger moving a little where
+  it rests, a touch on text that's only read. A message to a component asks
+  for the frame by itself, as its view runs again.
 - **Fast changes go out exactly.** Changes in tiles a marked area touches
   go out as that kind, as exactly as the pixels changed, never rounded to
   tiles: many small fast updates follow each other there, and the panel

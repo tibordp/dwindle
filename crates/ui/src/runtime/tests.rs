@@ -1573,3 +1573,97 @@ fn a_finger_sliding_a_field_leaves_its_cursor_and_a_tap_puts_it_down_as_it_lifts
     assert_eq!(ui.output().last().map(String::as_str), Some(">hello world!"));
 }
 
+
+/// A finger that moves a little where it is changes nothing, and it's most of what comes:
+/// nothing's laid out, painted or compared for it.
+#[test]
+fn a_finger_moving_where_it_is_asks_for_no_frame() {
+    let (mut ui, mut s) = start(button("Press").on_press(()).into());
+    let at = centre(&ui, 0);
+    touch(&mut ui, TouchPhase::Down, at, ms(0));
+    assert!(!render(&mut ui, &mut s).is_empty(), "the press shows");
+    for dx in 1..6 {
+        touch(&mut ui, TouchPhase::Move, Point::new(at.x + dx, at.y), ms(10 * dx as u64));
+        assert!(!ui.dirty(), "still pressed, as it shows");
+    }
+    touch(&mut ui, TouchPhase::Up, Point::new(at.x + 5, at.y), ms(100));
+    assert!(ui.dirty());
+    let let_go = render(&mut ui, &mut s);
+    assert!(!let_go.is_empty() && let_go.iter().all(|(_, k)| *k == Kind::Feedback), "{let_go:?}");
+}
+
+#[test]
+fn a_touch_on_what_takes_none_asks_for_no_frame() {
+    let (mut ui, _) = start(column([text("Only to be read").into(), space(0, 400).into()]).into());
+    for at in [Point::new(60, 20), Point::new(W - 5, H - 5)] {
+        touch(&mut ui, TouchPhase::Down, at, ms(0));
+        touch(&mut ui, TouchPhase::Move, Point::new(at.x, at.y - 3), ms(10));
+        touch(&mut ui, TouchPhase::Up, at, ms(20));
+        assert!(!ui.dirty(), "{at:?}");
+    }
+}
+
+#[test]
+fn a_finger_dragging_a_scroll_container_asks_for_a_frame_only_as_it_lifts() {
+    let (mut ui, mut s) = start(component(List));
+    let at = centre(&ui, 2);
+    touch(&mut ui, TouchPhase::Down, at, ms(0));
+    assert!(!ui.dirty(), "the press waits");
+    for step in 1..=10 {
+        touch(&mut ui, TouchPhase::Move, Point::new(at.x, at.y - 20 * step), ms(5 * step as u64));
+        assert!(!ui.dirty(), "paged: nothing moves at {step}");
+    }
+    touch(&mut ui, TouchPhase::Up, Point::new(at.x, at.y - 200), ms(80));
+    assert!(ui.dirty());
+    assert!(!render(&mut ui, &mut s).is_empty(), "the page turns");
+}
+
+#[test]
+fn a_finger_moving_on_a_held_key_asks_for_no_frame() {
+    let mut keys = Ui::new(crate::keyboard::keyboard(Purpose::Text), W, crate::keyboard::HEIGHT);
+    keys.render();
+    let at = Point::new(W / 2, crate::keyboard::HEIGHT / 2);
+    keys.touch(Touch { finger: 0, at, phase: TouchPhase::Down }, ms(0));
+    let pressed = keys.render();
+    assert!(!pressed.is_empty() && pressed.iter().all(|(_, k)| *k == Kind::Feedback), "{pressed:?}");
+    keys.touch(Touch { finger: 0, at: Point::new(at.x + 2, at.y + 1), phase: TouchPhase::Move }, ms(10));
+    assert!(!keys.dirty(), "the same key, still held");
+    // Off it, the key lets go, which shows.
+    keys.touch(Touch { finger: 0, at: Point::new(at.x, 4), phase: TouchPhase::Move }, ms(20));
+    assert!(keys.dirty());
+    assert!(!keys.render().is_empty());
+}
+
+#[test]
+fn a_finger_resting_in_a_field_asks_for_no_frame() {
+    let mut ui = Ui::new(field_and_room(text_input("hello world").on_change(|s| s)).into(), W, H);
+    ui.render();
+    tap_any(&mut ui, Point::new(100, 40), ms(0));
+    ui.render();
+    ui.touch(Touch { finger: 0, at: Point::new(100, 40), phase: TouchPhase::Down }, ms(100));
+    ui.render();
+    ui.touch(Touch { finger: 0, at: Point::new(103, 41), phase: TouchPhase::Move }, ms(120));
+    assert!(!ui.dirty());
+    // Slid along, the text is looked at again, as it may have moved.
+    ui.touch(Touch { finger: 0, at: Point::new(300, 40), phase: TouchPhase::Move }, ms(140));
+    assert!(ui.dirty());
+}
+
+/// Tab with one thing to go to leaves focus where it is, and shows it there.
+#[test]
+fn tab_shows_the_ring_on_the_only_thing_that_takes_focus() {
+    let (mut ui, mut s) = start(column([button("Only").on_press(()).into(), space(0, 300).into()]).into());
+    ui.key(KeyEvent::press(Key::Tab), ms(0));
+    assert!(!render(&mut ui, &mut s).is_empty(), "the ring shows");
+    let ringed = ui.frame().pixels.clone();
+    tap(&mut ui, Point::new(W - 5, H - 5), ms(10));
+    assert!(!render(&mut ui, &mut s).is_empty(), "and goes at a touch");
+    assert!(ui.focused().is_some());
+    ui.key(KeyEvent::press(Key::Tab), ms(20));
+    assert!(ui.dirty());
+    render(&mut ui, &mut s);
+    assert_eq!(ui.frame().pixels, ringed, "back as it was");
+    // A key nothing takes changes nothing.
+    ui.key(KeyEvent::press(Key::F(5)), ms(30));
+    assert!(!ui.dirty());
+}

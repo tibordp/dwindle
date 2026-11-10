@@ -210,6 +210,10 @@ impl<O: 'static> Ui<O> {
         self.output.append(&mut out);
         self.captures = shell.captures;
         self.timers.extend(shell.timers);
+        // Only what a widget marked or invalidated is looked at again: most of what comes
+        // is a finger moving a little where it is, which changes nothing, and painting a
+        // frame to find that out takes as long as painting one that does.
+        self.dirty |= shell.whole || !shell.hints.is_empty();
         self.hints.extend(shell.hints);
         self.clipboard.append(&mut shell.clipboard);
         if let Some(node) = shell.selecting {
@@ -221,10 +225,10 @@ impl<O: 'static> Ui<O> {
         if let Some(request) = shell.menu {
             let visible = Rect::new(0, 0, self.size.w, self.size.h - self.covered);
             self.menu = Some(menu::OpenMenu::new(&mut self.fonts, request, visible, self.shift));
+            self.dirty = true;
             self.whole = true;
         }
         self.whole |= shell.whole;
-        self.dirty |= !shell.unchanged;
         if let Some(focus) = shell.focus {
             self.set_focus(focus, false, now);
         }
@@ -233,7 +237,11 @@ impl<O: 'static> Ui<O> {
     }
 
     fn set_focus(&mut self, node: Option<NodeId>, visible: bool, now: Duration) {
-        self.focus_visible = visible;
+        // The ring coming or going shows, even where focus stays: Tab with one thing to go to.
+        if std::mem::replace(&mut self.focus_visible, visible) != visible {
+            self.dirty = true;
+            self.whole = true;
+        }
         if node == self.focus {
             return;
         }

@@ -229,7 +229,6 @@ impl<M: 'static> Widget<M> for Trackpad<M> {
             _ => return Status::Ignored,
         }
         out.into_iter().for_each(&*self.on_gesture);
-        cx.unchanged();
         Status::Handled
     }
 }

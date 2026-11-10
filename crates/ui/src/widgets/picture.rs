@@ -183,16 +183,13 @@ impl<M: Clone + Send + 'static> Widget<M> for Picture<M> {
                 if phase == TouchPhase::Down {
                     cx.capture(finger);
                 }
-                match touches.touch(finger, at, phase) {
-                    Some(gesture) => cx.publish(on_gesture(gesture)),
-                    // Nothing's changed yet, and there's a lot of this.
-                    None => cx.unchanged(),
+                if let Some(gesture) = touches.touch(finger, at, phase) {
+                    cx.publish(on_gesture(gesture));
                 }
                 Status::Handled
             }
             Event::Cancel(finger) => {
                 touches.cancel(finger);
-                cx.unchanged();
                 Status::Handled
             }
             _ => Status::Ignored,

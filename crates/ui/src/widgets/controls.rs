@@ -801,13 +801,18 @@ impl<M: Clone + Send + 'static> Widget<M> for TextArea<M> {
         let scroll_y = s.scroll_y;
         let Some(editor) = s.editor.as_mut() else { return Status::Ignored };
         let before = editor.text().to_owned();
+        let selected = editor.selection();
         let (height_before, line_before) = (editor.size().1, editor.cursor_at());
         let origin = Point::new(theme::SPACE_M, theme::SPACE_S - scroll_y);
         let rules = Rules { editable: true, ..Rules::default() };
         match s.selecting.event(editor, rules, origin, bounds, cx, event) {
             Did::Nothing | Did::Down => {}
             Did::Handled => {
-                cx.invalidate();
+                // The selection's moving end is kept in view, which may scroll the text. A
+                // finger only resting there changes nothing.
+                if editor.selection() != selected {
+                    cx.invalidate();
+                }
                 return Status::Handled;
             }
             Did::Cut => editor.edit(cx.fonts, Edit::Backspace),
@@ -1071,11 +1076,12 @@ impl<M: Clone + Send + 'static> Widget<M> for TextInput<M> {
             Did::Nothing => {}
             Did::Down => s.pan_from = s.scroll_x,
             Did::Handled => {
-                // A handle dragged or a word chosen: the cursor's to be seen.
+                // A handle dragged or a word chosen: the cursor's to be seen, which may
+                // slide the text. A finger only resting there changes nothing.
                 if editor.selection() != selected {
                     s.follow = true;
+                    cx.invalidate();
                 }
-                cx.invalidate();
                 return Status::Handled;
             }
             Did::Cut => editor.edit(cx.fonts, Edit::Backspace),

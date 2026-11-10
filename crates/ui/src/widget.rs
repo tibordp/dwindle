@@ -483,10 +483,9 @@ pub struct Shell {
     pub timers: Vec<(NodeId, Duration)>,
     /// Screen areas whose change is feedback or motion, not content.
     pub hints: Vec<(Rect, Kind)>,
-    /// Something changed that isn't in `hints`: paint everything.
+    /// Something changed that isn't in `hints`: paint everything. With neither, nothing
+    /// changed, and nothing's laid out or painted.
     pub whole: bool,
-    /// Nothing changed at all: nothing to lay out or paint.
-    pub unchanged: bool,
     /// A menu to open, for this node: over this area of the screen, with these items.
     /// A menu that lets other touches through goes away without taking them.
     pub menu: Option<MenuRequest>,
@@ -613,15 +612,11 @@ impl<M> EventCx<'_, M> {
     /// Something visible changed that isn't marked as feedback or motion:
     /// the whole frame is painted again. A widget that changes how it
     /// looks while handling an event marks the change, or says so here;
-    /// otherwise only marked areas are painted again, and it doesn't show.
+    /// otherwise nothing is painted again, or only what else was marked,
+    /// and it doesn't show. A message published to a component says so by
+    /// itself, as the component's view runs again.
     pub fn invalidate(&mut self) {
         self.shell.whole = true;
-    }
-
-    /// Handling this changed nothing on screen, so there's no need to look. For what
-    /// comes often enough for that to be worth saying.
-    pub fn unchanged(&mut self) {
-        self.shell.unchanged = true;
     }
 
     /// Whether a scroll container is above: presses wait a moment, in case
