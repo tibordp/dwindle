@@ -207,6 +207,65 @@ pub fn armed() -> bool {
     Path::new(SLOT_FILE).exists()
 }
 
+/// What a boot that isn't armed runs: see `crates/shim`.
+pub const RECOVERY: &str = "/sbin/dwindle.recovery";
+
+/// Where the binary running now was started from, when that isn't the recovery slot.
+pub fn started_from() -> Option<std::path::PathBuf> {
+    std::fs::read_link("/proc/self/exe").ok().filter(|path| path != Path::new(RECOVERY))
+}
+
+/// Whether the recovery slot holds the binary running now.
+pub fn is_recovery() -> bool {
+    let (Ok(running), Ok(recovery)) = (std::fs::metadata("/proc/self/exe"), std::fs::metadata(RECOVERY)) else {
+        return false;
+    };
+    file_id(&running) == file_id(&recovery)
+}
+
+fn file_id(meta: &std::fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.dev(), meta.ino())
+}
+
+/// Puts the binary running now in the recovery slot, as a hard link, so that the bytes that
+/// become recovery are the ones that booted, with nothing copied or sent again. The previous
+/// recovery is kept as `.prev`, as `install` keeps what it replaces.
+pub fn become_recovery() -> io::Result<()> {
+    let running = std::fs::File::open("/proc/self/exe")?;
+    let path = std::fs::read_link("/proc/self/exe")?;
+    with_writable_root(|| replace_with(&running, &path, Path::new(RECOVERY)))
+}
+
+/// Links `path`, which must still be the file `running` has open, over `target`: as `.new`
+/// first, then renamed, which the journal makes all or nothing, with a sync on either side.
+fn replace_with(running: &std::fs::File, path: &Path, target: &Path) -> io::Result<()> {
+    let this = file_id(&running.metadata()?);
+    let changed = || io::Error::other(format!("{} has been replaced since this boot, so it isn't the build running now", path.display()));
+    if !std::fs::metadata(path).is_ok_and(|meta| file_id(&meta) == this) {
+        return Err(changed());
+    }
+    let new = format!("{}.new", target.display());
+    let prev = format!("{}.prev", target.display());
+    let _ = std::fs::remove_file(&new);
+    std::fs::hard_link(path, &new)?;
+    if file_id(&std::fs::metadata(&new)?) != this {
+        let _ = std::fs::remove_file(&new);
+        return Err(changed());
+    }
+    if target.exists() {
+        let _ = std::fs::remove_file(&prev);
+        std::fs::hard_link(target, &prev)?;
+    }
+    unsafe { libc::sync() };
+    std::fs::rename(&new, target)?;
+    unsafe { libc::sync() };
+    if file_id(&std::fs::metadata(target)?) != this {
+        return Err(io::Error::other(format!("{} isn't the build running now after the rename", target.display())));
+    }
+    Ok(())
+}
+
 pub fn reboot() -> ! {
     leave(libc::RB_AUTOBOOT)
 }
@@ -232,6 +291,43 @@ fn leave(how: libc::c_int) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("dwindle-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_running_binary_takes_the_slot_and_the_old_one_is_kept() {
+        let dir = scratch("replace");
+        let (trial, recovery) = (dir.join("dwindle.trial"), dir.join("dwindle.recovery"));
+        std::fs::write(&trial, b"new").unwrap();
+        std::fs::write(&recovery, b"old").unwrap();
+        let running = std::fs::File::open(&trial).unwrap();
+        replace_with(&running, &trial, &recovery).unwrap();
+        assert_eq!(std::fs::read(&recovery).unwrap(), b"new");
+        assert_eq!(file_id(&std::fs::metadata(&recovery).unwrap()), file_id(&running.metadata().unwrap()));
+        assert_eq!(std::fs::read(dir.join("dwindle.recovery.prev")).unwrap(), b"old");
+        assert!(!dir.join("dwindle.recovery.new").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_slot_replaced_since_boot_doesnt_become_recovery() {
+        let dir = scratch("replaced");
+        let (trial, recovery) = (dir.join("dwindle.trial"), dir.join("dwindle.recovery"));
+        std::fs::write(&trial, b"booted").unwrap();
+        std::fs::write(&recovery, b"old").unwrap();
+        let running = std::fs::File::open(&trial).unwrap();
+        // As install does: a new file renamed over the slot.
+        std::fs::write(dir.join("next"), b"installed since").unwrap();
+        std::fs::rename(dir.join("next"), &trial).unwrap();
+        assert!(replace_with(&running, &trial, &recovery).is_err());
+        assert_eq!(std::fs::read(&recovery).unwrap(), b"old");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn memory_in_use_leaves_out_the_page_cache() {

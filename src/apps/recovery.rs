@@ -13,7 +13,7 @@ use super::settings::{EJECT_FIRST, usb_title};
 use super::status::{later, recent_log};
 use crate::admin::ssh;
 use crate::net::{self, wifi};
-use crate::sys::clock;
+use crate::sys::{self, clock};
 use crate::ui::Request;
 use crate::{power, usb};
 
@@ -41,6 +41,13 @@ struct Page {
     mode: Option<usb::Mode>,
     log: Vec<String>,
     asking: Option<Asking>,
+    /// Where the build running now was booted from, when that isn't the recovery slot: a build
+    /// that can replace recovery. Known at mount, so that the Replace recovery tile is there or
+    /// not for the whole boot.
+    candidate: Option<String>,
+    /// Whether the recovery slot holds this build.
+    is_recovery: bool,
+    replace_error: String,
 }
 
 impl Page {
@@ -73,6 +80,9 @@ impl Page {
             }
         };
         self.log = recent_log();
+        if self.candidate.is_some() {
+            self.is_recovery = sys::is_recovery();
+        }
     }
 }
 
@@ -84,6 +94,10 @@ enum Asking {
     Usb,
     Eject(usb::Mode),
     Problem,
+    Replace,
+    Replaced,
+    ReplaceFailed,
+    AlreadyRecovery,
 }
 
 #[derive(Clone)]
@@ -95,6 +109,9 @@ enum Msg {
     PickUsb(usb::Mode),
     SetUsb(usb::Mode),
     SetUsbDone(Result<(), String>),
+    PickReplace,
+    Replace,
+    ReplaceDone(Result<(), String>),
 }
 
 fn look() -> Task<Msg> {
@@ -108,6 +125,7 @@ impl Component for Recovery {
 
     fn mount(&self, page: &mut Page) -> Task<Msg> {
         let next = look();
+        page.candidate = sys::started_from().map(|path| path.display().to_string());
         page.read();
         next
     }
@@ -149,6 +167,31 @@ impl Component for Recovery {
                 }
                 page.read();
             }
+            Msg::PickReplace => page.asking = Some(if page.is_recovery { Asking::AlreadyRecovery } else { Asking::Replace }),
+            Msg::Replace => {
+                page.asking = None;
+                return Update::task(Task::future(async move {
+                    let done = tokio::task::spawn_blocking(sys::become_recovery).await;
+                    Msg::ReplaceDone(match done {
+                        Ok(result) => result.map_err(|e| e.to_string()),
+                        Err(e) => Err(e.to_string()),
+                    })
+                }));
+            }
+            Msg::ReplaceDone(result) => {
+                page.asking = Some(match result {
+                    Ok(()) => {
+                        crate::log!("recovery: {} is now {}", sys::RECOVERY, page.candidate.as_deref().unwrap_or("?"));
+                        Asking::Replaced
+                    }
+                    Err(e) => {
+                        crate::log!("recovery: replacing {}: {e}", sys::RECOVERY);
+                        page.replace_error = e;
+                        Asking::ReplaceFailed
+                    }
+                });
+                page.read();
+            }
         }
         Update::none()
     }
@@ -173,7 +216,7 @@ impl Component for Recovery {
         .spacing(theme::SPACE_S)
         .padding(theme::SPACE_L)
         .align(Align::Stretch);
-        modal(content, page.asking.map(asking)).into()
+        modal(content, page.asking.map(|what| asking(what, page))).into()
     }
 }
 
@@ -212,22 +255,25 @@ fn address(name: &str, address: &str, state: &str) -> Element<Msg> {
 
 fn tiles(page: &Page) -> Element<Msg> {
     let usb_now = page.mode.map_or("", usb_title);
-    grid(
-        [Track::Fr(1); 3],
-        [
-            app_tile(Icon::Play, "Boot dwindle").detail("arm and reboot").boxed().primary().on_press(Msg::Ask(Asking::Boot)).into(),
-            app_tile(Icon::Restart, "Restart recovery").detail("reboot, not armed").boxed().on_press(Msg::Ask(Asking::Restart)).into(),
-            app_tile(Icon::Power, "Power off").detail("dwindle next").boxed().on_press(Msg::Ask(Asking::PowerOff)).into(),
-            app_tile(Icon::Usb, "USB").detail(usb_now).boxed().on_press(Msg::Ask(Asking::Usb)).into(),
-            app_tile(Icon::Wifi { on: page.wifi_on, connected: page.wifi_connected }, "Wi-Fi").detail(page.wifi_short).boxed().on_press(Msg::Do(Request::Open(WIFI))).into(),
-            app_tile(Icon::Gear, "Settings").detail("everything else").boxed().on_press(Msg::Do(Request::Open(SETTINGS))).into(),
-        ],
-    )
-    .spacing(theme::SPACE_S)
-    .into()
+    let mut tiles: Vec<Element<Msg>> = vec![
+        app_tile(Icon::Play, "Boot dwindle").detail("arm and reboot").boxed().primary().on_press(Msg::Ask(Asking::Boot)).into(),
+        app_tile(Icon::Restart, "Restart recovery").detail("reboot, not armed").boxed().on_press(Msg::Ask(Asking::Restart)).into(),
+        app_tile(Icon::Power, "Power off").detail("dwindle next").boxed().on_press(Msg::Ask(Asking::PowerOff)).into(),
+        app_tile(Icon::Usb, "USB").detail(usb_now).boxed().on_press(Msg::Ask(Asking::Usb)).into(),
+        app_tile(Icon::Wifi { on: page.wifi_on, connected: page.wifi_connected }, "Wi-Fi").detail(page.wifi_short).boxed().on_press(Msg::Do(Request::Open(WIFI))).into(),
+        app_tile(Icon::Gear, "Settings").detail("everything else").boxed().on_press(Msg::Do(Request::Open(SETTINGS))).into(),
+    ];
+    if let Some(path) = &page.candidate {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let detail = if page.is_recovery { "done".to_owned() } else { format!("with {name}") };
+        tiles.push(app_tile(Icon::Check, "Replace recovery").detail(detail).boxed().on_press(Msg::PickReplace).into());
+    }
+    grid([Track::Fr(1); 3], tiles).spacing(theme::SPACE_S).into()
 }
 
-fn asking(what: Asking) -> Dialog<Msg> {
+fn asking(what: Asking, page: &Page) -> Dialog<Msg> {
+    let candidate = page.candidate.as_deref().unwrap_or("");
+    let recovery = sys::RECOVERY;
     match what {
         Asking::Boot => dialog("The Kindle will restart into dwindle.").title("Boot dwindle?").button("Stay", Msg::Dismiss).primary("Boot", Msg::Do(Request::Reboot)),
         Asking::Restart => dialog("The Kindle will restart into recovery again.").title("Restart recovery?").button("Stay", Msg::Dismiss).primary("Restart", Msg::Do(Request::Recovery)),
@@ -241,6 +287,15 @@ fn asking(what: Asking) -> Dialog<Msg> {
             .primary("Cancel", Msg::Dismiss),
         Asking::Eject(mode) => dialog(EJECT_FIRST).title("Stop the USB drive?").button("Wait", Msg::Dismiss).primary("Stop", Msg::SetUsb(mode)),
         Asking::Problem => dialog("Couldn't change USB. See the log for why.").primary("OK", Msg::Dismiss),
+        Asking::Replace => dialog(format!("{recovery} will become {candidate}, the build running now. The current recovery will be kept as {recovery}.prev."))
+            .title("Replace recovery?")
+            .button("Cancel", Msg::Dismiss)
+            .primary("Replace", Msg::Replace),
+        Asking::Replaced => dialog(format!("{recovery} is {candidate}, the build running now. The previous recovery is kept as {recovery}.prev."))
+            .title("Recovery replaced")
+            .primary("OK", Msg::Dismiss),
+        Asking::ReplaceFailed => dialog(page.replace_error.clone()).title("Couldn't replace recovery").primary("OK", Msg::Dismiss),
+        Asking::AlreadyRecovery => dialog(format!("{recovery} is already {candidate}, the build running now.")).title("Recovery is this build").primary("OK", Msg::Dismiss),
     }
 }
 

@@ -61,7 +61,7 @@ Read-only except where marked; *rw* means written inside
 | `/boot/zImage` | our kernel, as earlier builds installed it, on a device that has one; nothing reads the file, and `clean` removes it |
 | `/sbin/init.orig` | stock's init script, as it was found, for `scripts/kindle.sh uninstall`, until `clean` |
 | `/sbin/dwindle.main` | the main build; *rw*: `install` writes `.new` beside it and renames it over |
-| `/sbin/dwindle.recovery` | the recovery build; *rw*: `install recovery` |
+| `/sbin/dwindle.recovery` | the recovery build; *rw*: the `Replace recovery` tile of a recovery build booted from another slot, or `install recovery` |
 | `/sbin/dwindle.NAME` | any other slot, by name |
 | `/sbin/dwindle.main.prev` | *rw*: hard link to the binary that was running before an `install`, and so on for each path installed to |
 | `/etc/dwindle.slot` | *rw*: names the slot for the next boot; `arm` and the system sheet's reboot and power off write it; the shim deletes it before booting that |

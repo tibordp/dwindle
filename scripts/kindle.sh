@@ -6,7 +6,8 @@
 # Through dwindle, while it is running:
 #   scripts/kindle.sh update           build, install, arm, reboot into it and wait for it
 #   scripts/kindle.sh shell [cmd]      dwindle's shell
-#   scripts/kindle.sh recovery         build recovery, install it, reboot into it
+#   scripts/kindle.sh recovery         build recovery and boot it once from the trial slot,
+#                                      where its Replace recovery tile makes it recovery
 #
 # Through recovery, with KINDLE_PASSWORD set to what its screen shows, over USB
 # unless RECOVERY_HOST says otherwise:
@@ -114,9 +115,11 @@ case "$cmd" in
     recovery)
         d status >/dev/null
         build_recovery
-        d install recovery < "$RECOVERY_BIN"
+        d install trial < "$RECOVERY_BIN"
+        d arm trial
         d reboot || true
-        echo "rebooting into recovery; its password is on the panel"
+        echo "rebooting into the recovery build from the trial slot: its password is on the panel," \
+            "and its Replace recovery tile makes it recovery"
         ;;
     recovery-shell) r "$@" ;;
     recovery-leave)

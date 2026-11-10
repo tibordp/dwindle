@@ -17,9 +17,15 @@ can't be fixed in place if it's wrong:
 
 Recovery is the last resort, with nothing below it. It has much less to go wrong than a
 full system, and it only changes after it's been running in a slot for long enough to be
-trusted: `install trial`, then `arm trial`, then `install recovery` once it's proved
-itself. A recovery that doesn't work would reboot forever, with only a serial adapter to
-get out of that, as a firmware update takes getting a file onto p4.
+trusted. `scripts/kindle.sh recovery` installs the recovery build as `trial`, arms it and
+reboots. Booted from any slot but recovery's, the recovery build's home page has a
+`Replace recovery` tile, which makes the build running then the recovery: a hard link to
+`/sbin/dwindle.recovery.new`, renamed over `/sbin/dwindle.recovery`, with a sync on either
+side. So what becomes recovery is the file that booted and was tried, not another copy of it.
+The previous recovery is kept as `/sbin/dwindle.recovery.prev`. Should the slot's file
+have been replaced since the boot, nothing changes. A recovery that doesn't work would reboot
+forever, with only a serial adapter to get out of that, as a firmware update takes getting a
+file onto p4.
 
 `scripts/test-shim.sh` runs the real binary through these in a throwaway root in Docker,
 and `scripts/test-shim-qemu.sh` boots the ARMv7 binary as PID 1 under QEMU on an ext3 root
@@ -101,7 +107,8 @@ What it opens on, to read from across the room and act on with no computer: the
 password and how to log in, the USB and Wi-Fi addresses, then tiles for what to do
 next. `Boot dwindle` arms and reboots, `Restart recovery` reboots without arming, and
 `Power off` arms and turns off, each after asking. `USB` changes what the port is on the
-spot, `Wi-Fi` and `Settings` open those pages. The log fills what's left. Everything's a
+spot, `Wi-Fi` and `Settings` open those pages. Booted from another slot, there's
+`Replace recovery` too, also after asking. The log fills what's left. Everything's a
 fixed size, so nothing moves as what it shows changes.
 
 ## Getting in

@@ -123,8 +123,9 @@ to come back; `scripts/kindle.sh shell` opens the shell.
 
 Recovery is the same code built without the features listed in
 [`docs/recovery.md`](docs/recovery.md), so it needs nothing but its own
-binary. `scripts/kindle.sh recovery` builds it, installs it and reboots
-into it; `scripts/test.sh` builds and tests both builds.
+binary. `scripts/kindle.sh recovery` builds recovery and boots that build
+once from the trial slot, where its `Replace recovery` tile makes the
+build recovery; `scripts/test.sh` builds and tests both builds.
 
 ## Layout
 
