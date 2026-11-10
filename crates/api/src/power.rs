@@ -11,15 +11,20 @@ use serde::{Deserialize, Serialize};
 use crate::client::{Handle, Pending, client};
 
 pub const NAME: &str = "dwindle:power@0.1";
-/// `(handle, name, needs) -> ()`, at once.
+/// `(handle, name, needs) -> ()`, at once. These three are told, not asked: see
+/// [`crate::client::Client::tell`].
 pub const HOLD: u16 = 0;
 /// `(handle, needs) -> ()`, at once.
 pub const SET_NEEDS: u16 = 1;
-/// `(handle, name, delay, wakes, slack) -> bool`: when it's time, and whether it woke the
-/// system, which the handle then keeps up.
+/// `(handle, name, delay, wakes, slack, limit) -> bool`: when it's time, and whether it woke
+/// the system, which the handle then keeps up, for `limit` at most if there's one.
 pub const TIMER: u16 = 2;
-/// `(handle, limit) -> ()`, at once.
+/// `(handle, limit) -> ()`, at once. No limit is none: only letting go lets go.
 pub const AT_MOST: u16 = 3;
+
+/// How long the hold that comes with a wake lasts unless its timer says otherwise: a wake
+/// nobody's looking at shouldn't be kept up for good by an app that's stuck.
+pub const WAKE_LIMIT: Duration = Duration::from_secs(60);
 
 /// What a hold asks of the controller.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +71,9 @@ impl std::fmt::Display for Needs {
 }
 
 /// While this lives, the system gives this app what it needs.
+///
+/// Taking one, and saying what it needs, waits for nothing: the system is told, in order
+/// with everything else it's told, and has it before anything asked of it afterwards.
 #[must_use = "a hold is released as soon as it is dropped"]
 pub struct Hold {
     handle: Handle,
@@ -75,10 +83,7 @@ pub struct Hold {
 /// A hold that asks for nothing yet.
 pub fn hold(name: impl Into<String>) -> Hold {
     let handle = client().handle();
-    let made: Result<(), _> = client().call_now(NAME, HOLD, &(handle.id(), name.into(), Needs::NOTHING));
-    if let Err(e) = made {
-        panic!("holding: {e}");
-    }
+    client().tell(NAME, HOLD, &(handle.id(), name.into(), Needs::NOTHING));
     Hold { handle, needs: Needs::NOTHING }
 }
 
@@ -90,10 +95,7 @@ impl Hold {
     pub fn set(&mut self, needs: Needs) {
         if needs != self.needs {
             self.needs = needs;
-            let set: Result<(), _> = client().call_now(NAME, SET_NEEDS, &(self.handle.id(), needs));
-            if let Err(e) = set {
-                panic!("setting a hold: {e}");
-            }
+            client().tell(NAME, SET_NEEDS, &(self.handle.id(), needs));
         }
     }
 
@@ -117,12 +119,22 @@ impl Hold {
         self.with(Needs::LOW_LATENCY)
     }
 
-    /// Released after `limit` even if still alive: a backstop for holds that could leak.
+    /// No sleeping, even when the user asks: for work that must not be cut short.
+    pub fn critical(self) -> Hold {
+        self.with(Needs::CRITICAL)
+    }
+
+    /// Released after `limit` from now even if still alive: a backstop for holds that
+    /// could leak. Said again, it counts from then.
     pub fn at_most(self, limit: Duration) -> Hold {
-        let set: Result<(), _> = client().call_now(NAME, AT_MOST, &(self.handle.id(), limit));
-        if let Err(e) = set {
-            panic!("limiting a hold: {e}");
-        }
+        client().tell(NAME, AT_MOST, &(self.handle.id(), Some(limit)));
+        self
+    }
+
+    /// Released only when dropped, whatever limit it had: the one a [`Wake`] comes with,
+    /// for a wake that has to last as long as it lasts.
+    pub fn no_limit(self) -> Hold {
+        client().tell(NAME, AT_MOST, &(self.handle.id(), None::<Duration>));
         self
     }
 }
@@ -133,11 +145,12 @@ pub struct Timer {
     name: String,
     wakes: bool,
     slack: Duration,
+    limit: Option<Duration>,
 }
 
 impl Timer {
     pub fn new(name: impl Into<String>) -> Timer {
-        Timer { name: name.into(), wakes: false, slack: Duration::ZERO }
+        Timer { name: name.into(), wakes: false, slack: Duration::ZERO, limit: Some(WAKE_LIMIT) }
     }
 
     /// Wake the system for this timer.
@@ -152,11 +165,38 @@ impl Timer {
         self
     }
 
+    /// A wake of this timer's is held for `limit` at most, rather than [`WAKE_LIMIT`]: for
+    /// one whose work takes longer than that.
+    pub fn at_most(mut self, limit: Duration) -> Timer {
+        self.limit = Some(limit);
+        self
+    }
+
+    /// A wake of this timer's is held until it's dropped, however long that is.
+    pub fn no_limit(mut self) -> Timer {
+        self.limit = None;
+        self
+    }
+
     /// Set from now, not from when this is first waited on.
     pub fn after(&self, delay: Duration) -> Sleep {
         let handle = client().handle();
-        let pending = client().call(NAME, TIMER, &(handle.id(), self.name.as_str(), delay, self.wakes, self.slack));
+        let pending = client().call(NAME, TIMER, &(handle.id(), self.name.as_str(), delay, self.wakes, self.slack, self.limit));
         Sleep { pending, handle: Some(handle) }
+    }
+
+    /// At `deadline`, in time since boot ([`crate::clock::since_boot`]), which counts the
+    /// time asleep.
+    pub fn at(&self, deadline: Duration) -> Sleep {
+        self.after(deadline.saturating_sub(crate::clock::since_boot()))
+    }
+
+    /// Ticks every `period` from now. Periods missed while asleep are skipped: a lazy one
+    /// ticks once on waking.
+    pub fn every(self, period: Duration) -> Interval {
+        let next = crate::clock::since_boot() + period;
+        let pending = self.at(next);
+        Interval { timer: self, period, next, pending }
     }
 }
 
@@ -182,7 +222,34 @@ impl Future for Sleep {
     }
 }
 
-/// A timer came due. If it woke the system, this holds the system up until it's dropped.
+/// A [`Timer`] ticking: see [`Timer::every`].
+pub struct Interval {
+    timer: Timer,
+    period: Duration,
+    next: Duration,
+    /// The next tick, set before the last one was handed over: there's no moment with
+    /// none set, in which a waking one's alarm would go unset for a sleep.
+    pending: Sleep,
+}
+
+impl Interval {
+    /// The next tick. Dropped before it comes, it's still set, for the next call.
+    pub async fn tick(&mut self) -> Wake {
+        let wake = (&mut self.pending).await;
+        let now = crate::clock::since_boot();
+        self.next += self.period;
+        if self.next <= now {
+            let missed = (now - self.next).as_nanos() / self.period.as_nanos() + 1;
+            self.next += self.period * missed as u32;
+        }
+        self.pending = self.timer.at(self.next);
+        wake
+    }
+}
+
+/// A timer came due. If it woke the system, this holds the system up until it's dropped,
+/// or for [`WAKE_LIMIT`], or what its timer said with [`Timer::at_most`] or
+/// [`Timer::no_limit`].
 #[must_use = "the system may go back to sleep as soon as this is dropped"]
 pub struct Wake {
     hold: Option<Handle>,
@@ -192,5 +259,10 @@ impl Wake {
     /// Whether this woke the system and holds it up.
     pub fn holds(&self) -> bool {
         self.hold.is_some()
+    }
+
+    /// The hold itself, to keep, to ask more of, or to give another limit or none.
+    pub fn into_hold(self) -> Option<Hold> {
+        self.hold.map(|handle| Hold { handle, needs: Needs::AWAKE })
     }
 }

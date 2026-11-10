@@ -168,11 +168,15 @@ impl Connection {
                 Outcome::Now(answer(&()))
             }
             (api_power::NAME, api_power::TIMER) => {
-                let (handle, name, delay, wakes, slack): (HandleId, String, Duration, bool, Duration) = args(bytes)?;
+                let (handle, name, delay, wakes, slack, limit): (HandleId, String, Duration, bool, Duration, Option<Duration>) = args(bytes)?;
                 let mut timer = Timer::new(self.named(&name)).within(slack);
                 if wakes {
                     timer = timer.wakes();
                 }
+                timer = match limit {
+                    Some(limit) => timer.at_most(limit),
+                    None => timer.no_limit(),
+                };
                 // Set now, and cancelled by this call being dropped.
                 let sleep = timer.after(delay);
                 let me = self.me.clone();
@@ -186,11 +190,15 @@ impl Connection {
                 }))
             }
             (api_power::NAME, api_power::AT_MOST) => {
-                let (handle, limit): (HandleId, Duration) = args(bytes)?;
+                let (handle, limit): (HandleId, Option<Duration>) = args(bytes)?;
                 let mut handles = lock(&self.handles);
                 let held = handles.remove(&handle).ok_or_else(|| Error::Failed(format!("no hold {handle}")))?;
                 let hold = held.downcast::<Hold>().map_err(|_| Error::Failed(format!("{handle} isn't a hold")))?;
-                handles.insert(handle, Box::new(hold.at_most(limit)));
+                let hold = match limit {
+                    Some(limit) => hold.at_most(limit),
+                    None => hold.no_limit(),
+                };
+                handles.insert(handle, Box::new(hold));
                 Outcome::Now(answer(&()))
             }
             (api_changes::NAME, api_changes::WATCH) => {
@@ -529,6 +537,28 @@ mod tests {
         assert_eq!(sent.lock().unwrap().pop(), Some(FromHost::Reply { id: 2, result: Err(Error::BadMessage) }));
         c.handle(call(3, api_power::NAME, api_power::SET_NEEDS, wire::to_bytes(&(9u32, Needs::AWAKE))), Vec::new());
         assert!(matches!(sent.lock().unwrap().pop(), Some(FromHost::Reply { id: 3, result: Err(Error::Failed(_)) })));
+    }
+
+    #[tokio::test]
+    async fn a_hold_takes_a_limit_another_or_none_and_a_timer_says_its_wakes() {
+        let (c, sent) = connection(None);
+        c.handle(call(1, api_power::NAME, api_power::HOLD, wire::to_bytes(&(7u32, "x", Needs::AWAKE))), Vec::new());
+        sent.lock().unwrap().clear();
+        for (id, limit) in [(2, Some(Duration::from_secs(60))), (3, None), (4, Some(Duration::from_secs(5)))] {
+            c.handle(call(id, api_power::NAME, api_power::AT_MOST, wire::to_bytes(&(7u32, limit))), Vec::new());
+            assert_eq!(sent.lock().unwrap().pop(), Some(FromHost::Reply { id, result: Ok(wire::to_bytes(&())) }));
+        }
+        assert!(lock(&c.handles).get(&7).is_some_and(|h| h.is::<Hold>()), "still held, and still a hold");
+        c.handle(call(5, api_power::NAME, api_power::AT_MOST, wire::to_bytes(&(8u32, None::<Duration>))), Vec::new());
+        assert!(matches!(sent.lock().unwrap().pop(), Some(FromHost::Reply { id: 5, result: Err(Error::Failed(_)) })));
+        // With no limit, and with one.
+        for (id, limit) in [(6, None), (7, Some(Duration::from_secs(600)))] {
+            let timer = (9u32, "t", Duration::from_secs(60), true, Duration::ZERO, limit);
+            c.handle(call(id, api_power::NAME, api_power::TIMER, wire::to_bytes(&timer)), Vec::new());
+            assert!(lock(&c.running).contains_key(&id), "set, and waited for");
+            c.handle(ToHost::Cancel(id), Vec::new());
+        }
+        assert!(sent.lock().unwrap().is_empty(), "nothing said of a timer that was cancelled");
     }
 
     #[tokio::test]

@@ -20,7 +20,7 @@ pub const BUTTON_COOLDOWN: Duration = Duration::from_millis(1500);
 /// When the kernel refuses to suspend (a wakeup event in progress).
 pub const RETRY: Duration = Duration::from_secs(5);
 
-pub use dwindle_api::power::Needs;
+pub use dwindle_api::power::{Needs, WAKE_LIMIT};
 
 /// When to dim and sleep on our own. `None` is never.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +67,9 @@ pub struct TimerEntry {
     /// Whether it wakes the system. A lazy one that comes due while asleep
     /// fires on the next wake.
     pub wakes: bool,
+    /// How long the hold a waking one hands its owner lasts at most, or `None` for as
+    /// long as it's held.
+    pub limit: Option<Duration>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +109,9 @@ pub struct Plan {
     pub sleep: Option<Option<Duration>>,
     /// Keep the CPU at full speed.
     pub fast_cpu: bool,
+    /// A sleep failed and is still wanted: it's tried again at `next`, and what was made
+    /// ready for it stays so until then.
+    pub again: bool,
     /// When to plan again if nothing happens before.
     pub next: Option<Duration>,
 }
@@ -164,11 +170,6 @@ impl Core {
         now.saturating_sub(self.last_activity)
     }
 
-    /// Whether a sleep failed and is due to be tried again.
-    pub fn retrying(&self) -> bool {
-        self.retry_at.is_some()
-    }
-
     pub fn holds(&self) -> impl Iterator<Item = &HoldEntry> {
         self.holds.values()
     }
@@ -187,9 +188,10 @@ impl Core {
         }
     }
 
-    pub fn limit(&mut self, id: u64, until: Duration) {
+    /// Releases a hold at `until` if it's still held, or with `None` only when it's let go.
+    pub fn limit(&mut self, id: u64, until: Option<Duration>) {
         if let Some(h) = self.holds.get_mut(&id) {
-            h.until = Some(until);
+            h.until = until;
         }
     }
 
@@ -243,9 +245,8 @@ impl Core {
         }
     }
 
-    /// Sleep as soon as possible, whatever holds us awake, and with
-    /// `wake_after` wake fully again after that long.
-    pub fn request_sleep(&mut self, now: Duration, wake_after: Option<Duration>) -> Result<(), String> {
+    /// Whether a sleep that's asked for would be taken up, and why not.
+    pub fn may_sleep(&self) -> Result<(), String> {
         if !self.can_sleep {
             return Err("this build doesn't sleep".into());
         }
@@ -253,6 +254,13 @@ impl Core {
         if !critical.is_empty() {
             return Err(format!("not now: held by {}", critical.join(", ")));
         }
+        Ok(())
+    }
+
+    /// Sleep as soon as possible, whatever holds us awake, and with
+    /// `wake_after` wake fully again after that long.
+    pub fn request_sleep(&mut self, now: Duration, wake_after: Option<Duration>) -> Result<(), String> {
+        self.may_sleep()?;
         self.sleep_requested = true;
         self.wake_fully_at = wake_after.map(|d| now + d);
         self.retry_at = None;
@@ -263,6 +271,12 @@ impl Core {
     pub fn wake_fully(&mut self, now: Duration) -> bool {
         let was_dark = self.awake == Awake::Dark;
         self.awake = Awake::Full;
+        // A sleep that was to end in a full wake at some time has ended in one. Left set,
+        // that time would stand as an alarm always about to go off, and nothing would
+        // sleep on its own again.
+        if was_dark {
+            self.wake_fully_at = None;
+        }
         self.activity(now);
         was_dark
     }
@@ -325,6 +339,9 @@ impl Core {
                 }
             };
 
+        // A failed sleep is tried again only while it's still wanted: someone turning up
+        // meanwhile, or taking a hold, ends that.
+        let again = want_sleep && self.retry_at.is_some_and(|retry| now < retry);
         let sleep = match (want_sleep, self.retry_at) {
             (false, _) => None,
             (true, Some(retry)) if now < retry => {
@@ -360,7 +377,7 @@ impl Core {
             soon(self.last_activity + FAST_CPU);
         }
 
-        Plan { light, low_latency: self.any(|n| n.low_latency), sleep, fast_cpu, next }
+        Plan { light, low_latency: self.any(|n| n.low_latency), sleep, fast_cpu, again, next }
     }
 
     /// The system is running again after sleeping. Returns how it woke.
@@ -405,14 +422,14 @@ mod tests {
     }
 
     fn timer(deadline: u64, slack: u64, wakes: bool) -> TimerEntry {
-        TimerEntry { name: format!("t{deadline}"), deadline: s(deadline), slack: s(slack), wakes }
+        TimerEntry { name: format!("t{deadline}"), deadline: s(deadline), slack: s(slack), wakes, limit: Some(WAKE_LIMIT) }
     }
 
     #[test]
     fn idle_dims_then_sleeps() {
         let core = Core::new(s(0), policy(), true);
-        assert_eq!(core.plan(s(10)), Plan { light: Light::On, low_latency: false, sleep: None, fast_cpu: false, next: Some(s(60)) });
-        assert_eq!(core.plan(s(60)), Plan { light: Light::Dim, low_latency: false, sleep: None, fast_cpu: false, next: Some(s(120)) });
+        assert_eq!(core.plan(s(10)), Plan { light: Light::On, low_latency: false, sleep: None, fast_cpu: false, again: false, next: Some(s(60)) });
+        assert_eq!(core.plan(s(60)), Plan { light: Light::Dim, low_latency: false, sleep: None, fast_cpu: false, again: false, next: Some(s(120)) });
         assert_eq!(core.plan(s(120)).sleep, Some(None));
         assert_eq!(core.plan(s(120)).light, Light::Off);
     }
@@ -608,8 +625,45 @@ mod tests {
         core.request_sleep(s(0), None).unwrap();
         core.sleep_failed(s(0));
         let plan = core.plan(FAST_CPU);
-        assert_eq!((plan.sleep, plan.next), (None, Some(RETRY)));
+        assert_eq!((plan.sleep, plan.again, plan.next), (None, true, Some(RETRY)));
         assert_eq!(core.plan(RETRY).sleep, Some(None));
+    }
+
+    #[test]
+    fn a_failed_sleep_nobody_wants_any_more_is_not_tried_again() {
+        let mut core = Core::new(s(0), policy(), true);
+        assert_eq!(core.plan(s(120)).sleep, Some(None));
+        core.sleep_failed(s(120));
+        assert!(core.plan(s(121)).again);
+        // Someone turns up before it's tried again: nothing's waiting to sleep, so what
+        // was made ready for it can be undone.
+        core.activity(s(121));
+        let plan = core.plan(s(122));
+        assert_eq!((plan.sleep, plan.again), (None, false));
+        assert!(!core.plan(s(200)).again, "nor long after");
+        // Idle again, it sleeps as ever.
+        assert_eq!(core.plan(s(241)).sleep, Some(None));
+        // A hold does the same as someone turning up.
+        core.sleep_failed(s(241));
+        core.add_hold(1, hold("ssh", Needs::AWAKE));
+        let plan = core.plan(s(242));
+        assert_eq!((plan.sleep, plan.again), (None, false));
+    }
+
+    #[test]
+    fn a_timed_sleep_ended_by_the_button_leaves_no_alarm_behind() {
+        let mut core = Core::new(s(0), policy(), true);
+        core.add_timer(1, timer(30, 0, true));
+        core.request_sleep(s(10), Some(s(60))).unwrap();
+        assert_eq!(core.plan(s(10)).sleep, Some(Some(s(30))));
+        // The timer wakes it quietly, and the button then fully, before the minute's up.
+        assert_eq!(core.slept(s(30), true), Awake::Dark);
+        core.due(s(30));
+        assert_eq!(core.button(s(31)), Button::Woke);
+        assert_eq!(core.alarm(), None, "the wake that was asked for has happened");
+        // So it sleeps on its own again, once idle.
+        assert_eq!(core.plan(s(150)).sleep, None);
+        assert_eq!(core.plan(s(151)).sleep, Some(None));
     }
 
     #[test]
@@ -623,11 +677,16 @@ mod tests {
     fn holds_expire() {
         let mut core = Core::new(s(0), policy(), true);
         core.add_hold(1, hold("leaky", Needs::AWAKE));
-        core.limit(1, s(300));
+        core.limit(1, Some(s(300)));
         assert_eq!(core.plan(s(200)).next, Some(s(300)));
         assert!(core.expire(s(299)).is_empty());
         assert_eq!(core.expire(s(300)).len(), 1);
         assert_eq!(core.plan(s(300)).sleep, Some(None));
+        // A limit can be taken off again.
+        core.add_hold(2, hold("long", Needs::AWAKE));
+        core.limit(2, Some(s(400)));
+        core.limit(2, None);
+        assert!(core.expire(s(10_000)).is_empty());
     }
 
     #[test]

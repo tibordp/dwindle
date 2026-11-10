@@ -23,6 +23,8 @@ struct Fake {
     /// messages only.
     jumps: Arc<AtomicBool>,
     usb: Arc<AtomicBool>,
+    /// The next suspend fails, as when a wakeup event is in progress.
+    fails: Arc<AtomicBool>,
 }
 
 impl Fake {
@@ -55,6 +57,10 @@ impl Backend for Fake {
     /// Sleeps until the alarm, or an hour and then "the button".
     fn suspend(&mut self, after: Option<Duration>) -> std::io::Result<bool> {
         self.log(format!("at {}", self.now().as_secs()));
+        if self.fails.swap(false, Ordering::SeqCst) {
+            self.log("sleep failed".into());
+            return Err(std::io::Error::other("a wakeup event is in progress"));
+        }
         self.log(format!("sleep {:?}", after.map(|d| d.as_secs())));
         let slept = after.unwrap_or(s(3600));
         self.ms.fetch_add(slept.as_millis() as u64, Ordering::SeqCst);
@@ -89,6 +95,7 @@ struct Rig {
     ms: Arc<AtomicU64>,
     jumps: Arc<AtomicBool>,
     usb: Arc<AtomicBool>,
+    fails: Arc<AtomicBool>,
     events: Events,
     thread: std::thread::JoinHandle<()>,
 }
@@ -98,11 +105,12 @@ fn rig(policy: Policy) -> Rig {
     let events = Events::default();
     let jumps = Arc::new(AtomicBool::new(true));
     let usb = Arc::new(AtomicBool::new(false));
-    let fake = Fake { ms: ms.clone(), events: events.clone(), jumps: jumps.clone(), usb: usb.clone() };
+    let fails = Arc::new(AtomicBool::new(false));
+    let fake = Fake { ms: ms.clone(), events: events.clone(), jumps: jumps.clone(), usb: usb.clone(), fails: fails.clone() };
     let clock = ms.clone();
     let (controller, h) = Controller::new(fake, Arc::new(move || Duration::from_millis(clock.load(Ordering::SeqCst))), policy, true);
     let thread = std::thread::spawn(move || controller.run());
-    Rig { h, ms, jumps, usb, events, thread }
+    Rig { h, ms, jumps, usb, fails, events, thread }
 }
 
 impl Rig {
@@ -161,10 +169,11 @@ fn policy(dim: Option<u64>, sleep: Option<u64>) -> Policy {
 async fn waking_timer_holds_a_quiet_wake_without_steps() {
     let rig = rig(policy(None, Some(10)));
     rig.step("screen");
-    let wake = rig.h.timer("job").wakes().after(s(60)).await;
+    let wake = rig.h.timer("job").wakes().no_limit().after(s(60)).await;
     assert!(wake.holds());
     rig.log(format!("fired at {}", rig.secs()));
-    // While the wake is held, the controller waits for it, however long.
+    // While the wake is held, the controller waits for it, however long, as its timer
+    // said it should.
     tokio::time::sleep(Duration::from_millis(200)).await;
     rig.log(format!("done at {}", rig.secs()));
     drop(wake);
@@ -215,7 +224,7 @@ async fn the_power_light_follows_the_supply_and_is_set_again_after_a_wake() {
     rig.h.send(Msg::Supply);
     rig.expect(&["led"], &["led Off", "led Charging", "led Off"]).await;
     // A sleep may have reset it, so it's set again though nothing changed.
-    rig.h.send(Msg::Sleep(Some(s(60))));
+    rig.h.send(Msg::Sleep(Some(s(60)), None));
     rig.expect(&["led"], &["led Off", "led Charging", "led Off", "led Off"]).await;
     rig.stop();
 }
@@ -237,6 +246,8 @@ async fn requested_sleep_runs_steps_in_order_and_wakes_in_reverse() {
     rig.step("screen");
     rig.step("usb");
     let _ssh = rig.h.hold("ssh").awake();
+    // Up and lit first: everything said is heard before anything's decided.
+    rig.expect(&["light"], &["light 100"]).await;
     rig.h.send(Msg::Button);
     rig.expect(
         &["screen", "usb", "sleep", "light"],
@@ -267,7 +278,7 @@ async fn interval_skips_what_it_slept_through() {
         let _wake = every.tick().await;
         ticks.push(rig.secs());
         if i == 0 {
-            rig.h.send(Msg::Sleep(None));
+            rig.h.send(Msg::Sleep(None, None));
         }
     }
     // Asleep from 60s to 3660s: one tick on waking, then back in step.
@@ -291,16 +302,189 @@ async fn report_lists_holds_and_timers() {
     let _hold = rig.h.hold("ssh").awake().low_latency();
     let _sleep = rig.h.timer("renew").wakes().after(s(600));
     for _ in 0..100 {
-        if rig.h.shared.report.lock().unwrap().timers.len() == 1 {
+        if rig.h.report().timers.len() == 1 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let report = rig.h.shared.report.lock().unwrap().clone();
+    let report = rig.h.report();
     assert_eq!(report.holds[0].0, "ssh");
     assert_eq!(report.holds[0].1, Needs::AWAKE | Needs::LOW_LATENCY);
     assert_eq!((report.timers[0].0.as_str(), report.timers[0].2), ("renew", true));
     assert_eq!(report.summary(), "awake; held by ssh");
     assert!(rig.h.shared.low_latency.load(Ordering::Relaxed));
+    rig.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wake_lets_go_by_itself_after_a_minute() {
+    let rig = rig(policy(None, Some(10)));
+    let wake = rig.h.timer("job").wakes().after(s(100)).await;
+    assert!(wake.holds());
+    // Its owner's stuck, and never lets go: up quietly at 100 s, and asleep again a
+    // minute later all the same.
+    rig.expect(&["at", "sleep"], &["at 10", "sleep Some(90)", "at 160", "sleep None"]).await;
+    drop(wake);
+    rig.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wake_lasts_as_long_as_its_timer_says() {
+    let rig = rig(policy(None, Some(10)));
+    let wake = rig.h.timer("job").wakes().at_most(s(600)).after(s(100)).await;
+    rig.expect(&["at", "sleep"], &["at 10", "sleep Some(90)", "at 700", "sleep None"]).await;
+    drop(wake);
+    rig.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wakes_hold_can_be_given_another_limit_or_none() {
+    let rig = rig(policy(None, Some(10)));
+    rig.jumps.store(false, Ordering::SeqCst);
+    let due = rig.h.timer("job").wakes().after(s(1));
+    rig.ms.store(2_000, Ordering::SeqCst);
+    rig.h.send(Msg::Supply);
+    let hold = due.await.into_hold().unwrap().no_limit();
+    // Time goes by, far past the minute, and it's still up.
+    rig.ms.fetch_add(3_600_000, Ordering::SeqCst);
+    rig.h.send(Msg::Supply);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(rig.h.report().holds.iter().any(|(name, ..)| name == "timer job"), "{:?}", rig.h.report().holds);
+    drop(hold);
+    rig.stop();
+}
+
+/// Takes a hold while the steps run, as anything might in that second or two.
+struct Late(Handle, Needs, Mutex<Option<crate::power::Hold>>);
+
+impl Step for Late {
+    fn sleep(&self) {
+        let mut hold = self.0.hold("late");
+        hold.set(self.1);
+        *self.2.lock().unwrap() = Some(hold);
+    }
+
+    fn wake(&self) {}
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hold_taken_while_getting_ready_to_sleep_is_not_slept_through() {
+    let rig = rig(policy(None, Some(10)));
+    rig.step("screen");
+    rig.h.send(Msg::Step("late".into(), Arc::new(Late(rig.h.clone(), Needs::AWAKE, Mutex::new(None)))));
+    // Idle at 10 s: the steps run, one of them takes a hold, and what was put away comes
+    // back with no sleep in between.
+    rig.expect(&["screen", "sleep"], &["screen sleep", "screen wake"]).await;
+    assert_eq!(rig.only(&["sleep"]), Vec::<String>::new());
+    rig.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_critical_hold_taken_while_getting_ready_stops_even_the_button() {
+    let rig = rig(policy(None, None));
+    rig.step("screen");
+    rig.h.send(Msg::Step("late".into(), Arc::new(Late(rig.h.clone(), Needs::CRITICAL, Mutex::new(None)))));
+    rig.h.send(Msg::Button);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(rig.only(&["sleep"]), Vec::<String>::new(), "{:?}", rig.only(&["screen"]));
+    // And says so to whoever asks.
+    assert_eq!(rig.h.may_sleep().await, Err("not now: held by late".to_owned()));
+    rig.stop();
+}
+
+/// Sets a waking timer while the steps run.
+struct Sets(Handle, Mutex<Option<crate::power::Sleep>>);
+
+impl Step for Sets {
+    fn sleep(&self) {
+        let mut set = self.1.lock().unwrap();
+        if set.is_none() {
+            *set = Some(self.0.timer("late").wakes().after(s(100)));
+        }
+    }
+
+    fn wake(&self) {}
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_timer_set_while_getting_ready_to_sleep_sets_the_alarm() {
+    let rig = rig(policy(None, Some(10)));
+    rig.h.send(Msg::Step("sets".into(), Arc::new(Sets(rig.h.clone(), Mutex::new(None)))));
+    rig.expect(&["at", "sleep"], &["at 10", "sleep Some(100)"]).await;
+    rig.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_sleep_that_nobody_wants_any_more_brings_everything_back() {
+    let rig = rig(policy(None, Some(10)));
+    rig.jumps.store(false, Ordering::SeqCst);
+    rig.step("screen");
+    rig.fails.store(true, Ordering::SeqCst);
+    // Idle long enough: it gets ready, and the suspend fails.
+    rig.ms.store(10_000, Ordering::SeqCst);
+    rig.h.send(Msg::Supply);
+    rig.expect(&["screen", "sleep"], &["screen sleep", "sleep failed"]).await;
+    // Someone turns up before it's tried again.
+    rig.ms.fetch_add(1_000, Ordering::SeqCst);
+    rig.h.send(Msg::Activity);
+    rig.expect(&["screen", "sleep"], &["screen sleep", "sleep failed", "screen wake"]).await;
+    rig.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_sleep_still_wanted_is_tried_again_without_waking_anything() {
+    let rig = rig(policy(None, None));
+    rig.step("screen");
+    rig.fails.store(true, Ordering::SeqCst);
+    rig.h.send(Msg::Button);
+    rig.expect(&["screen", "sleep"], &["screen sleep", "sleep failed", "sleep None", "screen wake"]).await;
+    rig.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waking_interval_always_has_its_next_tick_set() {
+    let rig = rig(policy(None, Some(10)));
+    let mut every = rig.h.timer("tick").wakes().every(s(600));
+    for _ in 0..3 {
+        // Let go of at once, as most would: the next is set already.
+        drop(every.tick().await);
+    }
+    // Each sleep had the next tick's alarm, and never none.
+    let sleeps = rig.only(&["sleep"]);
+    assert!(sleeps.len() >= 3, "{sleeps:?}");
+    assert!(sleeps.iter().all(|s| s != "sleep None"), "{sleeps:?}");
+    rig.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn asking_to_sleep_says_whether_it_will() {
+    let rig = rig(policy(None, None));
+    rig.jumps.store(false, Ordering::SeqCst);
+    assert_eq!(rig.h.may_sleep().await, Ok(()));
+    let hold = rig.h.hold("flash").critical();
+    assert_eq!(rig.h.may_sleep().await, Err("not now: held by flash".to_owned()));
+    assert_eq!(rig.h.sleep(None).await, Err("not now: held by flash".to_owned()));
+    drop(hold);
+    assert_eq!(rig.h.sleep(Some(s(60))).await, Ok(()));
+    rig.expect(&["sleep"], &["sleep Some(60)"]).await;
+    rig.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_report_is_as_of_now_not_of_the_last_decision() {
+    let rig = rig(policy(None, None));
+    rig.jumps.store(false, Ordering::SeqCst);
+    let _hold = rig.h.hold("ssh").awake();
+    let _sleep = rig.h.timer("renew").after(s(600));
+    for _ in 0..100 {
+        if rig.h.report().timers.len() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Five minutes on, with nothing for the controller to decide meanwhile.
+    rig.ms.fetch_add(300_000, Ordering::SeqCst);
+    let report = rig.h.report();
+    assert_eq!((report.idle, report.holds[0].2, report.timers[0].1), (s(300), s(300), s(300)));
     rig.stop();
 }

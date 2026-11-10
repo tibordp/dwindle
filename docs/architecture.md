@@ -284,13 +284,23 @@ The rule is that exactly one thread decides. Everything else says what it needs.
 ```
 
 - **A hold** says `awake`, `light`, `low_latency` or `critical`, for as long as the value
-  lives. `at_most` is a backstop for one that could leak. SSH holds the system awake per
-  connection, VNC holds it awake with low latency per client, and a print job holds it up to
-  a limit.
+  lives. `at_most` is a backstop for one that could leak, and `no_limit` takes a limit off
+  again. SSH holds the system awake per connection, VNC holds it awake with low latency per
+  client, and a print job holds it up to a limit.
 - **A timer** runs on `CLOCK_BOOTTIME`, so suspended time counts, and setting the clock
   doesn't disturb it. A lazy one fires at the next wake. A waking one sets the RTC, with
   `within(slack)` letting several share a wake. It hands its owner a `Wake`, a hold already
-  in place before the owner runs, which keeps the system up until it's dropped.
+  in place before the owner runs, which keeps the system up until it's dropped, or for a
+  minute: nobody's looking at a quiet wake, and an owner that's stuck mustn't keep it up
+  for good. A timer whose work takes longer says so with `at_most`, or `no_limit`, and
+  `Wake::into_hold` gives the hold itself to do the same with. `every` ticks, with the
+  next tick set before the last is handed over, so a waking one's alarm is never unset.
+- **Everything said is heard before anything's decided,** and once more just before
+  suspending: getting ready takes a second or more, and a hold taken, a timer set, the
+  button pressed again or a touch in that time is acted on rather than slept through. If
+  the sleep's off, what was put away for it comes back.
+- **Asking to sleep is answered**: `power::sleep` and `may_sleep` say why not, a critical
+  hold or a build that doesn't sleep, which is what the shell's `suspend` then says.
 - **A step** runs before a user-visible sleep and after the full wake that follows, each on
   its own thread with a 10 s limit. There are three, set by `on_sleep` in the table:
   the screen, the battery's history and the USB port. They sleep in that order, and wake in
@@ -319,12 +329,16 @@ The rule is that exactly one thread decides. Everything else says what it needs.
    └─ the alarm ── quiet wake (Awake::Dark): no steps, the light stays off, the panel held
                      due timers fire, lazy ones too, each waking one with its hold
                      an app can get something on the panel with system::show_asleep
-                     back to sleep once nothing holds it, at least 1 s after waking
+                     back to sleep once nothing holds it, at least 1 s after waking;
+                     a wake's own hold lets go after a minute unless its timer says otherwise
                      the power button turns this into a full wake
 ```
 
 The `wakeup_count` handshake is what stops an event arriving just before suspend being
-slept through: writing the count back fails, and it tries again in 5 s.
+slept through: writing the count back fails, and it tries again in 5 s, with the screen
+left as it is for the sleep unless someone turns up or takes a hold meanwhile, which
+calls it off. Reading the count waits for as long as a wakeup event is in progress, so
+it's read on a thread of its own and given 2 s.
 
 This is how Calendar's date moves at midnight with the screen untouched and no one there.
 It sets a waking timer, wakes quietly, repaints into its buffer, calls `show_asleep`, which

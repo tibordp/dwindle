@@ -150,6 +150,40 @@ pub(super) fn set_fast_cpu(fast: bool) -> io::Result<()> {
     fs::write(format!("{CPUFREQ}/scaling_min_freq"), read(format!("{CPUFREQ}/{limit}"))?)
 }
 
+/// How long to wait for the kernel to say how many wakeup events there have been.
+const WAKEUP_COUNT_WITHIN: Duration = Duration::from_secs(2);
+
+/// The kernel's count of wakeup events, for the handshake. Reading it waits for as long as
+/// any wakeup event is in progress, with no limit: a driver that never ends one would
+/// keep whoever reads there for good, and that's the power controller, with the screen put
+/// away for a sleep that isn't coming. So it's read on a thread of its own and given a
+/// couple of seconds. One that's still reading is asked again the next time rather than
+/// joined by another: the count it comes back with is older, which only makes the
+/// handshake stricter.
+fn wakeup_count() -> io::Result<String> {
+    use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+    static READING: Mutex<Option<Receiver<io::Result<String>>>> = Mutex::new(None);
+    let mut reading = READING.lock().unwrap_or_else(|e| e.into_inner());
+    let answer = match reading.take() {
+        Some(answer) => answer,
+        None => {
+            let (tell, answer) = channel();
+            std::thread::Builder::new().name("wakeup count".into()).spawn(move || {
+                let _ = tell.send(read("/sys/power/wakeup_count".into()));
+            })?;
+            answer
+        }
+    };
+    match answer.recv_timeout(WAKEUP_COUNT_WITHIN) {
+        Ok(count) => count,
+        Err(RecvTimeoutError::Timeout) => {
+            *reading = Some(answer);
+            Err(io::Error::other(format!("a wakeup event has been in progress for {}s", WAKEUP_COUNT_WITHIN.as_secs())))
+        }
+        Err(RecvTimeoutError::Disconnected) => Err(io::Error::other("couldn't read the wakeup count")),
+    }
+}
+
 /// Suspends to RAM until the power button is pressed or, with `wake_after`,
 /// the RTC alarm fires. Returns once the system is running again, with
 /// whether the alarm had fired by then (if not, the button woke us).
@@ -160,7 +194,7 @@ pub(super) fn suspend(wake_after: Option<Duration>) -> io::Result<bool> {
     // The wakeup_count handshake: if a wakeup event arrives between this
     // read and the suspend, writing the count back fails and we stay up
     // instead of sleeping through it.
-    let count = read("/sys/power/wakeup_count".into())?;
+    let count = wakeup_count()?;
     let _ = fs::write(WAKEALARM, "0");
     if let Some(after) = wake_after {
         fs::write(WAKEALARM, format!("+{}", after.as_secs().max(1)))?;

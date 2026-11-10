@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use tokio::sync::oneshot;
 
-use super::core::{Awake, Button, Core, HoldEntry, Led, Light, Needs, Policy, TimerEntry};
+use super::core::{Awake, Button, Core, HoldEntry, Led, Light, Needs, Plan, Policy, TimerEntry};
 use super::{Hold, Step, Wake};
 use crate::log;
 use crate::settings::{self, keys};
@@ -23,7 +23,8 @@ const STEP_LIMIT: Duration = Duration::from_secs(10);
 pub(crate) enum Msg {
     Hold { id: u64, name: String, needs: Needs },
     Needs(u64, Needs),
-    Limit(u64, Duration),
+    /// Released at this time if still held, or with `None` only when let go.
+    Limit(u64, Option<Duration>),
     Release(u64),
     Timer { id: u64, entry: TimerEntry, fire: oneshot::Sender<Wake> },
     Cancel(u64),
@@ -31,7 +32,10 @@ pub(crate) enum Msg {
     /// The battery or charger changed; USB power may have come or gone.
     Supply,
     Button,
-    Sleep(Option<Duration>),
+    /// Sleep now, and with a time, wake fully after it. Answered with whether it will.
+    Sleep(Option<Duration>, Option<oneshot::Sender<Result<(), String>>>),
+    /// Whether a sleep asked for now would be taken up.
+    MaySleep(oneshot::Sender<Result<(), String>>),
     WakeUp,
     Light(u32),
     Policy(Policy),
@@ -46,6 +50,9 @@ pub(crate) trait Backend: Send + 'static {
     fn now(&self) -> Duration;
     /// The next message, or `None` once `until` has passed.
     fn wait(&mut self, rx: &Receiver<Msg>, until: Option<Duration>) -> Option<Msg>;
+    /// What has to be done before a sleep that takes a moment itself: what's to be on disk.
+    /// The controller looks once more at what it's been told after this, and then suspends.
+    fn prepare(&mut self) {}
     /// Suspends until the power button, or the alarm `after` from now.
     /// Returns whether the alarm woke us.
     fn suspend(&mut self, after: Option<Duration>) -> io::Result<bool>;
@@ -69,6 +76,9 @@ pub(crate) struct Shared {
 
 #[derive(Clone, Debug, Default)]
 pub struct Report {
+    /// When the controller last decided anything: the times here are as of then, until
+    /// [`Report::at`] brings them up to date.
+    as_of: Duration,
     pub state: String,
     pub light: u32,
     pub preference: u32,
@@ -78,6 +88,24 @@ pub struct Report {
     pub holds: Vec<(String, Needs, Duration)>,
     /// Name, due in, wakes.
     pub timers: Vec<(String, Duration, bool)>,
+}
+
+impl Report {
+    /// As it stands at `now`: the controller says how things were when it last had
+    /// something to decide, which may be minutes ago, and nothing has changed since
+    /// but the time.
+    pub fn at(mut self, now: Duration) -> Report {
+        let since = now.saturating_sub(self.as_of);
+        self.as_of = now;
+        self.idle += since;
+        self.holds.iter_mut().for_each(|(_, _, held_for)| *held_for += since);
+        self.timers.iter_mut().for_each(|(_, due_in, _)| *due_in = due_in.saturating_sub(since));
+        self
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The way to the controller. Cloned into every hold and timer; a handle
@@ -111,6 +139,11 @@ impl Handle {
 
     pub fn now(&self) -> Duration {
         (self.clock)()
+    }
+
+    /// The controller's state, as of now.
+    pub fn report(&self) -> Report {
+        lock(&self.shared.report).clone().at(self.now())
     }
 }
 
@@ -157,16 +190,15 @@ impl<B: Backend> Controller<B> {
 
     pub fn run(mut self) {
         loop {
-            let now = self.backend.now();
-            self.core.set_usb_power(now, self.backend.usb_power());
-            for h in self.core.expire(now) {
-                log!("power: {} held for {}s, past its limit; released", h.name, now.saturating_sub(h.since).as_secs());
+            // One thing said is usually followed by more (a hold, what it needs, its
+            // limit): all of it, and then one decision.
+            if !self.hear() {
+                return;
             }
-            for (id, timer) in self.core.due(now) {
-                self.fire(id, timer, now);
-            }
-            let plan = self.core.plan(now);
-            if plan.sleep.is_none() && self.steps_down && self.core.awake() == Awake::Full && !self.core.retrying() {
+            let plan = self.plan();
+            // Awake for good, and nothing waiting to sleep: whatever was put away for a
+            // sleep comes back, whether it happened or not.
+            if plan.sleep.is_none() && !plan.again && self.steps_down && self.core.awake() == Awake::Full {
                 self.wake_steps();
             }
             self.set_light(if self.steps_down { Light::Off } else { plan.light });
@@ -179,17 +211,42 @@ impl<B: Backend> Controller<B> {
                 let led = Led::for_supply(self.backend.usb_power(), &self.backend.battery_status());
                 self.backend.set_led(led);
             }
-            self.publish(now, plan.light);
-            if let Some(alarm) = plan.sleep {
-                self.sleep(alarm);
-                continue;
-            }
-            if let Some(msg) = self.backend.wait(&self.rx, plan.next) {
-                if !self.handle(msg) {
+            self.publish(self.backend.now(), plan.light);
+            if plan.sleep.is_some() {
+                if !self.sleep() {
                     return;
                 }
+                continue;
+            }
+            if let Some(msg) = self.backend.wait(&self.rx, plan.next)
+                && !self.handle(msg)
+            {
+                return;
             }
         }
+    }
+
+    /// Holds past their limit let go, timers that are due fired, and what to do now.
+    fn plan(&mut self) -> Plan {
+        let now = self.backend.now();
+        self.core.set_usb_power(now, self.backend.usb_power());
+        for h in self.core.expire(now) {
+            log!("power: {} held for {}s, past its limit; released", h.name, now.saturating_sub(h.since).as_secs());
+        }
+        for (id, timer) in self.core.due(now) {
+            self.fire(id, timer, now);
+        }
+        self.core.plan(now)
+    }
+
+    /// Everything said so far that hasn't been heard. Returns whether to go on.
+    fn hear(&mut self) -> bool {
+        while let Ok(msg) = self.rx.try_recv() {
+            if !self.handle(msg) {
+                return false;
+            }
+        }
+        true
     }
 
     fn handle(&mut self, msg: Msg) -> bool {
@@ -219,10 +276,18 @@ impl<B: Backend> Controller<B> {
                 Button::Cancelled => log!("power: button: staying awake"),
                 Button::Woke => log!("power: button: waking up"),
             },
-            Msg::Sleep(wake_after) => match self.core.request_sleep(now, wake_after) {
-                Ok(()) => {}
-                Err(e) => log!("power: sleep: {e}"),
-            },
+            Msg::Sleep(wake_after, reply) => {
+                let asked = self.core.request_sleep(now, wake_after);
+                if let Err(e) = &asked {
+                    log!("power: sleep: {e}");
+                }
+                if let Some(reply) = reply {
+                    let _ = reply.send(asked);
+                }
+            }
+            Msg::MaySleep(reply) => {
+                let _ = reply.send(self.core.may_sleep());
+            }
             Msg::WakeUp => {
                 if self.core.wake_fully(now) {
                     log!("power: waking up");
@@ -247,7 +312,10 @@ impl<B: Backend> Controller<B> {
         // the wake. The hold is in place before the owner even runs.
         let hold = timer.wakes.then(|| {
             let id = self.handle.id();
-            self.core.add_hold(id, HoldEntry { name: format!("timer {}", timer.name), needs: Needs::AWAKE, since: now, until: None });
+            // For a minute unless the timer said otherwise: a wake is one nobody's looking
+            // at, and an owner that's stuck mustn't keep it up for good.
+            let until = timer.limit.map(|limit| now + limit);
+            self.core.add_hold(id, HoldEntry { name: format!("timer {}", timer.name), needs: Needs::AWAKE, since: now, until });
             Hold::from_parts(id, Needs::AWAKE, self.handle.clone())
         });
         // If the owner went away meanwhile, the hold is dropped and released.
@@ -266,7 +334,9 @@ impl<B: Backend> Controller<B> {
         }
     }
 
-    fn sleep(&mut self, alarm: Option<Duration>) {
+    /// Gets ready, looks once more at whether to, and suspends. Returns whether to go on
+    /// afterwards.
+    fn sleep(&mut self) -> bool {
         let now = self.backend.now();
         if !self.steps_down {
             log!("power: going to sleep (idle {}s)", self.core.idle(now).as_secs());
@@ -275,6 +345,18 @@ impl<B: Backend> Controller<B> {
             }
             self.steps_down = true;
         }
+        self.backend.prepare();
+        // Getting ready took a second or more, and nothing said meanwhile was heard: a
+        // hold taken, a timer set, the button pressed again, someone touching the screen.
+        // Asleep, it would all wait for the wake, the timer's alarm unset. So it's heard
+        // now, and the decision made again with it.
+        if !self.hear() {
+            return false;
+        }
+        let Some(alarm) = self.plan().sleep else {
+            log!("power: not sleeping after all: something came up while getting ready");
+            return true;
+        };
         let after = alarm.map(|a| a.saturating_sub(self.backend.now()).max(Duration::from_secs(1)));
         match self.backend.suspend(after) {
             Ok(by_alarm) => {
@@ -296,6 +378,7 @@ impl<B: Backend> Controller<B> {
                 self.core.sleep_failed(self.backend.now());
             }
         }
+        true
     }
 
     fn wake_steps(&mut self) {
@@ -312,6 +395,7 @@ impl<B: Backend> Controller<B> {
             (Awake::Full, _) => "awake",
         };
         let report = Report {
+            as_of: now,
             state: state.into(),
             light: self.light.unwrap_or(self.preference),
             preference: self.preference,
@@ -320,7 +404,7 @@ impl<B: Backend> Controller<B> {
             holds: self.core.holds().map(|h| (h.name.clone(), h.needs, now.saturating_sub(h.since))).collect(),
             timers: self.core.timers().map(|t| (t.name.clone(), t.deadline.saturating_sub(now), t.wakes)).collect(),
         };
-        *self.handle.shared.report.lock().unwrap() = report;
+        *lock(&self.handle.shared.report) = report;
     }
 }
 
@@ -366,9 +450,12 @@ impl Backend for System {
         }
     }
 
-    fn suspend(&mut self, after: Option<Duration>) -> io::Result<bool> {
+    fn prepare(&mut self) {
         // The battery may run out while asleep.
         settings::flush();
+    }
+
+    fn suspend(&mut self, after: Option<Duration>) -> io::Result<bool> {
         super::hw::suspend(after)
     }
 

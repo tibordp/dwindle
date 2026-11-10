@@ -255,7 +255,9 @@ pub(super) fn after(what: After) {
             tokio::spawn(async move {
                 // Let the reply reach the client before the link goes down.
                 tokio::time::sleep(Duration::from_millis(500)).await;
-                power::sleep(wake);
+                if let Err(e) = power::sleep(wake).await {
+                    log!("ssh: suspend: {e}");
+                }
             });
         }
     }

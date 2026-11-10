@@ -518,6 +518,8 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
         "cpu" => cpu(args.first().copied()),
         "power" => Ok(power_command(&args)),
         "settings" => Ok(settings_command(&args)),
+        // Said now, rather than saying it's going to and then not.
+        "suspend" if let Err(e) = power::may_sleep().await => Ok(Output::err(format!("suspend: {e}\n"))),
         "suspend" => match args.first().map(|s| s.parse::<u64>()) {
             None => Ok(Output { after: After::Suspend(None), ..Output::ok("suspending; press power to wake\n".into()) }),
             Some(Ok(secs)) => Ok(Output { after: After::Suspend(Some(Duration::from_secs(secs))), ..Output::ok(format!("suspending for {secs}s\n")) }),

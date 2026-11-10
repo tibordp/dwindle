@@ -7,7 +7,8 @@
 //! - [`Timer`]s fire after a time that counts suspended time too. Waking
 //!   ones set the RTC alarm (the controller shares one wake between timers
 //!   that allow some slack), and hand their owner a [`Wake`] that holds the
-//!   system up until it is dropped. Lazy ones fire on the next wake.
+//!   system up until it is dropped, or for [`WAKE_LIMIT`] unless the timer
+//!   says otherwise. Lazy ones fire on the next wake.
 //! - [`Step`]s run once before the user-visible sleep and once at the wake
 //!   after it: the sleep banner, USB. Quiet wakes for timers skip them.
 //! - Touches and the button count as someone being here ([`activity`],
@@ -35,7 +36,7 @@ use tokio::sync::oneshot;
 use crate::settings::{self, keys};
 
 pub use self::controller::{Handle, Report};
-pub use self::core::{Needs, Policy};
+pub use self::core::{Needs, Policy, WAKE_LIMIT};
 pub use self::hw::*;
 use self::controller::{Controller, Msg, System};
 
@@ -89,8 +90,20 @@ impl Handle {
         Hold { id, needs: Needs::NOTHING, handle: self.clone() }
     }
 
+    pub async fn sleep(&self, wake_after: Option<Duration>) -> Result<(), String> {
+        let (reply, answer) = oneshot::channel();
+        self.send(Msg::Sleep(wake_after, Some(reply)));
+        answer.await.unwrap_or_else(|_| Err("there's no power controller".into()))
+    }
+
+    pub async fn may_sleep(&self) -> Result<(), String> {
+        let (reply, answer) = oneshot::channel();
+        self.send(Msg::MaySleep(reply));
+        answer.await.unwrap_or_else(|_| Err("there's no power controller".into()))
+    }
+
     pub fn timer(&self, name: impl Into<String>) -> Timer {
-        Timer { name: name.into(), wakes: false, slack: Duration::ZERO, handle: self.clone() }
+        Timer { name: name.into(), wakes: false, slack: Duration::ZERO, limit: Some(WAKE_LIMIT), handle: self.clone() }
     }
 }
 
@@ -136,10 +149,17 @@ impl Hold {
         self.with(Needs::CRITICAL)
     }
 
-    /// Released after `limit` even if still alive: a backstop for holds
-    /// that could leak.
+    /// Released after `limit` from now even if still alive: a backstop for holds
+    /// that could leak. Said again, it counts from then.
     pub fn at_most(self, limit: Duration) -> Hold {
-        self.handle.send(Msg::Limit(self.id, self.handle.now() + limit));
+        self.handle.send(Msg::Limit(self.id, Some(self.handle.now() + limit)));
+        self
+    }
+
+    /// Released only when dropped, whatever limit it had: the one a [`Wake`] comes with,
+    /// for a wake that has to last as long as it lasts.
+    pub fn no_limit(self) -> Hold {
+        self.handle.send(Msg::Limit(self.id, None));
         self
     }
 }
@@ -151,7 +171,8 @@ impl Drop for Hold {
 }
 
 /// What a [`Timer`] firing gives its owner. For a waking timer it holds
-/// the system awake; drop it when done with the wake.
+/// the system awake; drop it when done with the wake. It lets go by itself after
+/// [`WAKE_LIMIT`], or what the timer said with [`Timer::at_most`] or [`Timer::no_limit`].
 #[must_use = "the system may go back to sleep as soon as this is dropped"]
 pub struct Wake {
     hold: Option<Hold>,
@@ -163,7 +184,7 @@ impl Wake {
         self.hold.is_some()
     }
 
-    /// Keeps the system up for as long as the hold lives instead.
+    /// The hold itself, to keep, to ask more of, or to give another limit or none.
     pub fn into_hold(self) -> Option<Hold> {
         self.hold
     }
@@ -175,6 +196,7 @@ pub struct Timer {
     name: String,
     wakes: bool,
     slack: Duration,
+    limit: Option<Duration>,
     handle: Handle,
 }
 
@@ -195,6 +217,19 @@ impl Timer {
         self
     }
 
+    /// A wake of this timer's is held for `limit` at most, rather than [`WAKE_LIMIT`]: for
+    /// one whose work takes longer than that.
+    pub fn at_most(mut self, limit: Duration) -> Timer {
+        self.limit = Some(limit);
+        self
+    }
+
+    /// A wake of this timer's is held until it's dropped, however long that is.
+    pub fn no_limit(mut self) -> Timer {
+        self.limit = None;
+        self
+    }
+
     pub fn after(&self, delay: Duration) -> Sleep {
         self.at(self.handle.now() + delay)
     }
@@ -203,7 +238,7 @@ impl Timer {
     pub fn at(&self, deadline: Duration) -> Sleep {
         let id = self.handle.id();
         let (fire, rx) = oneshot::channel();
-        let entry = self::core::TimerEntry { name: self.name.clone(), deadline, slack: self.slack, wakes: self.wakes };
+        let entry = self::core::TimerEntry { name: self.name.clone(), deadline, slack: self.slack, wakes: self.wakes, limit: self.limit };
         self.handle.send(Msg::Timer { id, entry, fire });
         Sleep { id, rx, handle: self.handle.clone(), done: !self.handle.attached() }
     }
@@ -212,7 +247,8 @@ impl Timer {
     /// skipped: a lazy one ticks once on waking.
     pub fn every(self, period: Duration) -> Interval {
         let next = self.handle.now() + period;
-        Interval { timer: self, period, next }
+        let pending = self.at(next);
+        Interval { timer: self, period, next, pending }
     }
 }
 
@@ -252,17 +288,22 @@ pub struct Interval {
     timer: Timer,
     period: Duration,
     next: Duration,
+    /// The next tick, set before the last one was handed over: there's no moment with
+    /// none set, in which a waking one's alarm would go unset for a sleep.
+    pending: Sleep,
 }
 
 impl Interval {
+    /// The next tick. Dropped before it comes, it's still set, for the next call.
     pub async fn tick(&mut self) -> Wake {
-        let wake = self.timer.at(self.next).await;
+        let wake = (&mut self.pending).await;
         let now = self.timer.handle.now();
         self.next += self.period;
         if self.next <= now {
             let missed = (now - self.next).as_nanos() / self.period.as_nanos() + 1;
             self.next += self.period * missed as u32;
         }
+        self.pending = self.timer.at(self.next);
         wake
     }
 }
@@ -304,9 +345,15 @@ pub fn button() {
 }
 
 /// Sleeps now even if held awake (not if held critically), until the
-/// button or, with `wake_after`, until then.
-pub fn sleep(wake_after: Option<Duration>) {
-    global().send(Msg::Sleep(wake_after));
+/// button or, with `wake_after`, until then. Says why not, if not.
+pub async fn sleep(wake_after: Option<Duration>) -> Result<(), String> {
+    global().sleep(wake_after).await
+}
+
+/// Whether [`sleep`] would be taken up right now, and why not: to say so before saying
+/// it's going to.
+pub async fn may_sleep() -> Result<(), String> {
+    global().may_sleep().await
 }
 
 /// Turns a quiet wake into a full one, as the button does.
@@ -341,9 +388,9 @@ pub fn low_latency() -> bool {
     global().shared.low_latency.load(Ordering::Relaxed)
 }
 
-/// The controller's state as of its last decision.
+/// The controller's state, as of now.
 pub fn report() -> Report {
-    global().shared.report.lock().unwrap().clone()
+    global().report()
 }
 
 impl Report {

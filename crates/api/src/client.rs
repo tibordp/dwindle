@@ -24,6 +24,8 @@ type Answer = Result<Vec<u8>, Error>;
 enum Waiter {
     Future(oneshot::Sender<Answer>),
     Now(mpsc::Sender<Answer>),
+    /// Nobody waits: if it failed, that's said, as what this is.
+    Told(String),
 }
 
 /// The way to the host.
@@ -65,6 +67,11 @@ impl Client {
             FromHost::Reply { id, result } => match self.waiting().remove(&id) {
                 Some(Waiter::Future(answer)) => drop(answer.send(result)),
                 Some(Waiter::Now(answer)) => drop(answer.send(result)),
+                Some(Waiter::Told(what)) => {
+                    if let Err(e) = result {
+                        eprintln!("{what}: {e}");
+                    }
+                }
                 // It was cancelled.
                 None => {}
             },
@@ -98,6 +105,13 @@ impl Client {
         self.start(Waiter::Now(answer), interface, method, wire::to_bytes(args), Vec::new());
         let answer = answered.recv().map_err(|_| Error::Failed("lost the connection to dwindle".to_owned()))?;
         wire::decode(&answer?)
+    }
+
+    /// A call nobody waits for the answer to: something the host is told, in order with
+    /// everything else said to it. If it fails, that goes to the log and no further, so
+    /// it's for what can't usefully fail.
+    pub fn tell(&self, interface: &str, method: u16, args: &impl Serialize) {
+        self.start(Waiter::Told(format!("{interface} #{method}")), interface, method, wire::to_bytes(args), Vec::new());
     }
 
     /// A call that takes as long as it takes. It's on its way as soon as this returns, and
@@ -288,6 +302,17 @@ mod tests {
         }));
         client.set(made.clone()).ok().unwrap();
         assert_eq!(made.call_now::<u32>("i", 1, &()), Ok(5));
+    }
+
+    #[test]
+    fn telling_waits_for_nothing_and_its_answer_goes_nowhere() {
+        let (client, sent) = recording();
+        client.tell("i", 3, &7u32);
+        assert_eq!(sent.lock().unwrap().last(), Some(&ToHost::Call { id: 1, interface: "i".into(), method: 3, args: wire::to_bytes(&7u32) }));
+        // Answered or refused, nobody's waiting, and nothing's left behind.
+        client.receive(FromHost::Reply { id: 1, result: Err(Error::NotImported("i".into())) }, Vec::new());
+        assert!(client.waiting().is_empty());
+        assert_eq!(sent.lock().unwrap().len(), 1, "and nothing's cancelled");
     }
 
     #[test]
