@@ -69,7 +69,7 @@ Read-only except where marked; *rw* means written inside
 | `/etc/hosts`, `/etc/services`, `/etc/resolv.conf` | what musl reads; the last is a symlink into `/var/run` |
 | `/etc/version.txt` | not ours: Amazon's initramfs looks at it, for updates it seems |
 | `/PRE_GM_DEBUGGING_FEATURES_ENABLED__REMOVE_AT_GMC` | not ours: an empty, immutable file, from the jailbreak going by its date. With it there, Amazon's initramfs skips its downgrade checks on an update from p4 |
-| `/lib/modules/<release>/…` | kernel modules (`init_module` from memory); see below. `3.0.35-lab126` is Amazon's kernel's, as stock left it, with three of ours in `extra`; `3.0.35-dwindle` is our kernel's, all from `modules/build-kernel.sh` and put there by `modules/install.sh` |
+| `/lib/modules/<release>/…` | kernel modules (`init_module` from memory); see below. `3.0.35-lab126` is Amazon's kernel's, as stock left it, with three of ours in `extra`; `3.0.35-dwindle` is our kernel's, all from `modules/build-kernel.sh` and put there by `modules/install.sh`: only what dwindle loads, but on a device with an earlier build, whose modules stay until removed |
 | `/lib/firmware/<name>` | firmware served to the kernel on request; not the waveform, which is the panel's own, from before p1 |
 | `/lib/firmware/dwindle/epdc.wrf.gz` | a copy of the waveform from before it was read from before p1, on a device that has one; nothing reads it, and `clean` removes it |
 | `/opt/ar6k/target/AR6003/hw2.1.1/bin/AR6003_wfo_calfile.bin`, `fw-4.bin` | Wi-Fi calibration and firmware (stock's files); the driver asks for them by absolute path |

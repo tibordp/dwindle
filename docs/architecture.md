@@ -119,7 +119,9 @@ a standard `/proc/meminfo` with `MemAvailable`, `getrandom()`, an entropy estima
 reading doesn't spend, and a few fixes to Amazon's code (`modules/kernel.config` and
 `modules/patches/series`), and no initramfs. Its release is `3.0.35-dwindle`, and every module
 it loads is built with it, Wi-Fi's and the panel's included, in `/lib/modules/3.0.35-dwindle`:
-none of Amazon's, which it would refuse. It's booted from theirs through our `dwindle_kexec`
+none of Amazon's, which it would refuse. Only what dwindle loads is built as a module, with TUN
+and FUSE built in and none of what's for other Kindles on the board, and the only firmware built
+in is NXP's for the SDMA controller, from linux-firmware (`modules/firmware/WHENCE`). It's booted from theirs through our `dwindle_kexec`
 module (see [modules/README.md](../modules/README.md)). Main does that first, unless `uname -v`
 says it's already running on ours, or this boot came from a kexec already (`init=` on the
 command line), or its modules aren't there.
