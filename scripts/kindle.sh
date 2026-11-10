@@ -16,7 +16,7 @@
 # Through stock:
 #   scripts/kindle.sh ssh [cmd]        shell on the Kindle
 #   scripts/kindle.sh log              print the last PID 1 boot log
-#   scripts/kindle.sh install          put both builds, the waveform and the shim on the rootfs
+#   scripts/kindle.sh install          put both builds and the shim on the rootfs
 #   scripts/kindle.sh arm              boot dwindle once on the next boot
 #   scripts/kindle.sh uninstall        restore Amazon's /sbin/init
 set -eu
@@ -145,10 +145,8 @@ case "$cmd" in
             [ -e /sbin/init.orig ] || cp -p /sbin/init /sbin/init.orig
             cp /tmp/dwindle /sbin/dwindle.new && chmod 755 /sbin/dwindle.new && mv /sbin/dwindle.new /sbin/dwindle.main
             cp /tmp/dwindle-recovery /sbin/dwindle.new && chmod 755 /sbin/dwindle.new && mv /sbin/dwindle.new /sbin/dwindle.recovery
-            mkdir -p /lib/firmware/dwindle
-            cp /var/local/eink/waveforms/*.wrf.gz /lib/firmware/dwindle/epdc.wrf.gz
             cp /tmp/init.dwindle /sbin/init.new && chmod 755 /sbin/init.new && mv /sbin/init.new /sbin/init
-            ls -la /sbin/init /sbin/init.orig /sbin/dwindle.main /sbin/dwindle.recovery /lib/firmware/dwindle'
+            ls -la /sbin/init /sbin/init.orig /sbin/dwindle.main /sbin/dwindle.recovery'
         # SSH access and an initial RNG seed live on /var/local.
         k 'mkdir -p /var/local/dwindle && cat > /var/local/dwindle/authorized_keys' < "${DWINDLE_PUBKEY:-$HOME/.ssh/id_ed25519.pub}"
         head -c 512 /dev/urandom | k 'cat > /var/local/dwindle/random-seed'

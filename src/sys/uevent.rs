@@ -5,17 +5,11 @@
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::mpsc;
 
 use crate::changes::{self, Change};
-use crate::{log, power, sys::devices};
-
-/// Waveform for the display controller, served for any firmware request
-/// from the EPDC. The first path that exists wins.
-const WAVEFORM_PATHS: &[&str] = &["/lib/firmware/dwindle/epdc.wrf.gz"];
-#[cfg(feature = "persistence")]
-const WAVEFORM_DIR: &str = "/var/local/eink/waveforms";
+use crate::{log, power, sys::devices, sys::waveform};
 
 struct Socket(libc::c_int);
 
@@ -135,46 +129,40 @@ fn handle(msg: &[u8]) {
     }
 }
 
-fn resolve_firmware(devpath: &str, name: &str) -> Option<PathBuf> {
+/// What to answer a request with, and where it's from. The panel's controller asks for the
+/// waveform, whatever name it gives, and gets the panel's own; anything else is looked for under
+/// `/lib/firmware`.
+fn resolve_firmware(devpath: &str, name: &str) -> io::Result<(String, Vec<u8>)> {
     if devpath.contains("epdc") {
-        let fixed = WAVEFORM_PATHS.iter().map(PathBuf::from).find(|p| p.exists());
-        #[cfg(not(feature = "persistence"))]
-        return fixed;
-        #[cfg(feature = "persistence")]
-        return fixed.or_else(|| {
-            let mut found: Vec<PathBuf> = fs::read_dir(WAVEFORM_DIR)
-                .ok()?
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.to_string_lossy().ends_with(".wrf.gz"))
-                .collect();
-            found.sort();
-            found.into_iter().next()
-        });
+        let (file, image) = waveform::read()?;
+        return Ok((format!("the panel's waveform {file}"), image));
     }
-    let path = PathBuf::from("/lib/firmware").join(name);
-    path.exists().then_some(path)
+    let path = Path::new("/lib/firmware").join(name);
+    let image = fs::read(&path)?;
+    Ok((path.display().to_string(), image))
 }
 
 fn serve_firmware(devpath: &str, name: &str) {
     let dir = format!("/sys{devpath}");
     let loading = format!("{dir}/loading");
-    let Some(src) = resolve_firmware(devpath, name) else {
-        log!("firmware {name:?} for {devpath}: not found, refusing");
-        let _ = fs::write(&loading, "-1");
-        return;
+    let (src, image) = match resolve_firmware(devpath, name) {
+        Ok(found) => found,
+        Err(e) => {
+            log!("firmware {name:?} for {devpath}: {e}, refusing");
+            let _ = fs::write(&loading, "-1");
+            return;
+        }
     };
     let result = (|| -> io::Result<usize> {
-        let image = fs::read(&src)?;
         fs::write(&loading, "1")?;
         OpenOptions::new().write(true).open(format!("{dir}/data"))?.write_all(&image)?;
         fs::write(&loading, "0")?;
         Ok(image.len())
     })();
     match result {
-        Ok(len) => log!("firmware {name:?} for {devpath}: served {} ({len} bytes)", src.display()),
+        Ok(len) => log!("firmware {name:?} for {devpath}: served {src} ({len} bytes)"),
         Err(e) => {
-            log!("firmware {name:?} for {devpath}: failed serving {}: {e}", src.display());
+            log!("firmware {name:?} for {devpath}: failed serving {src}: {e}");
             let _ = fs::write(&loading, "-1");
         }
     }

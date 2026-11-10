@@ -26,7 +26,7 @@ Before p1, in the raw area dwindle never touches:
 | `0x0` | 64 KiB | MBR |
 | `0x41000` | 3.7 MiB | the kernel (`bootcmd`), built 2023, with an initramfs linked in; root p1 |
 | `0xe41000` | 2.6 MiB | the diags kernel (`bootcmd_diags`), built 2016, with its own initramfs; its root is p2, which no longer holds a root filesystem |
-| `0x1c41000` | 3.7 MiB, up to p1 | a FAT32 filesystem with no partition, mounted at `/mnt/wfm` by the initramfs: `waveform_to_use/*.wrf.gz` and `images/*.raw.gz` |
+| `0x1c41000` | 3.7 MiB, up to p1 | a FAT32 filesystem with no partition, mounted at `/mnt/wfm` by the initramfs: `waveform_to_use/*.wrf.gz` and `images/*.raw.gz`. On our kernel, which has no initramfs, dwindle reads the waveform from it itself, opening the eMMC read-only ([`sys/waveform.rs`](../src/sys/waveform.rs)) |
 
 **All of this must survive anything we ever do to the disk.** The panel's waveform
 comes from that FAT filesystem on every boot, so everything before p1 stays as it
@@ -70,8 +70,8 @@ Read-only except where marked; *rw* means written inside
 | `/etc/version.txt` | not ours: Amazon's initramfs looks at it, for updates it seems |
 | `/PRE_GM_DEBUGGING_FEATURES_ENABLED__REMOVE_AT_GMC` | not ours: an empty, immutable file, from the jailbreak going by its date. With it there, Amazon's initramfs skips its downgrade checks on an update from p4 |
 | `/lib/modules/<release>/…` | kernel modules (`init_module` from memory); see below. `3.0.35-lab126` is Amazon's kernel's, as stock left it, with three of ours in `extra`; `3.0.35-dwindle` is our kernel's, all from `modules/build-kernel.sh` and put there by `modules/install.sh` |
-| `/lib/firmware/<name>` | firmware served to the kernel on request |
-| `/lib/firmware/dwindle/epdc.wrf.gz` | the E Ink waveform, preferred for EPDC requests |
+| `/lib/firmware/<name>` | firmware served to the kernel on request; not the waveform, which is the panel's own, from before p1 |
+| `/lib/firmware/dwindle/epdc.wrf.gz` | a copy of the waveform from before it was read from before p1, on a device that has one; nothing reads it, and `clean` removes it |
 | `/opt/ar6k/target/AR6003/hw2.1.1/bin/AR6003_wfo_calfile.bin`, `fw-4.bin` | Wi-Fi calibration and firmware (stock's files); the driver asks for them by absolute path |
 
 Kernel modules loaded, relative to `/lib/modules/<release>`:
@@ -117,7 +117,7 @@ user of its own (see [ui.md](ui.md)), and has `/var/local/apps/NAME`, mode 0700,
 | `udc-stall.txt` | by the stall watcher, which is off unless started | USB controller dumps |
 | `light`, `power`, `wifi` | never | left over from before the settings file, on a device that had them; nothing reads them, and `clean` removes them |
 | `notes/`, `weather.json` | never | left over from before apps had folders of their own, on a device that had them; nothing reads them, and `clean` removes them |
-| `/var/local/eink/waveforms/*.wrf.gz` | never (stock's) | waveform fallback, first by name |
+| `/var/local/eink/waveforms/*.wrf.gz` | never (stock's) | stock's copy of the waveform; nothing reads it, and `clean` removes it |
 | `/var/local/apps/notes/<time>.txt` (+ `.new`) | safe save, a moment after typing | the notes app's notes |
 | `/var/local/apps/weather/weather.json` (+ `.new`) | safe save, after each fetch | the weather app's last forecast, to show with no network |
 

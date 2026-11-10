@@ -36,7 +36,6 @@ const KEEP: &[&str] = &[
     // State.
     "/var/local/apps",
     "/var/local/dwindle",
-    "/var/local/eink/waveforms",
     "/var/local/lost+found",
 ];
 
@@ -49,6 +48,8 @@ const SLOTS: &str = "/sbin/dwindle.";
 
 /// What's in a kept folder but left over from before.
 const LEFTOVERS: &[&str] = &[
+    // The waveform's copy, from before it was read from where Amazon keeps it.
+    "/lib/firmware/dwindle",
     "/var/local/dwindle/light",
     "/var/local/dwindle/notes",
     "/var/local/dwindle/power",
@@ -293,13 +294,13 @@ mod tests {
     fn only_the_rest_goes() {
         let (root, state) = tree(
             "rest",
-            &["sbin/init", "sbin/init.orig", "sbin/dwindle.main", "lib/libc.so", "lib/modules/3/a.ko", "usr/java/lib/rt.jar", "opt/amazon/a", "opt/ar6k/fw.bin"],
+            &["sbin/init", "sbin/init.orig", "sbin/dwindle.main", "lib/libc.so", "lib/modules/3/a.ko", "lib/firmware/a.bin", "lib/firmware/dwindle/epdc.wrf.gz", "usr/java/lib/rt.jar", "opt/amazon/a", "opt/ar6k/fw.bin"],
             &["kmc/bin/gandalf", "eink/images/a", "eink/waveforms/a.wrf.gz", "dwindle/settings", "dwindle/notes/old.txt", "apps/notes/new.txt"],
         );
         let plan = Plan::of(&root, &state).unwrap();
         assert_eq!(plan.carry_out(), Vec::<String>::new());
-        assert_eq!(all_in(&root), set(&["lib", "lib/modules", "lib/modules/3", "lib/modules/3/a.ko", "opt", "opt/ar6k", "opt/ar6k/fw.bin", "sbin", "sbin/dwindle.main", "sbin/init", "var", "var/local"]));
-        assert_eq!(all_in(&state), set(&["apps", "apps/notes", "apps/notes/new.txt", "dwindle", "dwindle/settings", "eink", "eink/waveforms", "eink/waveforms/a.wrf.gz"]));
+        assert_eq!(all_in(&root), set(&["lib", "lib/firmware", "lib/firmware/a.bin", "lib/modules", "lib/modules/3", "lib/modules/3/a.ko", "opt", "opt/ar6k", "opt/ar6k/fw.bin", "sbin", "sbin/dwindle.main", "sbin/init", "var", "var/local"]));
+        assert_eq!(all_in(&state), set(&["apps", "apps/notes", "apps/notes/new.txt", "dwindle", "dwindle/settings"]));
         remove(&root);
     }
 

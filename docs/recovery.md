@@ -75,7 +75,9 @@ chosen through `/proc/bootmode`:
   no partition of its own) on `/mnt/wfm`, feeds the waveform in it to the panel
   driver, and loads the panel's modules from its own `/lib/modules`. So
   `/proc/eink/waveform/source` reads `stored`, and no firmware request reaches
-  us. Recovery has shown this working with `/var/local` not mounted.
+  us. Recovery has shown this working with `/var/local` not mounted. Our kernel
+  has no initramfs, so there the driver asks for it, and main reads it from the
+  same place.
 - It checks the partition table on every boot, and has code to rewrite it and
   format the userstore (`check_and_create_partitions`, "Reinitializing partition
   table", "Formatting userstore"). When it does that hasn't been tested.

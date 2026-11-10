@@ -16,6 +16,7 @@ pub mod udc;
 #[cfg(feature = "timezones")]
 pub mod timezone;
 pub mod uevent;
+pub mod waveform;
 
 use std::ffi::CString;
 use std::io;

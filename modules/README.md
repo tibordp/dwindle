@@ -295,7 +295,8 @@ same to the bit, as theirs was built with GCC 4.9.1 and this with Ubuntu's 4.9.3
 
 One built with no initramfs at all skips Amazon's `recovery-util` too: the kernel mounts p1
 itself and runs what `init=` says. dwindle needs nothing from it, as it loads the panel's
-modules and serves the waveform (`/lib/firmware/dwindle/epdc.wrf.gz`) itself. From `kexec` to
+modules and serves the panel's waveform itself, read from where the initramfs reads it, the
+FAT filesystem before p1. From `kexec` to
 dwindle answering over SSH took 7 to 9 s like that, with Wi-Fi up 5 s into the new kernel,
 where a reboot through U-Boot took 21 s, with Wi-Fi up at 11 s.
 
