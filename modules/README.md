@@ -17,6 +17,7 @@ What differs from stock is all in this directory, and nowhere else:
 | `build-kernel.sh` | builds our kernel and all its modules; `kernel-in-container.sh` is its inside |
 | `build.sh` | builds our three modules for Amazon's kernel; `in-container.sh` is its inside |
 | `install.sh` | puts what's built on a Kindle |
+| `firmware/` | the only firmware built into our kernel, with where it's from and its licence in `firmware/WHENCE` |
 | `Dockerfile` | the toolchain: Ubuntu 16.04's GCC 4.9, as stock used 4.9.1 |
 
 Amazon's source isn't in this repository: it's 331 MB. `kernel/` is ignored by git, and
@@ -172,14 +173,28 @@ says `dwindle@kindle`.
 | Safer defaults | ext3 mounts `data=ordered` unless told otherwise |
 | Finding out what went wrong | `user_debug=`; a `power/async` file per device |
 | Modules stock doesn't have | GadgetFS, TUN |
+| Firmware in the kernel | only `firmware/`: NXP's SDMA firmware 3.6 from linux-firmware, in place of Amazon's two blobs |
 
 A chroot isn't a container, so there's nothing that limits or isolates: no PID, user, IPC or
 network namespaces, and no controllers for memory, the scheduler or devices.
 
 Each build leaves `kernel/out/kernel.config.diff`: every option that came out different from
-Amazon's, 14 of them, as `option: Amazon's -> ours`, so that what `oldconfig` made of
+Amazon's, 17 of them, as `option: Amazon's -> ours`, so that what `oldconfig` made of
 `kernel.config` can be seen. One line there isn't from `kernel.config`: `CONFIG_FB_MXC_EINK_REAGL: m -> n`, as Amazon left that code out
 of what they publish, and its option with it.
+
+### Firmware in the kernel
+
+Amazon's config builds two blobs from the tree's `firmware/` into the kernel, and nothing in
+the tree says whose they are or whether they may be passed on: `imx/default.fw.gz`, a default
+waveform the panel's driver falls back on when the panel's own doesn't come, and
+`imx/sdma/sdma-imx6q-to1.bin`, firmware 1.1 for the SoC's SDMA controller, which the kernel
+loads before anything else could answer for it. Ours builds in neither. The panel's own
+waveform always comes, as dwindle reads it from before p1, and should that fail a second
+request gets the same answer. The SDMA controller gets NXP's 3.6 from linux-firmware, which
+may be passed on unmodified: it keeps the layout of the script table Amazon's driver reads,
+and adds to its end. Nothing here uses an SDMA channel while running; the only driver that
+could ask for one is the serial port's.
 
 ### What's changed in the source
 

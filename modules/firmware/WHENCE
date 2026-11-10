@@ -1,0 +1,11 @@
+Firmware built into dwindle's kernel (CONFIG_EXTRA_FIRMWARE in ../kernel.config), and
+nothing else: the kernel tree's own firmware/ isn't built in.
+
+File: imx/sdma/sdma-imx6q-to1.bin
+From: linux-firmware, imx/sdma/sdma-imx6q.bin at commit
+      d5960573d75820e2bcdec107126b446a39c8a3c5 ("imx: sdma: update firmware to v3.6/v4.6"),
+      https://gitlab.com/kernel-firmware/linux-firmware
+Version: 3.6, unmodified
+SHA-256: 8295b3a4e1aa7b41cabca166da2357848fd172203893e94ecb84fe42143f495e
+Licence: Redistributable, unmodified, for use with an NXP chipset. See LICENSE.sdma_firmware.
+Renamed to what Amazon's SDMA driver asks for on the i.MX6 SoloLite.
