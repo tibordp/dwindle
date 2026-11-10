@@ -107,8 +107,8 @@ What it opens on, to read from across the room and act on with no computer: the
 password and how to log in, the USB and Wi-Fi addresses, then tiles for what to do
 next. `Boot dwindle` arms and reboots, `Restart recovery` reboots without arming, and
 `Power off` arms and turns off, each after asking. `USB` changes what the port is on the
-spot, `Wi-Fi` and `Settings` open those pages. Booted from another slot, there's
-`Replace recovery` too, also after asking. The log fills what's left. Everything's a
+spot, `Wi-Fi` and `Settings` open those pages. Booted from another slot, `Replace recovery`
+takes the place of `USB`, also after asking, and USB is in Settings. The log fills what's left. Everything's a
 fixed size, so nothing moves as what it shows changes.
 
 ## Getting in

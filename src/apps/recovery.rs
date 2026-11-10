@@ -253,22 +253,29 @@ fn address(name: &str, address: &str, state: &str) -> Element<Msg> {
     .into()
 }
 
+/// Booted from another slot, `Replace recovery` takes the place of `USB`, which Settings has too.
 fn tiles(page: &Page) -> Element<Msg> {
-    let usb_now = page.mode.map_or("", usb_title);
-    let mut tiles: Vec<Element<Msg>> = vec![
-        app_tile(Icon::Play, "Boot dwindle").detail("arm and reboot").boxed().primary().on_press(Msg::Ask(Asking::Boot)).into(),
-        app_tile(Icon::Restart, "Restart recovery").detail("reboot, not armed").boxed().on_press(Msg::Ask(Asking::Restart)).into(),
-        app_tile(Icon::Power, "Power off").detail("dwindle next").boxed().on_press(Msg::Ask(Asking::PowerOff)).into(),
-        app_tile(Icon::Usb, "USB").detail(usb_now).boxed().on_press(Msg::Ask(Asking::Usb)).into(),
-        app_tile(Icon::Wifi { on: page.wifi_on, connected: page.wifi_connected }, "Wi-Fi").detail(page.wifi_short).boxed().on_press(Msg::Do(Request::Open(WIFI))).into(),
-        app_tile(Icon::Gear, "Settings").detail("everything else").boxed().on_press(Msg::Do(Request::Open(SETTINGS))).into(),
-    ];
-    if let Some(path) = &page.candidate {
-        let name = path.rsplit('/').next().unwrap_or(path);
-        let detail = if page.is_recovery { "done".to_owned() } else { format!("with {name}") };
-        tiles.push(app_tile(Icon::Check, "Replace recovery").detail(detail).boxed().on_press(Msg::PickReplace).into());
-    }
-    grid([Track::Fr(1); 3], tiles).spacing(theme::SPACE_S).into()
+    let fourth = match &page.candidate {
+        Some(path) => {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            let detail = if page.is_recovery { "done".to_owned() } else { format!("with {name}") };
+            app_tile(Icon::Check, "Replace recovery").detail(detail).boxed().on_press(Msg::PickReplace).into()
+        }
+        None => app_tile(Icon::Usb, "USB").detail(page.mode.map_or("", usb_title)).boxed().on_press(Msg::Ask(Asking::Usb)).into(),
+    };
+    grid(
+        [Track::Fr(1); 3],
+        [
+            app_tile(Icon::Play, "Boot dwindle").detail("arm and reboot").boxed().primary().on_press(Msg::Ask(Asking::Boot)).into(),
+            app_tile(Icon::Restart, "Restart recovery").detail("reboot, not armed").boxed().on_press(Msg::Ask(Asking::Restart)).into(),
+            app_tile(Icon::Power, "Power off").detail("dwindle next").boxed().on_press(Msg::Ask(Asking::PowerOff)).into(),
+            fourth,
+            app_tile(Icon::Wifi { on: page.wifi_on, connected: page.wifi_connected }, "Wi-Fi").detail(page.wifi_short).boxed().on_press(Msg::Do(Request::Open(WIFI))).into(),
+            app_tile(Icon::Gear, "Settings").detail("everything else").boxed().on_press(Msg::Do(Request::Open(SETTINGS))).into(),
+        ],
+    )
+    .spacing(theme::SPACE_S)
+    .into()
 }
 
 fn asking(what: Asking, page: &Page) -> Dialog<Msg> {
