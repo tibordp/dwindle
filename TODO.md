@@ -117,9 +117,6 @@ What there is is in [docs/architecture.md](docs/architecture.md#the-browser). St
 - **Waking sooner.** 0.92 s of a wake is the kernel resuming devices one after another: the
   eMMC 322 ms, then Wi-Fi's card and its firmware. `power/async` on the eMMC's devices would
   have them side by side. Not tried: what it could break is the order things suspend in.
-- **Telling a kernel from its modules.** Both are `3.0.35-dwindle` whatever the build, so
-  modules left from an earlier build load. The build's commit, which `uname -v` has, could be
-  kept beside the modules and compared at boot.
 - **Saying that the last boot was a panic**, where it's seen: in recovery, from
   `/proc/printkbuf`. Recovery is frozen for now.
 - **Addresses without the MAC in them:** the global address is EUI-64, so every server reached

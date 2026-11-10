@@ -22,7 +22,6 @@ pub use self::mouse::Button;
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::AsRawFd;
-use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
@@ -30,16 +29,13 @@ use std::time::Duration;
 use crate::changes::{self, Change};
 use crate::power::{self, Hold};
 use crate::settings::{self, keys};
-use crate::{log, net, store, sys};
+use crate::sys::modules::{self, Module};
+use crate::{log, net, store};
 
-/// Modules (file, name) in load order, as stock loads them, under whichever gadget.
-/// `fsl_otg_arc` handles cable detection; without `ehci_hcd` registered first the UDC
-/// binds but never connects to the bus.
-const STACK: &[(&str, &str)] = &[
-    ("kernel/drivers/usb/otg/fsl_otg_arc.ko", "fsl_otg_arc"),
-    ("kernel/drivers/usb/host/ehci-hcd.ko", "ehci_hcd"),
-    ("kernel/drivers/usb/gadget/arcotg_udc.ko", "arcotg_udc"),
-];
+/// Modules in load order, as stock loads them, under whichever gadget. `fsl_otg_arc`
+/// handles cable detection; without `ehci_hcd` registered first the UDC binds but never
+/// connects to the bus.
+const STACK: &[&Module] = &[&modules::FSL_OTG_ARC, &modules::EHCI_HCD, &modules::ARCOTG_UDC];
 
 /// What a computer gets as a drive.
 const DRIVE: &str = store::DEVICE;
@@ -77,16 +73,16 @@ impl Mode {
         }
     }
 
-    fn gadget(self) -> Option<(&'static str, &'static str, String)> {
+    fn gadget(self) -> Option<(&'static Module, String)> {
         match self {
-            Mode::Network => Some(("kernel/drivers/usb/gadget/g_ether.ko", "g_ether", net::gadget_params())),
+            Mode::Network => Some((&modules::G_ETHER, net::gadget_params())),
             // With the store mounted here, it's a drive with nothing in it: an ejected one.
-            Mode::Drive if store::path().is_some() => Some(("kernel/drivers/usb/gadget/g_file_storage.ko", "g_file_storage", DRIVE_PARAMS.to_owned())),
-            Mode::Drive => Some(("kernel/drivers/usb/gadget/g_file_storage.ko", "g_file_storage", format!("file={DRIVE} {DRIVE_PARAMS}"))),
-            Mode::Serial => Some(("kernel/drivers/usb/gadget/g_serial.ko", "g_serial", SERIAL_PARAMS.to_owned())),
+            Mode::Drive if store::path().is_some() => Some((&modules::G_FILE_STORAGE, DRIVE_PARAMS.to_owned())),
+            Mode::Drive => Some((&modules::G_FILE_STORAGE, format!("file={DRIVE} {DRIVE_PARAMS}"))),
+            Mode::Serial => Some((&modules::G_SERIAL, SERIAL_PARAMS.to_owned())),
             Mode::Charge => None,
             #[cfg(feature = "apps")]
-            Mode::Hid => Some((gadgetfs::MODULE, gadgetfs::MODULE_NAME, String::new())),
+            Mode::Hid => Some((&modules::GADGETFS, String::new())),
             // Only an app can borrow the port, and recovery has none of those.
             #[cfg(not(feature = "apps"))]
             Mode::Hid => None,
@@ -146,26 +142,20 @@ fn port() -> std::sync::MutexGuard<'static, Port> {
     PORT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn modules() -> PathBuf {
-    PathBuf::from("/lib/modules").join(sys::uname_release())
-}
-
 /// Loads the stack and `mode`'s gadget, or just the cable detection if it has none. The
 /// stack is logged and carried on from, as the gadget's what can tell whether it's
 /// working.
 fn load(mode: Mode) -> io::Result<()> {
-    let dir = modules();
     let stack = if mode.gadget().is_some() { STACK } else { &STACK[..1] };
-    for (file, _) in stack {
-        match sys::load_module(&dir.join(file), "") {
-            Ok(()) => log!("module {file}: loaded"),
-            Err(e) => log!("module {file}: {e}"),
+    for module in stack {
+        match modules::load(module, "") {
+            Ok(()) => log!("module {}: loaded", module.name),
+            Err(e) => log!("module {e}"),
         }
     }
-    if let Some((file, _, params)) = mode.gadget() {
-        let path = dir.join(file);
-        sys::load_module(&path, &params).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
-        log!("module {file}: loaded");
+    if let Some((module, params)) = mode.gadget() {
+        modules::load(module, &params)?;
+        log!("module {}: loaded", module.name);
     }
     match mode {
         Mode::Network => net::configure_usb(),
@@ -193,11 +183,11 @@ fn unload(mode: Mode) -> io::Result<()> {
     if mode == Mode::Hid {
         mouse::stop();
     }
-    if let Some((_, name, _)) = mode.gadget() {
+    if let Some((module, _)) = mode.gadget() {
         let mut tries = if mode == Mode::Serial { 30 } else { 0 };
-        while let Err(e) = sys::unload_module(name) {
+        while let Err(e) = modules::unload(module) {
             if tries == 0 {
-                return Err(io::Error::new(e.kind(), format!("{name}: {e}")));
+                return Err(io::Error::new(e.kind(), format!("{}: {e}", module.name)));
             }
             tries -= 1;
             std::thread::sleep(Duration::from_millis(100));
@@ -208,9 +198,9 @@ fn unload(mode: Mode) -> io::Result<()> {
             log!("usb: flushing {DRIVE}: {e}");
         }
     }
-    for (_, name) in STACK[1..].iter().rev() {
-        if let Err(e) = sys::unload_module(name) {
-            log!("module {name}: unload: {e}");
+    for module in STACK[1..].iter().rev() {
+        if let Err(e) = modules::unload(module) {
+            log!("module {}: unload: {e}", module.name);
         }
     }
     changes::notify(Change::Usb);
@@ -502,9 +492,9 @@ pub fn let_go_for_kexec() {
     if let Err(e) = unload(loaded()) {
         log!("usb: {e}");
     }
-    let (_, otg) = STACK[0];
-    if let Err(e) = sys::unload_module(otg) {
-        log!("module {otg}: unload: {e}");
+    let otg = STACK[0];
+    if let Err(e) = modules::unload(otg) {
+        log!("module {}: unload: {e}", otg.name);
     }
 }
 

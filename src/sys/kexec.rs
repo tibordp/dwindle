@@ -5,17 +5,11 @@
 use std::io;
 use std::os::fd::AsRawFd;
 
-use crate::{log, sys};
+use crate::sys::modules;
+use crate::sys;
+#[cfg(feature = "kernel")]
+use crate::log;
 
-/// Under `/lib/modules/<release>`.
-const MODULE: &str = "extra/dwindle_kexec.ko";
-/// Ours, built by `modules/build-kernel.sh`, which main boots into in place of Amazon's.
-pub const KERNEL: &str = "/boot/zImage";
-/// What `uname -v` has in it on ours, as its build says: "#1 PREEMPT dwindle <commit>".
-pub const OURS: &str = "dwindle";
-/// Where our kernel's modules are. It loads none of Amazon's, so without them it would come
-/// up with no USB, no Wi-Fi and no panel.
-const MODULES: &str = "/lib/modules/3.0.35-dwindle";
 const DEVICE: &str = "dwindle-kexec";
 
 /// `struct dwindle_kexec_load`, in `modules/dwindle_kexec.c`.
@@ -34,7 +28,7 @@ const LOAD: libc::c_ulong = (1 << 30) | ((std::mem::size_of::<Load>() as libc::c
 const EXEC: libc::c_ulong = ((b'K' as libc::c_ulong) << 8) | 1;
 
 fn device() -> io::Result<std::fs::File> {
-    let node = sys::misc_device(MODULE, DEVICE)?;
+    let node = modules::misc_device(&modules::KEXEC, DEVICE)?;
     std::fs::OpenOptions::new().read(true).write(true).open(node)
 }
 
@@ -59,40 +53,54 @@ pub fn command_line(current: &str, slot: &str) -> String {
     words.join(" ")
 }
 
-/// Boots our kernel in place of this one, unless this is it, at boot before anything's been
-/// brought up, with the slot this was started as running itself as PID 1. Comes back only if
-/// it can't, and the boot then carries on here.
+/// Why this isn't on the kernel built into it, if it isn't, as [`into_ours`] found.
+#[cfg(feature = "kernel")]
+static STAYED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+#[cfg(feature = "kernel")]
+pub fn why_not_ours() -> Option<String> {
+    STAYED.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Boots the kernel built into this binary in place of the one it's on, at boot before
+/// anything's been brought up, with the slot this was started as running itself as PID 1.
+/// Comes back only if it can't, and the boot then carries on here, saying why
+/// ([`why_not_ours`]): on Amazon's kernel, that's still a way in, with their modules.
 ///
-/// Also not if this boot came from a kexec already, whatever kernel it's on, as a kernel at
-/// [`KERNEL`] that isn't ours would otherwise go round and round. Should ours not come up, the
-/// next boot goes through U-Boot and the shim into recovery, from where it can be fixed.
+/// Not from a kernel that came from a kexec already, which would otherwise go round and round.
+/// Should ours not come up, the next boot goes through U-Boot and the shim into recovery, from
+/// where it can be fixed.
+#[cfg(feature = "kernel")]
 pub fn into_ours() {
-    if sys::uname_version().contains(OURS) {
-        return;
-    }
+    let why = match modules::Kernel::running() {
+        modules::Kernel::Bundled => return,
+        modules::Kernel::Other { version, .. } => format!("booted on {version}, which isn't this build's kernel"),
+        modules::Kernel::Amazons => jump(),
+    };
+    log!("kexec: {why}; staying on this kernel");
+    *STAYED.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
+}
+
+/// Why it came back, if it does.
+#[cfg(feature = "kernel")]
+fn jump() -> String {
     let cmdline = match std::fs::read_to_string("/proc/cmdline") {
         Ok(cmdline) => cmdline,
-        Err(e) => return log!("kexec: /proc/cmdline: {e}"),
+        Err(e) => return format!("/proc/cmdline: {e}"),
     };
     if cmdline.split_whitespace().any(|w| w.starts_with("init=")) {
-        return log!("kexec: this boot came from one, so not again");
-    }
-    let image = match std::fs::read(KERNEL) {
-        Ok(image) => image,
-        Err(e) => return log!("kexec: {KERNEL}: {e}; staying on this kernel"),
-    };
-    if !std::path::Path::new(MODULES).exists() {
-        return log!("kexec: {MODULES} isn't there, so {KERNEL} would have no modules; staying on this kernel");
+        return "this boot came from a kexec already".to_owned();
     }
     let exe = std::env::current_exe().ok();
     let slot = exe.as_ref().and_then(|p| p.to_str()?.strip_prefix("/sbin/dwindle.").map(str::to_owned)).unwrap_or_else(|| sys::MAIN_SLOT.to_owned());
     let cmdline = command_line(&cmdline, &slot);
-    if let Err(e) = load(&image, &cmdline) {
-        return log!("kexec: loading {KERNEL}: {e}; staying on this kernel");
+    let image = modules::bundle::ZIMAGE;
+    if let Err(e) = load(image, &cmdline) {
+        return format!("loading this build's kernel: {e}");
     }
-    log!("kexec: into {KERNEL}, {} bytes, as {slot}", image.len());
+    log!("kexec: into this build's kernel, {}, {} bytes, as {slot}", modules::bundle::ID, image.len());
     unsafe { libc::sync() };
-    log!("kexec: {}; staying on this kernel", exec());
+    exec().to_string()
 }
 
 /// Gets `image`, a zImage, ready to boot with `cmdline`.

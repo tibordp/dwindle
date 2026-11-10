@@ -43,9 +43,6 @@ const NICE: libc::c_int = 5;
 const STOP_WITHIN: Duration = Duration::from_secs(1);
 /// How long to wait to hear how something that's closed its socket ended.
 const REAP_WITHIN: Duration = Duration::from_secs(2);
-/// What makes the buffers, under `/lib/modules/<release>`: ours, built against Amazon's source,
-/// and put on the root by hand. See `modules/README.md`. Recovery has no apps, so no need for it.
-const BUFFER_MODULE: &str = "extra/dwindle_buffer.ko";
 /// Each open of this is a new buffer.
 const BUFFER_DEVICE: &str = "/dev/dwindle-buffer";
 const BUFFER_DEVICE_NAME: &str = "dwindle-buffer";
@@ -376,16 +373,7 @@ fn user_for(name: &str, imports: &[&str]) -> process::User {
 /// Loads the module the first time an app needs a buffer, and makes its node, which the
 /// uevent for it may also be about to. So it's there as soon as the module is put on the disk.
 fn make_buffers_available() -> io::Result<()> {
-    sys::misc_device(BUFFER_MODULE, BUFFER_DEVICE_NAME).map(|_| ()).map_err(|e| match e.kind() {
-        io::ErrorKind::NotFound => io::Error::new(
-            e.kind(),
-            format!(
-                "{} is missing. modules/README.md in dwindle's source explains how to build and install it.",
-                sys::module_path(BUFFER_MODULE).display()
-            ),
-        ),
-        _ => e,
-    })
+    sys::modules::misc_device(&sys::modules::BUFFER, BUFFER_DEVICE_NAME).map(|_| ())
 }
 
 /// The sysctls that leave no SysV IPC to be had. Nothing here uses it, and what's made with it

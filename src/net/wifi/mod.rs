@@ -26,12 +26,13 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{oneshot, watch};
 
+use crate::sys::modules;
 use crate::net::dhcp::client::{self as dhcp, Lease};
 use self::nl80211::{Bss, CIPHER_CCMP, Event, Events, Nl80211, mac};
 use self::wpa::{Handshake, Rsn, Step};
 use crate::changes::{self, Change};
 use crate::settings::{self, keys};
-use crate::{log, net, power, sys::{self, rng}};
+use crate::{log, net, power, sys::rng};
 
 pub const IFNAME: &str = "wlan0";
 const NETWORKS: &str = "/wifi/networks";
@@ -39,12 +40,9 @@ const ETH_P_PAE: u16 = 0x888e;
 
 /// Driver modules in load order, with the parameters stock passes; the
 /// calibration file is the one for Wi-Fi-only boards.
-const MODULES: &[(&str, &str)] = &[
-    ("kernel/compat-wireless/net/wireless/cfg80211.ko", ""),
-    (
-        "kernel/compat-wireless/drivers/net/wireless/ath/ath6kl/ath6kl_sdio.ko",
-        "recovery_enable=1 suspend_mode=1 board_data_file=/opt/ar6k/target/AR6003/hw2.1.1/bin/AR6003_wfo_calfile.bin",
-    ),
+const MODULES: &[(&modules::Module, &str)] = &[
+    (&modules::CFG80211, ""),
+    (&modules::ATH6KL_SDIO, "recovery_enable=1 suspend_mode=1 board_data_file=/opt/ar6k/target/AR6003/hw2.1.1/bin/AR6003_wfo_calfile.bin"),
 ];
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -514,9 +512,8 @@ fn ifmac(name: &str) -> io::Result<[u8; 6]> {
 
 impl Radio {
     fn start() -> io::Result<Radio> {
-        let modules = Path::new("/lib/modules").join(sys::uname_release());
-        for (file, params) in MODULES {
-            sys::load_module(&modules.join(file), params).map_err(|e| io::Error::other(format!("module {file}: {e}")))?;
+        for (module, params) in MODULES {
+            modules::load(module, params).map_err(|e| io::Error::other(format!("module {e}")))?;
         }
         let dev = format!("/sys/class/net/{IFNAME}");
         let mut waited = 0;

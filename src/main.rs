@@ -5,14 +5,14 @@
 //! apps run as, each in a process of its own.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use dwindle::service::{self, Service};
 use dwindle::sys::control;
 #[cfg(feature = "persistence")]
 use dwindle::settings;
-use dwindle::{admin::{console, ssh}, apps, log, net::{self, dhcp, mdns, resolver, sntp, wifi}, power, sys::{self, clock, devices, rng, uevent}, ui, usb};
+use dwindle::{admin::{console, ssh}, apps, log, net::{self, dhcp, mdns, resolver, sntp, wifi}, power, sys::{self, clock, devices, modules, rng, uevent}, ui, usb};
 
 const POWER_BUTTON: &str = "/dev/input/event0";
 const TOUCHSCREEN: &str = "/dev/input/event1";
@@ -24,18 +24,9 @@ const LOG_DIR: &str = "/var/local/dwindle";
 const SETTINGS: &str = "/var/local/dwindle/settings";
 const SSH_PORT: u16 = 22;
 
-/// Display and touch modules, in load order.
-const MODULES: &[&str] = &[
-    EINK,
-    "kernel/drivers/video/mxc/mxc_epdc_fb.ko",
-    "kernel/drivers/input/touchscreen/cyttsp4_i2c.ko",
-    "kernel/drivers/input/touchscreen/cyttsp4_core.ko",
-    "kernel/drivers/input/touchscreen/cyttsp4_mt_b.ko",
-];
-
-/// Amazon's own, which their panel driver needs to load. Ours is built without what it's for,
-/// their gentler waveforms, so our kernel's modules have none.
-const EINK: &str = "extra/mxc_epdc_eink.ko";
+/// Display and touch modules, in load order. Amazon's eink module only on their kernel, as
+/// ours has no use for it.
+const MODULES: &[&modules::Module] = &[&modules::EINK, &modules::EPDC, &modules::CYTTSP4_I2C, &modules::CYTTSP4_CORE, &modules::CYTTSP4_MT_B];
 
 struct Args {
     /// Off unless asked for: a hung boot is recovered with the power button.
@@ -143,20 +134,16 @@ fn services(runtime: tokio::runtime::Handle) -> Vec<Service> {
     ]
 }
 
-fn modules() -> PathBuf {
-    Path::new("/lib/modules").join(sys::uname_release())
-}
-
 /// Loads the display and touch drivers, and waits for the panel to show up.
 fn bring_up_panel() -> io::Result<()> {
-    let modules = modules();
-    for name in MODULES {
-        if *name == EINK && !modules.join(name).exists() {
+    let amazons = modules::Kernel::running() == modules::Kernel::Amazons;
+    for module in MODULES {
+        if module.name == modules::EINK.name && !amazons {
             continue;
         }
-        match sys::load_module(&modules.join(name), "") {
-            Ok(()) => log!("module {name}: loaded"),
-            Err(e) => log!("module {name}: {e}"),
+        match modules::load(module, "") {
+            Ok(()) => log!("module {}: loaded", module.name),
+            Err(e) => log!("module {e}"),
         }
     }
 
@@ -212,7 +199,7 @@ fn boot() {
     devices::coldplug();
     sys::log::attach_kmsg();
     // First, as the kernel it leads to brings everything up again. See sys::kexec.
-    #[cfg(feature = "kexec")]
+    #[cfg(feature = "kernel")]
     sys::kexec::into_ours();
 
     #[cfg(feature = "persistence")]

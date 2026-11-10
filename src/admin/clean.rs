@@ -57,6 +57,23 @@ const LEFTOVERS: &[&str] = &[
     "/var/local/dwindle/wifi",
 ];
 
+/// What's built into this binary, and so is left over on the root from before it was: our
+/// kernel and its modules, and ours for Amazon's kernel, which keeps the rest of its own.
+#[cfg(feature = "kernel")]
+const BUILT_IN: &[&str] = &[
+    "/boot/zImage",
+    "/boot/zImage.prev",
+    "/lib/modules/3.0.35-dwindle",
+    "/lib/modules/3.0.35-lab126/extra/dwindle_buffer.ko",
+    "/lib/modules/3.0.35-lab126/extra/dwindle_buffer.ko.prev",
+    "/lib/modules/3.0.35-lab126/extra/dwindle_kexec.ko",
+    "/lib/modules/3.0.35-lab126/extra/dwindle_kexec.ko.prev",
+    "/lib/modules/3.0.35-lab126/extra/gadgetfs-replies.ko",
+    "/lib/modules/3.0.35-lab126/extra/gadgetfs-replies.ko.prev",
+];
+#[cfg(not(feature = "kernel"))]
+const BUILT_IN: &[&str] = &[];
+
 /// `/var/local` is a filesystem of its own, and walked as one.
 const STATE: &str = "/var/local";
 
@@ -66,7 +83,8 @@ const UNDERNEATH: &str = "/var/run/clean";
 /// Whether `path`, and all that's in it, stays.
 fn stays(path: &str) -> bool {
     let within = |dir: &str| path.strip_prefix(dir).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-    MOUNT_POINTS.contains(&path) || (!LEFTOVERS.iter().any(|dir| within(dir)) && (path.starts_with(SLOTS) || KEEP.iter().any(|dir| within(dir))))
+    let left_over = LEFTOVERS.iter().chain(BUILT_IN).any(|dir| within(dir));
+    MOUNT_POINTS.contains(&path) || (!left_over && (path.starts_with(SLOTS) || KEEP.iter().any(|dir| within(dir))))
 }
 
 /// The same, for the root, where all `/var/local` is is a place to mount it.
@@ -288,6 +306,16 @@ mod tests {
         }
         assert!(stays_on_root("/var/local"));
         assert!(!stays_on_root("/var/local/dwindle/settings"));
+    }
+
+    #[test]
+    fn whats_built_in_is_left_over_and_amazons_modules_stay() {
+        let built_in = cfg!(feature = "kernel");
+        assert_eq!(stays("/lib/modules/3.0.35-dwindle/kernel/drivers/usb/gadget/g_ether.ko"), !built_in);
+        assert_eq!(stays("/boot/zImage"), !built_in);
+        assert_eq!(stays("/lib/modules/3.0.35-lab126/extra/dwindle_kexec.ko"), !built_in);
+        assert!(stays("/lib/modules/3.0.35-lab126/extra/mxc_epdc_eink.ko"));
+        assert!(stays("/lib/modules/3.0.35-lab126/kernel/drivers/usb/gadget/g_ether.ko"));
     }
 
     #[test]

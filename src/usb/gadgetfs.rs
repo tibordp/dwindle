@@ -19,9 +19,6 @@ use std::time::Duration;
 
 use crate::sys;
 
-/// Under `/lib/modules/<release>`, as stock's are.
-pub const MODULE: &str = "extra/gadgetfs-replies.ko";
-pub const MODULE_NAME: &str = "gadgetfs";
 const MOUNT: &str = "/dev/gadget";
 /// What the controller's driver calls itself.
 const CONTROLLER: &str = "/dev/gadget/fsl-usb2-udc";

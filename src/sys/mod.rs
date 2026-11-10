@@ -8,6 +8,7 @@ pub mod input;
 pub mod kexec;
 pub mod log;
 pub mod looped;
+pub mod modules;
 pub mod process;
 #[cfg(feature = "chroots")]
 pub mod pty;
@@ -20,7 +21,7 @@ pub mod waveform;
 
 use std::ffi::CString;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 fn cstr(s: &str) -> CString {
     CString::new(s).expect("string contains NUL")
@@ -102,31 +103,6 @@ pub fn load_module_image(image: &[u8], params: &str) -> io::Result<()> {
         e if e.raw_os_error() == Some(libc::EEXIST) => Ok(()),
         e => Err(e),
     }
-}
-
-/// Where a module of ours goes: `module` under `/lib/modules/<release>`.
-pub fn module_path(module: &str) -> PathBuf {
-    Path::new("/lib/modules").join(uname_release()).join(module)
-}
-
-/// The node of misc device `name`, made by `module` (see [`module_path`]), which is loaded
-/// if there's no node yet. The node's made here, as the uevent for it may not have come.
-pub fn misc_device(module: &str, name: &str) -> io::Result<String> {
-    let node = format!("/dev/{name}");
-    if Path::new(&node).exists() {
-        return Ok(node);
-    }
-    let path = module_path(module);
-    load_module(&path, "").map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
-    let number_file = format!("/sys/class/misc/{name}/dev");
-    let number = std::fs::read_to_string(&number_file)?;
-    let (major, minor) = number
-        .trim()
-        .split_once(':')
-        .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
-        .ok_or_else(|| io::Error::other(format!("{number_file}: {number:?}")))?;
-    mknod(&node, false, major, minor)?;
-    Ok(node)
 }
 
 /// Unloads a module by name; not being loaded counts as success.

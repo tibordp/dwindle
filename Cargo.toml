@@ -40,7 +40,9 @@ tz-rs = { version = "0.7", optional = true }
 # What the main build has beyond recovery, which is the build without them:
 # scripts/kindle.sh recovery, docs/recovery.md.
 [features]
-default = ["apps", "chroots", "kexec", "persistence", "resolver", "sleep", "timezones"]
+default = ["full", "kernel"]
+# Every facility but our kernel: what builds, and runs in tests, with no kernel built.
+full = ["apps", "chroots", "kexec", "persistence", "resolver", "sleep", "timezones"]
 # Everything kept on /var/local: settings, log files, the entropy seed, the SSH
 # host key, authorized_keys and the SSH password.
 persistence = ["dep:argon2", "dep:base64ct"]
@@ -53,6 +55,10 @@ https = ["dep:http-body-util", "dep:hyper", "dep:hyper-util", "dwindle-api/https
 resolver = []
 # Booting another kernel from this one, through our module.
 kexec = []
+# Our kernel, every module dwindle loads into it, and ours for Amazon's, built into the binary
+# from kernel/out by build.rs, and booted into at boot. Without it, modules come from
+# /lib/modules on the root, as recovery's do, and main stays on the kernel it was booted on.
+kernel = ["kexec"]
 # Linux userlands to run programs in, each an image in a mount namespace and a cgroup of
 # its own: TODO.md. They need our kernel.
 chroots = ["apps", "persistence", "dep:dwindle-ext3", "dep:tar"]

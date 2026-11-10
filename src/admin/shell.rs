@@ -197,7 +197,11 @@ const HELP_CHROOT: &str = "  chroot              list the chroots and what's run
 #[cfg(not(feature = "chroots"))]
 const HELP_CHROOT: &str = "";
 
-#[cfg(feature = "kexec")]
+#[cfg(feature = "kernel")]
+const HELP_KEXEC: &str = "  kexec PATH [CMDLINE] boot the zImage at PATH in place of this kernel; PATH
+                       built-in is this build's own, the only one its modules load into
+";
+#[cfg(all(feature = "kexec", not(feature = "kernel")))]
 const HELP_KEXEC: &str = "  kexec PATH [CMDLINE] boot the zImage at PATH in place of this kernel
 ";
 #[cfg(not(feature = "kexec"))]
@@ -661,6 +665,9 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
                 let cmdline = cmdline.join(" ");
                 blocking(move || {
                     let cmdline = if cmdline.is_empty() { sys::kexec::command_line(&fs::read_to_string("/proc/cmdline")?, sys::MAIN_SLOT) } else { cmdline };
+                    #[cfg(feature = "kernel")]
+                    let image = if path == "built-in" { sys::modules::bundle::ZIMAGE.to_vec() } else { fs::read(&path)? };
+                    #[cfg(not(feature = "kernel"))]
                     let image = fs::read(&path)?;
                     sys::kexec::load(&image, &cmdline)?;
                     Ok(Output { after: After::Kexec, ..Output::ok(format!("starting {path}, {} bytes, with: {cmdline}\n", image.len())) })
@@ -733,7 +740,7 @@ fn status() -> String {
     let read = |p: &str| fs::read_to_string(p).unwrap_or_default();
     let mut out = String::new();
     let _ = writeln!(out, "dwindle {} build {} (pid {})", env!("CARGO_PKG_VERSION"), crate::BUILD, std::process::id());
-    let _ = writeln!(out, "kernel {} {}", sys::uname_release(), sys::uname_version());
+    let _ = writeln!(out, "kernel {} {} ({})", sys::uname_release(), sys::uname_version(), sys::modules::which());
     let _ = writeln!(out, "clock {}", clock::format_local(clock::now()));
     let up = clock::since_boot().as_secs_f64();
     let _ = writeln!(out, "uptime {up:.1}s ({:.1}s asleep)", (up - sys::log::uptime()).max(0.0));

@@ -68,8 +68,8 @@ build_shim() {
 # Fails if the recovery build reaches for what it must do without.
 build_recovery() {
     CARGO_TARGET_DIR=$RECOVERY_TARGET cargo zigbuild --release --no-default-features --target "$TARGET"
-    if LC_ALL=C strings "$RECOVERY_BIN" | grep -E '/var/local|authorized_keys'; then
-        echo "recovery must not depend on /var/local: see docs/recovery.md" >&2
+    if LC_ALL=C strings "$RECOVERY_BIN" | grep -E '/var/local|authorized_keys|3\.0\.35-dwindle'; then
+        echo "recovery must not depend on /var/local or our kernel: see docs/recovery.md" >&2
         exit 1
     fi
     echo "main $(wc -c < "$BIN" 2>/dev/null || echo '?') bytes, recovery $(wc -c < "$RECOVERY_BIN") bytes"

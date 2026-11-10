@@ -70,8 +70,11 @@ done
         }' /in/config-3.0.35-lab126 .config | sort
 } > /out/kernel.config.diff
 
-# How uname -v tells it's ours: "#1 PREEMPT dwindle <commit>".
-export KBUILD_BUILD_USER=dwindle KBUILD_BUILD_HOST=kindle KBUILD_BUILD_VERSION=1 KBUILD_BUILD_TIMESTAMP="dwindle $BUILD"
+# How uname -v tells it's ours, and which build: "#1 PREEMPT dwindle <commit> <id>". The ID is
+# new each build, as two builds of a tree with changes have the same commit: dwindle's build
+# carries the ID of the kernel it was built with, and loads its modules into that one only.
+ID=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
+export KBUILD_BUILD_USER=dwindle KBUILD_BUILD_HOST=kindle KBUILD_BUILD_VERSION=1 KBUILD_BUILD_TIMESTAMP="dwindle $BUILD $ID"
 # mkcompile_h keeps compile.h when only the version line differs, which would keep the first
 # build's commit there.
 rm -f include/generated/compile.h
@@ -117,5 +120,7 @@ rm -rf "/out/lib/modules/$RELEASE"
 mkdir -p /out/lib/modules /out/boot
 cp -r "$MODULES" /out/lib/modules/
 cp "$STAGE/boot/zImage" /out/boot/zImage
+# Last, so that what's beside it is complete when dwindle's build sees it change.
+echo "$ID" > /out/build-id
 strings vmlinux | grep -m1 'Linux version'
 echo "$(find "$MODULES" -name '*.ko' | wc -l) modules, vermagic $VERMAGIC"

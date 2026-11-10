@@ -58,7 +58,7 @@ Read-only except where marked; *rw* means written inside
 | Path | Use |
 |---|---|
 | `/sbin/init` | the boot shim (`crates/shim` in this repo): boots a slot once if one is armed, else recovery |
-| `/boot/zImage` | our kernel, from `modules/build-kernel.sh`; *rw*: `install /boot/zImage`. Main kexecs into it at boot, if its modules are there |
+| `/boot/zImage` | our kernel, from before it was built into main, on a device that has one; nothing reads it, and `clean` removes it |
 | `/sbin/init.orig` | stock's init script, as it was found, for `scripts/kindle.sh uninstall`, until `clean` |
 | `/sbin/dwindle.main` | the main build; *rw*: `install` writes `.new` beside it and renames it over |
 | `/sbin/dwindle.recovery` | the recovery build; *rw*: `install recovery` |
@@ -69,12 +69,13 @@ Read-only except where marked; *rw* means written inside
 | `/etc/hosts`, `/etc/services`, `/etc/resolv.conf` | what musl reads; the last is a symlink into `/var/run` |
 | `/etc/version.txt` | not ours: Amazon's initramfs looks at it, for updates it seems |
 | `/PRE_GM_DEBUGGING_FEATURES_ENABLED__REMOVE_AT_GMC` | not ours: an empty, immutable file, from the jailbreak going by its date. With it there, Amazon's initramfs skips its downgrade checks on an update from p4 |
-| `/lib/modules/<release>/…` | kernel modules (`init_module` from memory); see below. `3.0.35-lab126` is Amazon's kernel's, as stock left it, with three of ours in `extra`; `3.0.35-dwindle` is our kernel's, all from `modules/build-kernel.sh` and put there by `modules/install.sh`: only what dwindle loads, but on a device with an earlier build, whose modules stay until removed |
+| `/lib/modules/<release>/…` | kernel modules (`init_module` from memory); see below. `3.0.35-lab126` is Amazon's kernel's, as stock left it, which is where recovery's come from, and main's on Amazon's kernel but for ours. Ours, and all of our kernel's, are built into main; on a device that had an earlier build, ours in `3.0.35-lab126/extra` and all of `3.0.35-dwindle` are still there, nothing reads them, and `clean` removes them |
 | `/lib/firmware/<name>` | firmware served to the kernel on request; not the waveform, which is the panel's own, from before p1 |
 | `/lib/firmware/dwindle/epdc.wrf.gz` | a copy of the waveform from before it was read from before p1, on a device that has one; nothing reads it, and `clean` removes it |
-| `/opt/ar6k/target/AR6003/hw2.1.1/bin/AR6003_wfo_calfile.bin`, `fw-4.bin` | Wi-Fi calibration and firmware (stock's files); the driver asks for them by absolute path |
+| `/opt/ar6k/target/AR6003/hw2.1.1/bin/AR6003_wfo_calfile.bin`, `fw-4.bin` | Wi-Fi calibration and firmware (stock's files); the driver asks for them by absolute path. Not dwindle's to pass on, so they stay here; one that isn't what dwindle was tried with, by its SHA-256, is served all the same, and logged |
 
-Kernel modules loaded, relative to `/lib/modules/<release>`:
+Kernel modules loaded, by their path under `/lib/modules/<release>`: on our kernel, from the
+binary, and on Amazon's, from there but for ours.
 
 - USB: `kernel/drivers/usb/otg/fsl_otg_arc.ko`,
   `kernel/drivers/usb/host/ehci-hcd.ko`,
@@ -90,7 +91,7 @@ Kernel modules loaded, relative to `/lib/modules/<release>`:
 - Wi-Fi: `kernel/compat-wireless/net/wireless/cfg80211.ko`,
   `kernel/compat-wireless/drivers/net/wireless/ath/ath6kl/ath6kl_sdio.ko`
   (with `board_data_file=` pointing into `/opt/ar6k`).
-- Ours, put there by hand (`modules/README.md`), and not loaded by recovery:
+- Ours, built into main for either kernel (`modules/README.md`), and not loaded by recovery:
   `extra/dwindle_buffer.ko`, the first time an app in a process of its own starts, without
   which those apps don't start, and say why; and `extra/gadgetfs-replies.ko`, GadgetFS patched,
   while the trackpad app has the USB port, without which it says so; and

@@ -107,8 +107,8 @@ These are the decisions the rest follows from. Change one knowingly.
              └─ kinit mounts p1 read-only, runs /sbin/init
                   └─ the shim (crates/shim)
                        ├─ /etc/dwindle.slot names a slot: delete the file, sync, exec it
-                       │    └─ main, on Amazon's kernel, with /boot/zImage there: kexec into
-                       │       ours, before anything's loaded, with init= the same slot
+                       │    └─ main, on Amazon's kernel: kexec into ours, built into main,
+                       │       before anything's loaded, with init= the same slot
                        │         └─ our kernel mounts p1 itself, runs the slot as PID 1
                        └─ otherwise, or if that won't run: exec /sbin/dwindle.recovery
 ```
@@ -118,13 +118,17 @@ accounting), `setns` for mount namespaces, UTS namespaces whose kernel release c
 a standard `/proc/meminfo` with `MemAvailable`, `getrandom()`, an entropy estimate that
 reading doesn't spend, and a few fixes to Amazon's code (`modules/kernel.config` and
 `modules/patches/series`), and no initramfs. Its release is `3.0.35-dwindle`, and every module
-it loads is built with it, Wi-Fi's and the panel's included, in `/lib/modules/3.0.35-dwindle`:
-none of Amazon's, which it would refuse. Only what dwindle loads is built as a module, with TUN
-and FUSE built in and none of what's for other Kindles on the board, and the only firmware built
-in is NXP's for the SDMA controller, from linux-firmware (`modules/firmware/WHENCE`). It's booted from theirs through our `dwindle_kexec`
-module (see [modules/README.md](../modules/README.md)). Main does that first, unless `uname -v`
-says it's already running on ours, or this boot came from a kexec already (`init=` on the
-command line), or its modules aren't there.
+it loads is built with it, Wi-Fi's and the panel's included: none of Amazon's, which it would
+refuse. Only what dwindle loads is built as a module, with TUN and FUSE built in and none of
+what's for other Kindles on the board, and the only firmware built in is NXP's for the SDMA
+controller, from linux-firmware (`modules/firmware/WHENCE`). The kernel and its modules are
+built into main (the `kernel` feature), and so are ours for Amazon's kernel: on our kernel,
+modules come from the binary and nowhere else, and on another build of ours, none load, as
+each kernel build has an ID, in its `uname -v`, and main knows only its own. It's booted from
+Amazon's through our `dwindle_kexec` module (see [modules/README.md](../modules/README.md)).
+Main does that first, unless it's on its own kernel already, or this boot came from a kexec
+already (`init=` on the command line). Should it stay on Amazon's kernel, it carries on there
+with Amazon's modules from the root, and `status` and the status page say why.
 Recovery never does: it stays on Amazon's kernel, with IPv4 only. Should ours not come up, the
 next boot goes through U-Boot and the shim into recovery, as when a slot dies.
 
@@ -555,8 +559,8 @@ and on a file that also lets it truncate: PID 1 would then get a SIGBUS reading 
 dying reboots the device. This kernel doesn't have memfd seals to stop that. What the module
 gives isn't a file, so there's nothing to truncate, grow or write to, and all its pages are there
 for as long as anything has it open. Only root can open it, and PID 1 says its size before an
-app sees it, so an app can't get more. It's under `/lib/modules`, put there by hand, and
-without it these apps say they can't start, with where it goes, and the rest carries on.
+app sees it, so an app can't get more. It's built into main, for either kernel,
+and should it not load, these apps say they can't start, and the rest carries on.
 
 **PID 1 doesn't trust what it's told.** Bad lengths and bytes that don't decode get an app killed
 on the spot, and `Open` only works for names in the table.
@@ -969,8 +973,9 @@ read-only, as remounting is for `install` and `arm`.
 
 **Updating** is `install` taking a binary on stdin, writing `.new` and renaming it over the
 slot, with the previous one kept as a hard link `.prev`, then `arm` and `reboot`.
-`scripts/kindle.sh update` does it all. `install` takes a zImage the same way, for
-`/boot/zImage`, and modules for `/lib/modules`. The recovery slot and the shim are deliberately
+`scripts/kindle.sh update` does it all. The binary is the whole of it, our kernel and its
+modules included, so a slot is a kernel too. `install` takes a zImage or a module as well, at
+a path, for trying something by hand. The recovery slot and the shim are deliberately
 harder: see [recovery.md](recovery.md).
 
 **VNC** on 5900 (main build, off by default) shows a `Mirror`: a copy of what's been sent to the
@@ -1068,6 +1073,6 @@ Things that are the way they are for now, and aren't obvious from the rest:
 - **Some things are there to exercise this.** Widgets keeps a given file open and has a Crash
   button, and the `.demo` kind gives the chooser something to choose between.
 - **Recovery has none of this**, by design: its apps are all in PID 1.
-- **A kernel and its modules go together.** Nothing checks a module against the kernel but its
-  release, so one from an earlier build of ours loads into a later one whose config moved a
-  structure it uses, and misbehaves. `modules/install.sh` puts both there.
+- **A kernel and its modules go together.** The kernel checks a module only by its release,
+  so one from an earlier build of ours would load into a later one whose config moved a
+  structure it uses, and misbehave. Hence both in the binary, and the kernel build's ID.

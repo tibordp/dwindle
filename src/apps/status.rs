@@ -236,7 +236,7 @@ fn device() -> Vec<(&'static str, String)> {
     let mut rows = vec![
         ("Time", time),
         ("Version", format!("{}, build {}", env!("CARGO_PKG_VERSION"), crate::BUILD)),
-        ("Kernel", kernel(&sys::uname_release(), &sys::uname_version())),
+        ("Kernel", format!("{}, {}", kernel(&sys::uname_release(), &sys::uname_version()), sys::modules::which())),
         ("Up for", format!("{}, {} asleep", span(up), span(asleep))),
         ("CPU", power::cpufreq().map_or("unknown".to_owned(), |c| format!("{}, {} MHz", c.governor, c.current_khz / 1000))),
         ("Memory", sys::memory().map_or("unknown".to_owned(), |m| format!("{} of {} in use", size_text(m.used), size_text(m.total)))),
@@ -299,7 +299,8 @@ fn slept(sleep: Slept) -> String {
 fn kernel(release: &str, version: &str) -> String {
     let words: Vec<&str> = version.split_whitespace().collect();
     match words.as_slice() {
-        // Ours: "#1 PREEMPT dwindle <commit>".
+        // Ours: "#1 PREEMPT dwindle <commit> <build ID>", and before build IDs, without one.
+        [number, .., ours, commit, _id] if *ours == "dwindle" => format!("{release} {number}, dwindle {commit}"),
         [number, .., ours, commit] if *ours == "dwindle" => format!("{release} {number}, dwindle {commit}"),
         [number, .., month, day, _time, _zone, year] if number.starts_with('#') => format!("{release} {number}, {day} {month} {year}"),
         _ => format!("{release} {version}"),
@@ -470,6 +471,7 @@ mod tests {
     fn a_kernel_is_its_release_number_and_date() {
         assert_eq!(kernel("3.0.35-lab126", "#8 PREEMPT Tue Aug 1 12:49:59 UTC 2023"), "3.0.35-lab126 #8, 1 Aug 2023");
         assert_eq!(kernel("3.0.35-lab126", "#1 PREEMPT dwindle be0eea0072"), "3.0.35-lab126 #1, dwindle be0eea0072");
+        assert_eq!(kernel("3.0.35-dwindle", "#1 PREEMPT dwindle be0eea0072-dirty c33abffe"), "3.0.35-dwindle #1, dwindle be0eea0072-dirty");
         assert_eq!(kernel("6.1.0", "something else"), "6.1.0 something else");
     }
 

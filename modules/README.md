@@ -16,7 +16,6 @@ What differs from stock is all in this directory, and nowhere else:
 | `dwindle_kexec.c` | a module of ours: kexec, which Amazon's kernel was built without |
 | `build-kernel.sh` | builds our kernel and all its modules; `kernel-in-container.sh` is its inside |
 | `build.sh` | builds our three modules for Amazon's kernel; `in-container.sh` is its inside |
-| `install.sh` | puts what's built on a Kindle |
 | `firmware/` | the only firmware built into our kernel, with where it's from and its licence in `firmware/WHENCE` |
 | `Dockerfile` | the toolchain: Ubuntu 16.04's GCC 4.9, as stock used 4.9.1 |
 
@@ -63,43 +62,43 @@ between two kernels of the same release, a module whose structures don't match w
 misbehave. Hence a release of our own, the same config and compiler for a kernel and its
 modules, and both builds checking the vermagic of all they deliver.
 
-## Installing
+## Into dwindle
+
+dwindle's main build has all of `kernel/out` built into it, with the `kernel` feature, which
+is on by default: `build.rs` makes a constant of the kernel and of each module, and the code
+names the ones it loads, so that a module the kernel build didn't make is a build of dwindle
+that fails, rather than a boot without it. So does a `kernel/out` that's missing, or a module
+in it that isn't for the kernel it's under. A new kernel is a new build of dwindle:
 
 ```sh
-modules/install.sh
+modules/build-kernel.sh
+modules/build.sh
+scripts/kindle.sh update
 ```
 
-It puts everything in `kernel/out` on the Kindle at 192.168.0.64, or the one named, through
-dwindle's shell, the modules first and the kernel last. Installing dwindle doesn't replace
-any of it, and `clean` keeps it. By hand, it's one of these per file, which says the hash of
-what it wrote and keeps what was there as `.prev`:
+Nothing of it goes on the root, and `clean` removes what an earlier build put there:
+`/boot/zImage`, `/lib/modules/3.0.35-dwindle`, and ours in `/lib/modules/3.0.35-lab126/extra`.
+Built with `--no-default-features --features full` instead, for the tests or to try something
+with no kernel built, dwindle stays on the kernel it was booted on, with modules from
+`/lib/modules/<release>`, as recovery does.
+
+**Which kernel's modules.** Each build of the kernel has an ID of its own, made up at random,
+the last word of its `uname -v` and in `kernel/out/build-id`, and dwindle has the ID of the
+one it was built with. On that kernel, its modules come from the binary and nowhere else. On
+Amazon's, ours for it come from the binary, `dwindle_kexec` among them, and the rest are
+stock's on the root. On any other, a build of ours that isn't this binary's, none of its
+modules load, as nothing could tell they're right for it: the log, `status` and the status
+page say so. `insmod PATH` loads one by its path, on any kernel.
+
+**To try a kernel once**, build dwindle with it and boot it from a slot of its own. Should it
+not come up, the next boot is recovery, and main, with the kernel it has, is still there to
+arm:
 
 ```sh
-ssh root@192.168.0.64 install /boot/zImage < kernel/out/boot/zImage
+ssh root@dwindle.local install trial < target/armv7-unknown-linux-musleabihf/release/dwindle
+ssh root@dwindle.local arm trial
+ssh root@dwindle.local reboot
 ```
-
-Main boots `/boot/zImage` only if `/lib/modules/3.0.35-dwindle` is there, as our kernel has
-no use for Amazon's modules, and without its own would come up with no USB, no Wi-Fi and no
-panel.
-
-To try a kernel once, without it being the one booted from then on, put it anywhere, arm
-main and `kexec` it from the shell. Being armed, the next boot, after a reset if the kernel
-doesn't come up, goes into main by the kernel that was installed. With a dead-man timer on
-its command line, which the kernel hands to main, one that comes up but can't be reached
-resets itself:
-
-```sh
-ssh root@192.168.0.64 install /var/local/zImage.try < kernel/out/boot/zImage
-ssh root@192.168.0.64 arm
-ssh root@192.168.0.64 'kexec /var/local/zImage.try rootwait log_pos_goal=0x8fff0000 console=ttymxc0,115200 root=/dev/mmcblk0p1 ro ip=off quiet video=mxcepdcfb:E60,bpp=8,x_mem=3M panic=10 init=/sbin/dwindle.main --deadman 300'
-ssh root@192.168.0.64 stay
-```
-
-On Amazon's kernel, without `dwindle_buffer`, the apps in processes of their own don't
-start, and say so in place of the app. The ones in PID 1, like the launcher, Status, Settings
-and the trackpad, work as before, and so does the rest. It's loaded the first time an app
-needs it, so once it's there, Reopen on that page works with no reboot. Without
-`gadgetfs-replies`, the trackpad says it's missing. Recovery loads neither.
 
 ## `dwindle_buffer`
 
@@ -158,8 +157,8 @@ into recovery, as from any slot, and should the kernel not be able to run it, it
 `modules/build-kernel.sh` builds it and every module for it, in a tree of its own in the
 Docker volume: Amazon's tarball, the patches of `patches/series`, and Amazon's config with
 `kernel.config` over it. Its release is `3.0.35-dwindle`, `uname -v` is `#1 PREEMPT dwindle
-<commit>`, the commit being dwindle's, `-dirty` if the tree had changes, and `/proc/version`
-says `dwindle@kindle`.
+<commit> <ID>`, the commit being dwindle's, `-dirty` if the tree had changes, and the ID made
+up for each build, which `kernel/out/build-id` has too. `/proc/version` says `dwindle@kindle`.
 
 ### What's changed in the config
 
@@ -285,7 +284,7 @@ modules stock has too came out with the same imported and exported symbols as st
 the panel's driver.
 
 A Kindle that had an earlier build keeps its modules in `/lib/modules/3.0.35-dwindle` until
-they're removed: `install` only adds.
+`clean` removes them: nothing reads them.
 
 - **Wi-Fi** is `cfg80211`, `ath` and `ath6kl_sdio`, version 3.4.0.158 as on stock. Their
   source is in the kernel tree itself, in `compat-wireless/`, which the top `Makefile` builds
@@ -299,11 +298,11 @@ they're removed: `install` only adds.
 
 ### Booting it, and its command line
 
-Main kexecs into `/boot/zImage` as the first thing it does at boot, if
-`/lib/modules/3.0.35-dwindle` is there: from a cold boot, our kernel was up over SSH 20 to 22 s
-after `reboot`, against 17 to 21 for Amazon's. It passes on Amazon's kernel's command line,
-with `panic=10` and `init=` the slot. For a boot with more on it, the shell's `kexec
-/boot/zImage` takes a whole command line:
+Main kexecs into the kernel built into it as the first thing it does at boot: from a cold
+boot, our kernel was up over SSH 20 to 22 s after `reboot`, against 17 to 21 for Amazon's. It
+passes on Amazon's kernel's command line, with `panic=10` and `init=` the slot. Should it not
+get there, it carries on on Amazon's kernel, which `status` and the status page say, with why.
+For a boot with more on it, the shell's `kexec built-in` takes a whole command line:
 
 - `user_debug=28` has the kernel log the address, the PC and the registers when a fault
   kills a process (`CONFIG_DEBUG_USER`). A runtime that takes faults on purpose, as a JVM
