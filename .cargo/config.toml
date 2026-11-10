@@ -1,4 +1,7 @@
 [target.armv7-unknown-linux-musleabihf]
-# i.MX6 SoloLite: Cortex-A9 with VFPv3-D32 and NEON. The stock target only
-# assumes VFPv3-D16, so this enables NEON and tunes scheduling for the A9.
+# i.MX6 SoloLite: Cortex-A9 with VFPv3-D32 and NEON. This tunes scheduling for the A9
+# and no more: the target turns NEON off itself, and naming the CPU doesn't turn it back
+# on, so what's built is VFPv3-D16 with no NEON. That would take `-C target-feature=+neon`
+# as well, which stable warns about on every build. Tried on the Kindle, only the loop
+# that makes a fast update black and white gained from it (13.6 ms a frame to 4.8).
 rustflags = ["-C", "target-cpu=cortex-a9"]
