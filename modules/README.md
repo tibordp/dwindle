@@ -172,16 +172,19 @@ says `dwindle@kindle`.
 | Chroots | cgroups v1 with only the freezer and CPU accounting; UTS namespaces and no others; `security.*` extended attributes on ext3, for file capabilities |
 | Safer defaults | ext3 mounts `data=ordered` unless told otherwise |
 | Finding out what went wrong | `user_debug=`; a `power/async` file per device |
-| Modules stock doesn't have | GadgetFS, TUN |
+| Modules stock doesn't have | GadgetFS |
+| Only what's used | modules for what dwindle loads and unloads itself; TUN and FUSE built in; none of what's for other Kindles on the board, the 3G modem, or looking into hardware |
 | Firmware in the kernel | only `firmware/`: NXP's SDMA firmware 3.6 from linux-firmware, in place of Amazon's two blobs |
 
 A chroot isn't a container, so there's nothing that limits or isolates: no PID, user, IPC or
 network namespaces, and no controllers for memory, the scheduler or devices.
 
 Each build leaves `kernel/out/kernel.config.diff`: every option that came out different from
-Amazon's, 17 of them, as `option: Amazon's -> ours`, so that what `oldconfig` made of
-`kernel.config` can be seen. One line there isn't from `kernel.config`: `CONFIG_FB_MXC_EINK_REAGL: m -> n`, as Amazon left that code out
-of what they publish, and its option with it.
+Amazon's, 37 of them, as `option: Amazon's -> ours`, so that what `oldconfig` made of
+`kernel.config` can be seen. Five lines there aren't from `kernel.config`. Four went with what
+they belong to: `PPP_ASYNC` and `SLHC` with PPP, `USB_SERIAL_OPTION` and `USB_SERIAL_WWAN` with
+USB serial. The fifth is `CONFIG_FB_MXC_EINK_REAGL: m -> n`, as Amazon left that code out of
+what they publish, and its option with it.
 
 ### Firmware in the kernel
 
@@ -262,10 +265,27 @@ glibc runs on 3.0. Nothing upstream has this.
 
 ### Its modules
 
-All 41 are built with it: the USB controller's and the gadgets, the touchscreen's, the
-panel's, Wi-Fi's, FUSE, TUN, zram, the rest of what stock has as modules, and our own. The
-35 that stock has too came out with the same imported and exported symbols as stock's, but
-for the panel's driver.
+There are 16, all built with it, and all but `ath` are there because dwindle loads them, and
+unloads some, itself:
+
+| | |
+|---|---|
+| USB | `fsl_otg_arc`, `ehci-hcd`, `arcotg_udc`, and one gadget at a time: `g_ether`, `g_serial`, `g_file_storage` or `gadgetfs-replies`. Changing what the port is means unloading one gadget and loading another, which 3.0 can only do with modules, and the stack is unloaded for a sleep with USB power and before a kexec |
+| Wi-Fi | `cfg80211`, `ath6kl_sdio`, and `ath`, which nothing loads: the build only goes into `ath/` through it. dwindle hands the driver its firmware from `/opt/ar6k`, which built in it would ask for before there was anyone to answer |
+| The panel | `mxc_epdc_fb`, likewise, for its waveform |
+| Touch | `cyttsp4_i2c`, `cyttsp4_core`, `cyttsp4_mt_b`: it takes the better part of a second to start, which as a module comes after USB, the way back in |
+| Ours | `dwindle_buffer` and `dwindle_kexec` |
+
+What's always there and costs nothing is built in instead: TUN and FUSE. The rest of what
+Amazon's config builds as modules is for other Kindles on the same board, Wario (the Voyage's
+light and proximity sensors, pressure buttons and haptics, another touchscreen), for the 3G
+models' modem (`mwan`, USB serial, PPP), or for looking into hardware (Cypress's touch tools,
+i.MX28's performance monitor, crypto's self-tests), and isn't built. Before this, the 35
+modules stock has too came out with the same imported and exported symbols as stock's, but for
+the panel's driver.
+
+A Kindle that had an earlier build keeps its modules in `/lib/modules/3.0.35-dwindle` until
+they're removed: `install` only adds.
 
 - **Wi-Fi** is `cfg80211`, `ath` and `ath6kl_sdio`, version 3.4.0.158 as on stock. Their
   source is in the kernel tree itself, in `compat-wireless/`, which the top `Makefile` builds
@@ -276,9 +296,6 @@ for the panel's driver.
   waveforms. So nothing loaded is built by anyone else, and the kernel isn't tainted.
 - **`extra/gadgetfs-replies.ko`** is the tree's own `gadgetfs.ko`, under the name it has for
   Amazon's kernel.
-- **`extra/zram.ko`** and `xvmalloc.ko` are built from `drivers/staging/zram` by themselves,
-  as this tree's Kconfig leaves staging out. Nothing loads them, or `tun.ko`, yet:
-  `insmod extra/xvmalloc.ko`, then `insmod extra/zram.ko`, from the shell.
 
 ### Booting it, and its command line
 

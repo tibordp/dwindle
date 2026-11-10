@@ -108,9 +108,12 @@ What there is is in [docs/architecture.md](docs/architecture.md#the-browser). St
   and a wake by a battery that's really low hasn't been seen: the gauge's other alerts share
   the interrupt and might wake it for nothing. Or, as stock does, a waking timer under some
   charge to look at the voltage. Not decided which.
-- **Swap in memory, and a VPN:** `zram.ko` and `tun.ko` are built and installed but nothing
-  loads them. zram wants a size, a swap header written and `swapon`, behind a setting; TUN
-  wants `/dev/net/tun` in a chroot's `/dev`.
+- **Swap in memory, and a VPN:** TUN is built into our kernel, and wants `/dev/net/tun` in a
+  chroot's `/dev`. zram isn't built any more: it's in `drivers/staging`, which this tree's
+  Kconfig leaves out, so `kernel-in-container.sh` would build its directory by itself again
+  (`make M=drivers/staging/zram CONFIG_ZRAM=m CONFIG_XVMALLOC=m`), and `xvmalloc.c` wants a
+  `MODULE_LICENSE`, without which loading it taints the kernel. Then it wants a size, a swap
+  header written and `swapon`, behind a setting.
 - **Waking sooner.** 0.92 s of a wake is the kernel resuming devices one after another: the
   eMMC 322 ms, then Wi-Fi's card and its firmware. `power/async` on the eMMC's devices would
   have them side by side. Not tried: what it could break is the order things suspend in.

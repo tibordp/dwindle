@@ -96,8 +96,6 @@ kexec() {
 }
 extra dwindle_buffer buffer
 extra dwindle_kexec kexec
-# zram, which is in the tree but not in its Kconfig: staging isn't. Its allocator comes with it.
-make M=drivers/staging/zram CONFIG_ZRAM=m CONFIG_XVMALLOC=m modules > /tmp/zram.log 2>&1 || { tail -30 /tmp/zram.log; exit 1; }
 
 # All of it laid out as on the Kindle's root, each module checked to be this kernel's.
 STAGE=/tmp/stage
@@ -108,7 +106,7 @@ find "$MODULES" -maxdepth 1 ! -type d -delete
 mkdir -p "$MODULES/extra" "$STAGE/boot"
 # The trackpad's, under the name it has for Amazon's kernel: here it's the tree's own.
 mv "$MODULES/kernel/drivers/usb/gadget/gadgetfs.ko" "$MODULES/extra/gadgetfs-replies.ko"
-for module in "/k/extra-$RELEASE/dwindle_buffer/dwindle_buffer.ko" "/k/extra-$RELEASE/dwindle_kexec/dwindle_kexec.ko" drivers/staging/zram/xvmalloc.ko drivers/staging/zram/zram.ko; do
+for module in "/k/extra-$RELEASE/dwindle_buffer/dwindle_buffer.ko" "/k/extra-$RELEASE/dwindle_kexec/dwindle_kexec.ko"; do
     arm-linux-gnueabi-strip --strip-debug -o "$MODULES/extra/$(basename "$module")" "$module"
 done
 find "$MODULES" -name '*.ko' | while read -r module; do
