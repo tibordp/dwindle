@@ -1,3 +1,12 @@
+GadgetFS answers IN control requests from a table given up front, and disables a gadget's
+endpoints when the computer goes away.
+
+Ours. Stock's controller driver, arcotg_udc, sends the status stage as soon as setup() returns,
+so an answer written later from userspace never goes out; and on unplugging it waits 15 s for
+the gadget to disable its endpoints. See "The GadgetFS patch" in modules/README.md.
+
+The one patch that's also built for Amazon's kernel, as a module (modules/build.sh).
+
 --- a/drivers/usb/gadget/inode.c
 +++ b/drivers/usb/gadget/inode.c
 @@ -79,6 +79,17 @@

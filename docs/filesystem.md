@@ -58,7 +58,7 @@ Read-only except where marked; *rw* means written inside
 | Path | Use |
 |---|---|
 | `/sbin/init` | the boot shim (`crates/shim` in this repo): boots a slot once if one is armed, else recovery |
-| `/boot/zImage` | our kernel, from `modules/build-kernel.sh`; *rw*: `install /boot/zImage`. Main kexecs into it at boot |
+| `/boot/zImage` | our kernel, from `modules/build-kernel.sh`; *rw*: `install /boot/zImage`. Main kexecs into it at boot, if its modules are there |
 | `/sbin/init.orig` | stock's init script, as it was found, for `scripts/kindle.sh uninstall`, until `clean` |
 | `/sbin/dwindle.main` | the main build; *rw*: `install` writes `.new` beside it and renames it over |
 | `/sbin/dwindle.recovery` | the recovery build; *rw*: `install recovery` |
@@ -69,7 +69,7 @@ Read-only except where marked; *rw* means written inside
 | `/etc/hosts`, `/etc/services`, `/etc/resolv.conf` | what musl reads; the last is a symlink into `/var/run` |
 | `/etc/version.txt` | not ours: Amazon's initramfs looks at it, for updates it seems |
 | `/PRE_GM_DEBUGGING_FEATURES_ENABLED__REMOVE_AT_GMC` | not ours: an empty, immutable file, from the jailbreak going by its date. With it there, Amazon's initramfs skips its downgrade checks on an update from p4 |
-| `/lib/modules/<release>/…` | kernel modules (`init_module` from memory); see below |
+| `/lib/modules/<release>/…` | kernel modules (`init_module` from memory); see below. `3.0.35-lab126` is Amazon's kernel's, as stock left it, with three of ours in `extra`; `3.0.35-dwindle` is our kernel's, all from `modules/build-kernel.sh` and put there by `modules/install.sh` |
 | `/lib/firmware/<name>` | firmware served to the kernel on request |
 | `/lib/firmware/dwindle/epdc.wrf.gz` | the E Ink waveform, preferred for EPDC requests |
 | `/opt/ar6k/target/AR6003/hw2.1.1/bin/AR6003_wfo_calfile.bin`, `fw-4.bin` | Wi-Fi calibration and firmware (stock's files); the driver asks for them by absolute path |
@@ -83,7 +83,8 @@ Kernel modules loaded, relative to `/lib/modules/<release>`:
   `kernel/drivers/usb/gadget/g_file_storage.ko` or
   `kernel/drivers/usb/gadget/g_serial.ko`, which makes `/dev/ttyGS0` for the shell
   (unloaded and reloaded around a sleep on USB power, and to change between them).
-- Display and touch: `extra/mxc_epdc_eink.ko`,
+- Display and touch: `extra/mxc_epdc_eink.ko`, on Amazon's kernel only, whose panel driver
+  needs it,
   `kernel/drivers/video/mxc/mxc_epdc_fb.ko`,
   `kernel/drivers/input/touchscreen/cyttsp4_{i2c,core,mt_b}.ko`.
 - Wi-Fi: `kernel/compat-wireless/net/wireless/cfg80211.ko`,

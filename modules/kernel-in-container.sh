@@ -1,35 +1,123 @@
-# The inside of modules/build-kernel.sh. A tree of its own, so that the modules' isn't touched.
+# The inside of modules/build-kernel.sh: dwindle's kernel and every module for it. A tree of
+# its own, so that the one modules for Amazon's kernel are built in isn't touched.
 set -e
-if [ ! -d /k/full ]; then
+RELEASE=3.0.35-dwindle
+VERMAGIC="$RELEASE preempt mod_unload ARMv7 p2v8"
+TREE=/k/dwindle
+JOBS=$(nproc)
+
+if [ ! -d "$TREE" ]; then
     echo "unpacking..."
-    mkdir /k/full
-    tar xzOf /archive.tar.gz gplrelease/linux-3.0.35.tar.gz | tar xz -C /k/full
+    mkdir "$TREE.new"
+    tar xzOf /archive.tar.gz gplrelease/linux-3.0.35.tar.gz | tar xz -C "$TREE.new"
+    mv "$TREE.new" "$TREE"
 fi
-cd /k/full
-# Perl since 5.22 refuses defined(@array); this changes nothing in what's built.
-sed -i 's/defined(@\(val\))/@\1/' kernel/timeconst.pl
-# setns() for the mount namespace, once: the tree stays between builds.
-grep -q mntns_operations fs/proc/namespaces.c || patch -p1 < /in/mntns-setns.patch
-# A UTS namespace's own kernel release, once.
-grep -q 'dwindle:' kernel/utsname_sysctl.c || patch -p1 < /in/uts-release.patch
-# /proc/meminfo as other kernels have it, with MemAvailable; getrandom(); and an entropy
-# estimate that reads don't spend. In this order, each once.
-grep -q 'dwindle: MemAvailable' fs/proc/meminfo.c || patch -p1 < /in/meminfo.patch
-grep -q 'SYSCALL_DEFINE3(getrandom' drivers/char/random.c || patch -p1 < /in/getrandom.patch
-grep -q "doesn't spend its estimate" drivers/char/random.c || patch -p1 < /in/entropy-no-debit.patch
+cd "$TREE"
+
+# Exactly the patches of the series, in its order. The tree stays between builds, with a copy
+# of what was applied to it, so a series that's changed is taken off again first, and only
+# what the patches touch is built again.
+APPLIED="$TREE/.dwindle-patches"
+WANTED=/tmp/wanted
+rm -rf "$WANTED"
+mkdir "$WANTED"
+grep -v '^#' /in/patches/series | grep . > "$WANTED/series"
+while read -r patch; do cp "/in/patches/$patch" "$WANTED/"; done < "$WANTED/series"
+if ! diff -r -q "$WANTED" "$APPLIED" > /dev/null 2>&1; then
+    if [ -d "$APPLIED" ]; then
+        tac "$APPLIED/series" | while read -r patch; do
+            patch -R -s -p1 < "$APPLIED/$patch" || { echo "$patch won't come off: remove $TREE from the dwindle-kernel volume" >&2; exit 1; }
+        done
+        rm -rf "$APPLIED"
+    fi
+    while read -r patch; do
+        patch -s -p1 < "$WANTED/$patch" || { echo "$patch doesn't apply" >&2; exit 1; }
+        echo "applied $patch"
+    done < "$WANTED/series"
+    cp -r "$WANTED" "$APPLIED"
+fi
+
 # Amazon's config, with ours over it: what's set in both is ours.
-grep -v -E "^(# )?($(grep -o -E 'CONFIG_[A-Z0-9_]+' /in/kernel.config | paste -sd '|'))[ =]" /in/config-3.0.35-lab126 > .config
-cat /in/kernel.config >> .config
+OURS=$(grep -o -E '^(# )?CONFIG_[A-Za-z0-9_]+' /in/kernel.config | sed 's/^# //' | sort -u)
+grep -v -E "^(# )?($(echo "$OURS" | paste -sd '|'))[ =]" /in/config-3.0.35-lab126 > .config.new
+cat /in/kernel.config >> .config.new
+cmp -s .config.new .config.asked || { cp .config.new .config; cp .config.new .config.asked; }
 yes "" | make oldconfig > /tmp/oldconfig.log 2>&1 || { tail -20 /tmp/oldconfig.log; exit 1; }
-for option in $(grep -o -E '^CONFIG_[A-Z0-9_]+=[^ ]*' /in/kernel.config); do
-    grep -q -x "$option" .config || { echo "$option didn't stay set" >&2; exit 1; }
+for option in $(grep -o -E '^CONFIG_[A-Za-z0-9_]+=.*' /in/kernel.config | tr ' ' '?'); do
+    grep -q -x "$(echo "$option" | tr '?' ' ')" .config || { echo "$option didn't stay set" >&2; exit 1; }
 done
+for option in $(grep -o -E '^# CONFIG_[A-Za-z0-9_]+ is not set' /in/kernel.config | cut -d' ' -f2); do
+    ! grep -q "^$option=" .config || { echo "$option is set, and shouldn't be" >&2; exit 1; }
+done
+
+# Every option that isn't as Amazon has it, to read beside what was built: what
+# modules/kernel.config asked for, and whatever oldconfig made of that.
+{
+    echo "# Every option of this kernel that isn't as in Amazon's config, as"
+    echo "# \"option: Amazon's -> ours\", with n for what's not set or not there."
+    awk '
+        FNR == 1 { file++ }
+        /^CONFIG_[A-Za-z0-9_]+=/ {
+            name = $0; sub(/=.*/, "", name)
+            value[file, name] = substr($0, length(name) + 2); names[name] = 1
+        }
+        END {
+            for (name in names) {
+                theirs = ((1, name) in value) ? value[1, name] : "n"
+                ours = ((2, name) in value) ? value[2, name] : "n"
+                if (theirs != ours) print name ": " theirs " -> " ours
+            }
+        }' /in/config-3.0.35-lab126 .config | sort
+} > /out/kernel.config.diff
+
 # How uname -v tells it's ours: "#1 PREEMPT dwindle <commit>".
 export KBUILD_BUILD_USER=dwindle KBUILD_BUILD_HOST=kindle KBUILD_BUILD_VERSION=1 KBUILD_BUILD_TIMESTAMP="dwindle $BUILD"
 # mkcompile_h keeps compile.h when only the version line differs, which would keep the first
 # build's commit there.
 rm -f include/generated/compile.h
 # Emulated make now and then loses track of a child; it carries on from where it was.
-for try in 1 2 3; do make -j"$(nproc)" zImage > /tmp/kernel.log 2>&1 && break; done || { tail -30 /tmp/kernel.log; exit 1; }
-cp arch/arm/boot/zImage /out/zImage
+for try in 1 2 3; do make -j"$JOBS" zImage modules > /tmp/kernel.log 2>&1 && break; done || { grep -B2 -A12 -E 'error|Error' /tmp/kernel.log | tail -60; exit 1; }
+[ "$(cat include/config/kernel.release)" = "$RELEASE" ] || { echo "the release is $(cat include/config/kernel.release), not $RELEASE" >&2; exit 1; }
+
+# Ours that aren't a change to anything, built for this kernel too.
+extra() {
+    dir="/k/extra-$RELEASE/$1"
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    shift
+    "$@"
+    make M="$dir" modules > "/tmp/$(basename "$dir").log" 2>&1 || { tail -30 "/tmp/$(basename "$dir").log"; exit 1; }
+}
+buffer() { cp /in/dwindle_buffer.c "$dir/"; echo 'obj-m := dwindle_buffer.o' > "$dir/Kbuild"; }
+kexec() {
+    cp /in/dwindle_kexec.c "$dir/kexec.c"
+    cp arch/arm/kernel/relocate_kernel.S "$dir/"
+    printf 'obj-m := dwindle_kexec.o\ndwindle_kexec-y := kexec.o relocate_kernel.o\n' > "$dir/Kbuild"
+}
+extra dwindle_buffer buffer
+extra dwindle_kexec kexec
+# zram, which is in the tree but not in its Kconfig: staging isn't. Its allocator comes with it.
+make M=drivers/staging/zram CONFIG_ZRAM=m CONFIG_XVMALLOC=m modules > /tmp/zram.log 2>&1 || { tail -30 /tmp/zram.log; exit 1; }
+
+# All of it laid out as on the Kindle's root, each module checked to be this kernel's.
+STAGE=/tmp/stage
+MODULES="$STAGE/lib/modules/$RELEASE"
+rm -rf "$STAGE"
+make modules_install INSTALL_MOD_PATH="$STAGE" INSTALL_MOD_STRIP=1 DEPMOD=true > /tmp/install.log 2>&1 || { tail -20 /tmp/install.log; exit 1; }
+find "$MODULES" -maxdepth 1 ! -type d -delete
+mkdir -p "$MODULES/extra" "$STAGE/boot"
+# The trackpad's, under the name it has for Amazon's kernel: here it's the tree's own.
+mv "$MODULES/kernel/drivers/usb/gadget/gadgetfs.ko" "$MODULES/extra/gadgetfs-replies.ko"
+for module in "/k/extra-$RELEASE/dwindle_buffer/dwindle_buffer.ko" "/k/extra-$RELEASE/dwindle_kexec/dwindle_kexec.ko" drivers/staging/zram/xvmalloc.ko drivers/staging/zram/zram.ko; do
+    arm-linux-gnueabi-strip --strip-debug -o "$MODULES/extra/$(basename "$module")" "$module"
+done
+find "$MODULES" -name '*.ko' | while read -r module; do
+    arm-linux-gnueabi-readelf -p .modinfo "$module" | grep -q "vermagic=$VERMAGIC" || { echo "$module doesn't have this kernel's vermagic" >&2; exit 1; }
+done
+cp arch/arm/boot/zImage "$STAGE/boot/zImage"
+rm -rf "/out/lib/modules/$RELEASE"
+mkdir -p /out/lib/modules /out/boot
+cp -r "$MODULES" /out/lib/modules/
+cp "$STAGE/boot/zImage" /out/boot/zImage
 strings vmlinux | grep -m1 'Linux version'
+echo "$(find "$MODULES" -name '*.ko' | wc -l) modules, vermagic $VERMAGIC"

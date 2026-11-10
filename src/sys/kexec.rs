@@ -13,6 +13,9 @@ const MODULE: &str = "extra/dwindle_kexec.ko";
 pub const KERNEL: &str = "/boot/zImage";
 /// What `uname -v` has in it on ours, as its build says: "#1 PREEMPT dwindle <commit>".
 pub const OURS: &str = "dwindle";
+/// Where our kernel's modules are. It loads none of Amazon's, so without them it would come
+/// up with no USB, no Wi-Fi and no panel.
+const MODULES: &str = "/lib/modules/3.0.35-dwindle";
 const DEVICE: &str = "dwindle-kexec";
 
 /// `struct dwindle_kexec_load`, in `modules/dwindle_kexec.c`.
@@ -78,6 +81,9 @@ pub fn into_ours() {
         Ok(image) => image,
         Err(e) => return log!("kexec: {KERNEL}: {e}; staying on this kernel"),
     };
+    if !std::path::Path::new(MODULES).exists() {
+        return log!("kexec: {MODULES} isn't there, so {KERNEL} would have no modules; staying on this kernel");
+    }
     let exe = std::env::current_exe().ok();
     let slot = exe.as_ref().and_then(|p| p.to_str()?.strip_prefix("/sbin/dwindle.").map(str::to_owned)).unwrap_or_else(|| sys::MAIN_SLOT.to_owned());
     let cmdline = command_line(&cmdline, &slot);

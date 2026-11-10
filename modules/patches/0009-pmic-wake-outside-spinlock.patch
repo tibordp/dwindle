@@ -1,0 +1,100 @@
+The PMIC's interrupt chips pass a wakeup on outside the interrupt's spinlock.
+
+Ours. Both chips' irq_set_wake, which the core calls with the interrupt's spinlock held, told
+the interrupt above, or the device, at once: that takes a mutex, allocates and writes over I2C
+("BUG: scheduling while atomic"). Stock never gets there, as Wario's board leaves the
+charger's wakeup off. Now irq_set_wake only notes it, and irq_bus_sync_unlock, which runs
+after the spinlock is let go, passes it on. With it, the charger's power/wakeup can be turned
+on, for the battery's low and critical interrupts to wake a sleeping Kindle.
+
+--- a/drivers/mfd/max77696-topsys.c	2023-06-21 09:25:20
++++ b/drivers/mfd/max77696-topsys.c	2026-11-10 12:09:13
+@@ -88,6 +88,7 @@
+ 	u8                    irq_unmask_new;
+ 	u8                    irq_unmask_curr;
+ 	u8                    irq_wakeup_bitmap;
++	bool                  top_irq_wake; /* dwindle: whether top_irq wakes, as last told */
+ 	struct mutex          lock;
+ };
+ 
+@@ -231,6 +232,18 @@
+ 	me->irq_unmask_curr = me->irq_unmask_new;
+ 
+ out:
++	/*
++	 * dwindle: the interrupt above is told here whether to wake, not in
++	 * irq_set_wake, which the core calls with this interrupt's spinlock held:
++	 * telling it takes a mutex and writes over I2C ("BUG: scheduling while atomic").
++	 */
++	if (me->top_irq_wake != (me->irq_wakeup_bitmap != 0)) {
++		me->top_irq_wake = (me->irq_wakeup_bitmap != 0);
++		if (me->top_irq_wake)
++			enable_irq_wake(me->top_irq);
++		else
++			disable_irq_wake(me->top_irq);
++	}
+ 	__unlock(me);
+ }
+ 
+@@ -252,16 +265,11 @@
+ 	struct max77696_topsys *me = irq_data_get_irq_chip_data(data);
+ 	u8 irq_bit = (u8)(1 << (data->irq - me->irq_base + 1));
+ 
++	/* dwindle: only noted here; max77696_topsys_irq_bus_sync_unlock acts on it. */
+ 	if (on) {
+-		if (unlikely(!me->irq_wakeup_bitmap)) {
+-			enable_irq_wake(me->top_irq);
+-		}
+ 		me->irq_wakeup_bitmap |=  irq_bit;
+ 	} else {
+ 		me->irq_wakeup_bitmap &= ~irq_bit;
+-		if (unlikely(!me->irq_wakeup_bitmap)) {
+-			disable_irq_wake(me->top_irq);
+-		}
+ 	}
+ 
+ 	return 0;
+--- a/drivers/mfd/max77696-irq.c
++++ b/drivers/mfd/max77696-irq.c
+@@ -122,6 +122,7 @@
+     u8                    grp_unmask_curr[NR_ROOT_GRP]; /* backup of current unmask value */
+ 
+     unsigned long         wakeup_bitmap[BITS_TO_LONGS(NR_ROOT_IRQ)];
++    bool                  dev_wakeup; /* dwindle: whether the device wakes, as last told */
+     struct mutex          lock;
+ };
+ 
+@@ -288,6 +289,15 @@
+         max77696_irq_write_root_mask(me, i, 0);
+     }
+ 
++    /*
++     * dwindle: the device's wakeup is set here, not in irq_set_wake, which the core
++     * calls with the interrupt's spinlock held: setting it allocates, and can wait.
++     */
++    if (me->dev_wakeup != !bitmap_empty(me->wakeup_bitmap, NR_ROOT_IRQ)) {
++        me->dev_wakeup = !bitmap_empty(me->wakeup_bitmap, NR_ROOT_IRQ);
++        device_set_wakeup_enable(me->dev, me->dev_wakeup);
++    }
++
+ 	__unlock(me);
+ }
+ 
+@@ -308,16 +318,11 @@
+     struct max77696_irq *me = irq_data_get_irq_chip_data(data);
+     unsigned int irq = data->irq - me->chip->irq_base;
+ 
++    /* dwindle: only noted here; max77696_irq_bus_sync_unlock acts on it. */
+     if (on) {
+-        if (unlikely(bitmap_empty(me->wakeup_bitmap, NR_ROOT_IRQ))) {
+-            device_set_wakeup_enable(me->dev, 1);
+-        }
+         set_bit  (irq, me->wakeup_bitmap);
+     } else {
+         clear_bit(irq, me->wakeup_bitmap);
+-        if (unlikely(bitmap_empty(me->wakeup_bitmap, NR_ROOT_IRQ))) {
+-            device_set_wakeup_enable(me->dev, 0);
+-        }
+     }
+ 
+     return 0;

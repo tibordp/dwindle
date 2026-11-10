@@ -1,0 +1,29 @@
+The serial port's RTS interrupt only for a port that has the line.
+
+Ours. imx_startup enabled it for every port. The console's (ttymxc0) has no RTS/CTS in its
+platform data, and with nothing soldered on its pin floats: about 60 interrupts a second while
+idle, three times the timer's, with no byte received. It's turned off as well as not turned
+on: Amazon's kernel, which kexecs into this one, leaves it on, and a console's port isn't
+reset when it's opened.
+
+--- a/drivers/tty/serial/imx.c	2023-06-21 09:25:21
++++ b/drivers/tty/serial/imx.c	2026-11-10 12:27:56
+@@ -1079,7 +1079,17 @@
+ 	writel(USR1_RTSD, sport->port.membase + USR1);
+ 
+ 	temp = readl(sport->port.membase + UCR1);
+-	temp |= UCR1_RRDYEN | UCR1_RTSDEN | UCR1_UARTEN;
++	temp |= UCR1_RRDYEN | UCR1_UARTEN;
++	/*
++	 * dwindle: the RTS line's interrupt only for a port that has the line. The
++	 * console's doesn't, and its pin floats: about 60 interrupts a second, with
++	 * nothing connected. Taken off, too, as the kernel that kexec'd into this one
++	 * leaves it on, and nothing resets a console's port.
++	 */
++	if (sport->have_rtscts)
++		temp |= UCR1_RTSDEN;
++	else
++		temp &= ~UCR1_RTSDEN;
+ 	if (sport->enable_dma) {
+ 		temp |= UCR1_RDMAEN | UCR1_TDMAEN;
+ 		/* ICD,await 4 idle frames also enable AGING Timer */

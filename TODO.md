@@ -101,6 +101,24 @@ What there is is in [docs/architecture.md](docs/architecture.md#the-browser). St
 ## The kernel
 
 - **More IPv6:** name servers from router advertisements (RDNSS), for a network with no IPv4.
+  The kernel already hands those options to whoever listens on netlink (`RTNLGRP_ND_USEROPT`),
+  so it's all in PID 1.
+- **A battery at its last, asleep.** Our kernel can now have the PMIC's low and critical
+  battery interrupts wake it (`max77696-charger.0/power/wakeup`), but nothing turns that on,
+  and a wake by a battery that's really low hasn't been seen: the gauge's other alerts share
+  the interrupt and might wake it for nothing. Or, as stock does, a waking timer under some
+  charge to look at the voltage. Not decided which.
+- **Swap in memory, and a VPN:** `zram.ko` and `tun.ko` are built and installed but nothing
+  loads them. zram wants a size, a swap header written and `swapon`, behind a setting; TUN
+  wants `/dev/net/tun` in a chroot's `/dev`.
+- **Waking sooner.** 0.92 s of a wake is the kernel resuming devices one after another: the
+  eMMC 322 ms, then Wi-Fi's card and its firmware. `power/async` on the eMMC's devices would
+  have them side by side. Not tried: what it could break is the order things suspend in.
+- **Telling a kernel from its modules.** Both are `3.0.35-dwindle` whatever the build, so
+  modules left from an earlier build load. The build's commit, which `uname -v` has, could be
+  kept beside the modules and compared at boot.
+- **Saying that the last boot was a panic**, where it's seen: in recovery, from
+  `/proc/printkbuf`. Recovery is frozen for now.
 - **Addresses without the MAC in them:** the global address is EUI-64, so every server reached
   sees the Wi-Fi MAC, on every network. Kept for now for being simple and predictable. If it's
   done, stable per-network addresses (RFC 7217) made by dwindle, as 3.0 has no

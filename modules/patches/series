@@ -1,0 +1,21 @@
+# What dwindle's kernel changes in Amazon's source, in the order it's applied. Each patch says
+# at its top what it does, why, and where it's from. modules/build-kernel.sh applies exactly
+# these to a tree that otherwise is Amazon's tarball.
+
+# To build it at all.
+0000-timeconst-perl.patch
+
+# What stock doesn't have.
+0001-gadgetfs-replies.patch
+0002-mntns-setns.patch
+0003-uts-release.patch
+
+# To look like the kernels software expects.
+0004-meminfo.patch
+0005-getrandom.patch
+0006-entropy-no-debit.patch
+
+# Fixes to Amazon's code.
+0007-no-tcpreset.patch
+0008-uart-rts-interrupt.patch
+0009-pmic-wake-outside-spinlock.patch

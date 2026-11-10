@@ -1,3 +1,10 @@
+What's drawn from the input pool doesn't spend its entropy estimate.
+
+As 5.18 has it. On 3.0, which mixes in few interrupts, every read of /dev/urandom lowered the
+estimate, so /dev/random blocked and the estimate looked low to anything that asked
+(RNDGETENTCNT). The output pools still run down, so they go on reseeding from the input pool.
+Applies after 0005.
+
 --- c/drivers/char/random.c	2026-11-08 21:23:48
 +++ d/drivers/char/random.c	2026-11-08 21:23:57
 @@ -795,7 +795,15 @@

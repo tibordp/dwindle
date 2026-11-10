@@ -1,3 +1,10 @@
+/proc/meminfo without Amazon's additions, and with MemAvailable.
+
+Amazon added lines that aren't "Key: number", which break parsers of it (rustup's, psutil's),
+after a walk over every page of memory on each read. MemAvailable is as 3.14 added it
+(34e431b0ae39): free memory, and what of the page cache and reclaimable slab can be had back,
+short of the low watermarks.
+
 --- a/fs/proc/meminfo.c	2026-11-08 21:22:30
 +++ b/fs/proc/meminfo.c	2026-11-08 21:23:10
 @@ -61,53 +61,10 @@

@@ -1,3 +1,9 @@
+A UTS namespace's own kernel release: /proc/sys/kernel/osrelease is writable in any UTS
+namespace but the kernel's own.
+
+Ours; nothing upstream has it. For a chroot to report another release to software that checks
+it: Debian's libc6 package refuses to install on anything before 3.2, though its glibc runs.
+
 --- a/kernel/utsname_sysctl.c	2026-11-08 20:18:00
 +++ b/kernel/utsname_sysctl.c	2026-11-08 20:18:00
 @@ -47,6 +47,11 @@

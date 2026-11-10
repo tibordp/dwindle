@@ -115,11 +115,14 @@ These are the decisions the rest follows from. Change one knowingly.
 
 **Our kernel** is Amazon's, built from their tarball with IPv6, cgroups v1 (the freezer and CPU
 accounting), `setns` for mount namespaces, UTS namespaces whose kernel release can be set,
-a standard `/proc/meminfo` with `MemAvailable`, `getrandom()`, and an entropy estimate that
-reading doesn't spend (`modules/kernel.config` and the patches there),
-and no initramfs, and booted from theirs through our `dwindle_kexec` module (see
-[modules/README.md](../modules/README.md)). Main does that first, unless `uname -v` says it's
-already running on ours, or this boot came from a kexec already (`init=` on the command line).
+a standard `/proc/meminfo` with `MemAvailable`, `getrandom()`, an entropy estimate that
+reading doesn't spend, and a few fixes to Amazon's code (`modules/kernel.config` and
+`modules/patches/series`), and no initramfs. Its release is `3.0.35-dwindle`, and every module
+it loads is built with it, Wi-Fi's and the panel's included, in `/lib/modules/3.0.35-dwindle`:
+none of Amazon's, which it would refuse. It's booted from theirs through our `dwindle_kexec`
+module (see [modules/README.md](../modules/README.md)). Main does that first, unless `uname -v`
+says it's already running on ours, or this boot came from a kexec already (`init=` on the
+command line), or its modules aren't there.
 Recovery never does: it stays on Amazon's kernel, with IPv4 only. Should ours not come up, the
 next boot goes through U-Boot and the shim into recovery, as when a slot dies.
 
@@ -335,9 +338,9 @@ else on the screen, which stays there. It isn't armed, so the next boot is recov
 that only reads empty can't keep main from coming up forever. Recovery does the same. Plugging a
 charger into a Kindle that's off turns it on, so that's into recovery too. Asleep, nothing sees
 it: the PMIC's battery interrupts don't wake the system, as Wario's board leaves its charger
-device's wakeup off, and turning that on has Amazon's driver sleep with a lock held (`BUG:
-scheduling while atomic` at every suspend). So a Kindle asleep sleeps until the PMIC cuts the
-power.
+device's wakeup off. On Amazon's kernel, turning that on has their driver sleep with a lock
+held (`BUG: scheduling while atomic` at every suspend); ours has that fixed, but nothing turns
+it on yet. So a Kindle asleep sleeps until the PMIC cuts the power.
 
 ## Notices and settings
 
@@ -981,7 +984,7 @@ and a notice.
 | The panel or the UI fails | logged, not retried, and SSH still works |
 | PID 1 panics | the hook logs, saves settings and the kernel log, and reboots, into recovery unless something armed a slot since boot |
 | PID 1 hangs | a long hold of the power button resets the hardware; or the dead-man timer, if started with one |
-| The kernel panics | it reboots in 10 s, into recovery |
+| The kernel panics | it reboots in 10 s, into recovery, where `cat /proc/printkbuf` has its log, the panic included, until the next reboot |
 | A bad build | the next reboot is recovery, as the slot file went before it ran |
 | Recovery won't run | it reboots forever, with only a serial adapter out: why recovery changes so rarely |
 
@@ -1049,7 +1052,6 @@ Things that are the way they are for now, and aren't obvious from the rest:
 - **Some things are there to exercise this.** Widgets keeps a given file open and has a Crash
   button, and the `.demo` kind gives the chooser something to choose between.
 - **Recovery has none of this**, by design: its apps are all in PID 1.
-- **Wi-Fi's modules are Amazon's, on our kernel too.** `compat-wireless` isn't in their tarball, so
-  `cfg80211` and `ath6kl_sdio` can't be rebuilt. They work with ours as what IPv6 changes in the
-  structures they reach into comes after what they use. A change to the kernel's config that moved
-  something they do use would break Wi-Fi, and only show it on a device.
+- **A kernel and its modules go together.** Nothing checks a module against the kernel but its
+  release, so one from an earlier build of ours loads into a later one whose config moved a
+  structure it uses, and misbehaves. `modules/install.sh` puts both there.

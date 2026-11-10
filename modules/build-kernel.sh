@@ -1,6 +1,9 @@
 #!/bin/sh
-# Builds dwindle's kernel, Amazon's with modules/kernel.config over their config, in Docker.
-# See modules/README.md. It's left in kernel/out/zImage.
+# Builds dwindle's kernel and every module for it, in Docker: Amazon's source with
+# modules/patches/series applied and modules/kernel.config over their config. See
+# modules/README.md. It's left in kernel/out as it goes on the Kindle's root: boot/zImage and
+# lib/modules/3.0.35-dwindle, with kernel.config.diff beside them, every option that came out
+# different from Amazon's.
 set -e
 cd "$(dirname "$0")/.."
 ARCHIVE=Kindle_src_5.16.2.1.1_4097470002.tar.gz
@@ -20,4 +23,4 @@ docker run --rm \
     -v "$PWD/kernel/out":/out \
     dwindle-kernel-build \
     sh /in/kernel-in-container.sh
-echo "built kernel/out/zImage, $(wc -c < kernel/out/zImage) bytes"
+echo "built kernel/out/boot/zImage, $(wc -c < kernel/out/boot/zImage) bytes, and kernel/out/lib/modules/3.0.35-dwindle"

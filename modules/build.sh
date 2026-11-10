@@ -1,8 +1,9 @@
 #!/bin/sh
-# Builds the kernel modules dwindle needs that stock doesn't have, in Docker, from
-# Amazon's source in kernel/. See modules/README.md. A named volume keeps the unpacked
+# Builds the modules of ours that Amazon's own kernel loads, in Docker, from Amazon's source
+# in kernel/: the ones for dwindle's kernel come with it, from modules/build-kernel.sh. See
+# modules/README.md. A named volume keeps the unpacked
 # tree between runs, as a Mac's filesystem can't hold it: the kernel's has names that
-# differ only in case. What's built goes in kernel/out.
+# differ only in case. What's built goes in kernel/out/lib/modules/3.0.35-lab126.
 set -e
 cd "$(dirname "$0")/.."
 ARCHIVE=Kindle_src_5.16.2.1.1_4097470002.tar.gz

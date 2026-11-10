@@ -1,0 +1,15 @@
+kernel/timeconst.pl runs on a Perl newer than 5.22, which refuses defined(@array).
+
+As upstream fixed it ("timeconst.pl: Eliminate Perl warning"). It changes nothing in what's built.
+
+--- a/kernel/timeconst.pl	2023-06-21 09:25:23
++++ b/kernel/timeconst.pl	2026-11-10 12:10:33
+@@ -370,7 +370,7 @@
+ 	}
+ 
+ 	@val = @{$canned_values{$hz}};
+-	if (!defined(@val)) {
++	if (!@val) {
+ 		@val = compute_values($hz);
+ 	}
+ 	output($hz, @val);

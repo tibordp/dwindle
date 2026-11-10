@@ -1,7 +1,9 @@
-setns() for the mount namespace, from 3.8's 8823c079 ("vfs: Add setns support for the mount
-namespace"), for 3.0: /proc/PID/ns/mnt, which setns() takes. 3.0 has the syscall and the
-directory already, with entries only for the namespaces our config leaves out. There's no user
-namespace to check against, and the namespace's root is a vfsmount.
+setns() for the mount namespace: /proc/PID/ns/mnt, which setns() takes.
+
+From 3.8's 8823c079 ("vfs: Add setns support for the mount namespace"), for 3.0, which has the
+syscall and the directory already, with entries only for the namespaces our config leaves out.
+There's no user namespace to check against, and the namespace's root is a vfsmount. It changes
+no structure.
 
 diff -ru a/fs/namespace.c b/fs/namespace.c
 --- a/fs/namespace.c

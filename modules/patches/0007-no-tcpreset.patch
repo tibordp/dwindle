@@ -1,0 +1,31 @@
+/proc/tcpreset isn't made.
+
+Ours. Lab126's tcp_proc_register made it once per address family, so with IPv6 it was
+registered twice, with a warning and a backtrace at every boot. Writing to it resets every TCP
+connection, and it was writable by any user. Nothing of dwindle's uses it.
+
+--- a/net/ipv4/tcp_ipv4.c	2023-06-21 09:25:23
++++ b/net/ipv4/tcp_ipv4.c	2026-11-10 12:09:13
+@@ -2511,7 +2511,12 @@
+ 	if (!p)
+ 		rc = -ENOMEM;
+ 
+-#if defined(CONFIG_LAB126)
++	/*
++	 * dwindle: /proc/tcpreset isn't made. Lab126 made it here, once per address
++	 * family, so with IPv6 it was registered twice, with a warning and a backtrace at
++	 * every boot. Writing to it resets every TCP connection, and any user could.
++	 */
++#if 0
+         proc_tcpreset = create_proc_entry(N_PROC_TCPRESET, S_IWUGO, NULL);
+         if (proc_tcpreset != NULL) {
+             proc_tcpreset->data = NULL;
+@@ -2527,7 +2532,7 @@
+ void tcp_proc_unregister(struct net *net, struct tcp_seq_afinfo *afinfo)
+ {
+ 	proc_net_remove(net, afinfo->name);
+-#if defined(CONFIG_LAB126)
++#if 0	/* dwindle: nor taken away, see tcp_proc_register */
+              if (proc_tcpreset != NULL) {
+                  remove_proc_entry(N_PROC_TCPRESET, NULL);
+                  proc_tcpreset = NULL;

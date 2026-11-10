@@ -1251,8 +1251,10 @@ async fn wifi_command(args: &[&str], stdin: &[u8]) -> Output {
 }
 
 fn install(target: &str, image: &[u8]) -> Output {
-    // A 32-bit little-endian ARM ELF executable, or an ARM zImage, whose magic is 0x24 in.
-    let elf_ok = image.len() > 4096
+    // A 32-bit little-endian ARM ELF file, or an ARM zImage, whose magic is 0x24 in. A
+    // kernel module, which is a relocatable one (type 1), can be small.
+    let module = image.len() > 52 && u16::from_le_bytes([image[16], image[17]]) == 1;
+    let elf_ok = (image.len() > 4096 || module)
         && image.starts_with(b"\x7fELF")
         && image[4] == 1
         && image[5] == 1

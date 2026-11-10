@@ -1,6 +1,7 @@
-# The inside of modules/build.sh.
+# The inside of modules/build.sh: the modules of ours that Amazon's own kernel loads.
 set -e
-VERMAGIC="3.0.35-lab126 preempt mod_unload ARMv7 p2v8"
+RELEASE=3.0.35-lab126
+VERMAGIC="$RELEASE preempt mod_unload ARMv7 p2v8"
 JOBS=$(nproc)
 
 if [ ! -d /k/linux ]; then
@@ -14,7 +15,7 @@ cd /k/linux
 INODE=drivers/usb/gadget/inode.c
 [ -e "$INODE.orig" ] || cp "$INODE" "$INODE.orig"
 cp "$INODE.orig" "$INODE"
-patch -s -p1 < /in/gadgetfs-replies.patch
+patch -s -p1 < /in/patches/0001-gadgetfs-replies.patch
 
 # The running kernel's config, but for what's wanted here. oldconfig also drops what
 # Amazon left out of the source, like CONFIG_FB_MXC_EINK_REAGL, which no module here uses.
@@ -42,15 +43,17 @@ printf 'obj-m := dwindle_kexec.o\ndwindle_kexec-y := kexec.o relocate_kernel.o\n
 make M="$KEXEC" KBUILD_MODPOST_WARN=1 modules > /tmp/kexec.log 2>&1 || { tail -30 /tmp/kexec.log; exit 1; }
 grep -iE 'warning' /tmp/kexec.log || true
 
-# What's built, and what it's called in kernel/out.
+# What's built, where it goes on the Kindle's root.
+OUT="/out/lib/modules/$RELEASE/extra"
+mkdir -p "$OUT"
 deliver() {
     arm-linux-gnueabi-readelf -p .modinfo "$1" | grep -q "vermagic=$VERMAGIC" || {
         echo "$1 doesn't have the running kernel's vermagic:" >&2
         arm-linux-gnueabi-readelf -p .modinfo "$1" >&2
         exit 1
     }
-    arm-linux-gnueabi-strip --strip-debug -o "/out/$2" "$1"
-    echo "built kernel/out/$2: vermagic $VERMAGIC"
+    arm-linux-gnueabi-strip --strip-debug -o "$OUT/$2" "$1"
+    echo "built kernel/out/lib/modules/$RELEASE/extra/$2: vermagic $VERMAGIC"
 }
 deliver drivers/usb/gadget/gadgetfs.ko gadgetfs-replies.ko
 deliver "$BUFFER/dwindle_buffer.ko" dwindle_buffer.ko

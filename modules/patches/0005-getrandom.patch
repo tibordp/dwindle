@@ -1,3 +1,9 @@
+The getrandom() syscall, as number 384.
+
+From 3.17's c6e9d6f38894, with 5.6's GRND_INSECURE. It waits only until the input pool has
+first been credited 128 bits, which dwindle's seed sees to early in a boot. Syscalls 376 to
+383, which other kernels have in between, say ENOSYS.
+
 diff -ru b/arch/arm/include/asm/unistd.h c/arch/arm/include/asm/unistd.h
 --- b/arch/arm/include/asm/unistd.h	2026-11-08 21:22:44
 +++ c/arch/arm/include/asm/unistd.h	2026-11-08 21:23:48

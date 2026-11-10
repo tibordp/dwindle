@@ -26,12 +26,16 @@ const SSH_PORT: u16 = 22;
 
 /// Display and touch modules, in load order.
 const MODULES: &[&str] = &[
-    "extra/mxc_epdc_eink.ko",
+    EINK,
     "kernel/drivers/video/mxc/mxc_epdc_fb.ko",
     "kernel/drivers/input/touchscreen/cyttsp4_i2c.ko",
     "kernel/drivers/input/touchscreen/cyttsp4_core.ko",
     "kernel/drivers/input/touchscreen/cyttsp4_mt_b.ko",
 ];
+
+/// Amazon's own, which their panel driver needs to load. Ours is built without what it's for,
+/// their gentler waveforms, so our kernel's modules have none.
+const EINK: &str = "extra/mxc_epdc_eink.ko";
 
 struct Args {
     /// Off unless asked for: a hung boot is recovered with the power button.
@@ -147,6 +151,9 @@ fn modules() -> PathBuf {
 fn bring_up_panel() -> io::Result<()> {
     let modules = modules();
     for name in MODULES {
+        if *name == EINK && !modules.join(name).exists() {
+            continue;
+        }
         match sys::load_module(&modules.join(name), "") {
             Ok(()) => log!("module {name}: loaded"),
             Err(e) => log!("module {name}: {e}"),
@@ -209,7 +216,9 @@ fn boot() {
     sys::kexec::into_ours();
 
     #[cfg(feature = "persistence")]
-    match sys::mount("/dev/mmcblk0p3", "/var/local", "ext3", libc::MS_NOATIME, None) {
+    // Ordered, which our kernel defaults to and Amazon's doesn't: with theirs, writeback, a
+    // file written just before a reset can hold what its blocks had before.
+    match sys::mount("/dev/mmcblk0p3", "/var/local", "ext3", libc::MS_NOATIME, Some("data=ordered")) {
         Ok(()) => {
             let _ = std::fs::create_dir_all(LOG_DIR);
             // Keys and settings are in there, and an app has no business in any of it.
