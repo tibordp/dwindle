@@ -789,7 +789,10 @@ and hangs it up, as the app ending does. The app gathers what a program writes f
 feeds it to `dwindle-term`'s `Term` (`xterm-256color`, with what its terminfo promises but
 wide characters and mouse reporting), and shows it with the grid widget, which draws again only
 the rows that changed and marks them as feedback, and resizes the pty as it fits above the
-keyboard.
+keyboard. Two fingers going apart or together on a session make the text a size bigger or
+smaller once they lift, from 16 to 48 pixels per em, for every session; the size is kept in
+`/terminal/face`. The pty is resized to match, so a program redraws at the new width, but lines
+already written aren't wrapped again.
 
 Root in a chroot is the Kindle's root, with every capability: what keeps it in there is only
 that its namespace holds nothing else. There's no PID namespace, so a chroot sees every process.

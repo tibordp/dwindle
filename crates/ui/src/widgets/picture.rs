@@ -24,8 +24,11 @@ pub enum PictureGesture {
     Pinch { apart: bool, at: Point },
 }
 
+/// What fingers do on something, judged once they've all lifted: a tap, a drag, or two
+/// fingers going apart or together. For a widget with gestures of its own, it says too
+/// whether two fingers have been down, so that it can leave them be.
 #[derive(Default)]
-struct Touches {
+pub struct Touches {
     /// Where each started, and where it is, while it's down.
     fingers: Vec<(Finger, Point, Point)>,
     /// How far apart two fingers were at the start and are, and where between them.
@@ -41,7 +44,8 @@ fn apart(a: Point, b: Point) -> f32 {
 }
 
 impl Touches {
-    fn touch(&mut self, finger: Finger, at: Point, phase: TouchPhase) -> Option<PictureGesture> {
+    /// What `finger` did, and what that made of the gesture, once the last finger lifts.
+    pub fn touch(&mut self, finger: Finger, at: Point, phase: TouchPhase) -> Option<PictureGesture> {
         match phase {
             TouchPhase::Down => {
                 if self.fingers.is_empty() {
@@ -100,7 +104,12 @@ impl Touches {
         Some(if x.abs() <= WOBBLE && y.abs() <= WOBBLE { PictureGesture::Tap(end) } else { PictureGesture::Drag { x, y } })
     }
 
-    fn cancel(&mut self, finger: Finger) {
+    /// The most fingers that have been down at once, since the first came down.
+    pub fn most(&self) -> usize {
+        self.most
+    }
+
+    pub fn cancel(&mut self, finger: Finger) {
         self.fingers.retain(|(f, ..)| *f != finger);
         self.spoilt = true;
     }

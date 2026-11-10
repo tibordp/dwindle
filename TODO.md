@@ -73,9 +73,11 @@ and dwindle's prompt, over the terminal keyboard. Still to come, portrait only t
   Terminal makes a new one from an archive.
 - **More distros to make one from**, Debian's among them, which have no ready root filesystem
   for armv7 as Alpine has.
-- **Its settings:** font size, scrollback length, black and white only for the fastest
-  refreshes (the grid has it, nothing sets it), and which chroot a new tab opens in. Font size
-  by pinching too.
+- **The Terminal's settings:** scrollback length, black and white only for the fastest
+  refreshes (the grid has it, nothing sets it), and which chroot a new tab opens in. The text
+  size is set by pinching.
+- **Wrapping lines again** when the terminal gets narrower or wider, for what's already been
+  written outside full-screen programs; for now they're cut.
 - **Mouse reporting,** so that a tap is a click in `htop` or `mc`.
 - **Wide characters** taking two cells, and italic slanted.
 - **The bell,** shown on its tab.

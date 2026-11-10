@@ -5,7 +5,8 @@
 //! changed, marking them as feedback, so what a program writes goes out as fast updates
 //! that are cleaned up once the screen is still. It sizes itself above whatever covers the
 //! bottom of the screen and resizes the terminal to match, so it goes at the bottom.
-//! Dragging turns pages of the scrollback; a long press offers Paste.
+//! Dragging turns pages of the scrollback; a long press offers Paste; two fingers going
+//! apart or together ask for a bigger or smaller face, once they've lifted.
 
 use std::any::Any;
 use std::sync::{Arc, Mutex};
@@ -17,6 +18,7 @@ use dwindle_ui::surface::{Grey, Surface};
 use dwindle_ui::text::Cell as CellSize;
 use dwindle_ui::theme;
 use dwindle_ui::widget::{Constraints, Event, EventCx, LayoutCx, MenuKind, PaintCx, Size, Status, Tree, Widget, for_me};
+use dwindle_ui::widgets::{PictureGesture, Touches};
 
 use crate::keys;
 use crate::screen::{Attrs, Cell, Colour, Term};
@@ -29,17 +31,23 @@ pub struct Grid<M> {
     size: f32,
     monochrome: bool,
     on_input: fn(Vec<u8>) -> M,
+    on_zoom: Option<fn(bool) -> M>,
 }
 
 /// The terminal `term`, in a monospace face of `size` pixels per em. What's typed on it
 /// goes out through `on_input`.
 pub fn grid<M>(term: Arc<Mutex<Term>>, on_input: fn(Vec<u8>) -> M) -> Grid<M> {
-    Grid { term, size: 25.0, monochrome: false, on_input }
+    Grid { term, size: 25.0, monochrome: false, on_input, on_zoom: None }
 }
 
 impl<M> Grid<M> {
     pub fn size(self, size: f32) -> Grid<M> {
         Grid { size, ..self }
+    }
+
+    /// Two fingers going apart (`true`) or together send this, once they've lifted.
+    pub fn on_zoom(self, f: fn(bool) -> M) -> Grid<M> {
+        Grid { on_zoom: Some(f), ..self }
     }
 
     /// Black and white only: every refresh can be the fast kind.
@@ -74,6 +82,8 @@ struct State {
     back: usize,
     /// The finger down, where it came down, and whether it's still a press.
     finger: Option<(Finger, Point, bool)>,
+    /// Every finger, for two going apart or together.
+    touches: Touches,
 }
 
 impl<M: 'static> Widget<M> for Grid<M> {
@@ -169,6 +179,23 @@ impl<M: 'static> Widget<M> for Grid<M> {
         let rows = tree.state::<State>().rows.len();
         let cell = tree.state::<State>().cell;
         let s: &mut State = tree.state_mut();
+        // Two fingers are a pinch, not a press, a page turned or a paste.
+        if let Event::Touch(t) = event {
+            let gesture = s.touches.touch(t.finger, t.at, t.phase);
+            if s.touches.most() >= 2 {
+                s.finger = None;
+                if t.phase == TouchPhase::Down {
+                    cx.capture(t.finger);
+                }
+                if let (Some(PictureGesture::Pinch { apart, .. }), Some(f)) = (gesture, self.on_zoom) {
+                    cx.publish(f(apart));
+                }
+                return Status::Handled;
+            }
+        }
+        if let Event::Cancel(finger) = event {
+            s.touches.cancel(*finger);
+        }
         match event {
             Event::Touch(Touch { finger, at, phase: TouchPhase::Down }) => {
                 cx.capture(*finger);
@@ -349,4 +376,44 @@ mod tests {
         assert!(fg > 200 && bg < 64);
         assert_eq!(greys(&Attrs { inverse: true, ..plain }, true), (255, 0));
     }
+
+    #[test]
+    fn two_fingers_ask_for_a_bigger_or_smaller_face_and_turn_no_page() {
+        use dwindle_ui::runtime::Ui;
+
+        #[derive(Clone, Debug, PartialEq)]
+        enum Out {
+            Typed,
+            Zoom(bool),
+        }
+        let term = Arc::new(Mutex::new(Term::new(80, 24)));
+        let root: dwindle_ui::widget::Element<Out> = grid(term, |_| Out::Typed).on_zoom(Out::Zoom).into();
+        let mut ui = Ui::new(root, 1000, 1400);
+        ui.render();
+        let t = |ui: &mut Ui<Out>, finger, x, y, phase, ms| ui.touch(Touch { finger, at: Point::new(x, y), phase }, Duration::from_millis(ms));
+        // Apart: one finger, then a second, both moving out, lifting one after the other.
+        t(&mut ui, 0, 400, 600, TouchPhase::Down, 0);
+        t(&mut ui, 1, 600, 600, TouchPhase::Down, 20);
+        t(&mut ui, 0, 200, 600, TouchPhase::Move, 100);
+        t(&mut ui, 1, 800, 900, TouchPhase::Move, 100);
+        t(&mut ui, 0, 200, 600, TouchPhase::Up, 200);
+        t(&mut ui, 1, 800, 900, TouchPhase::Up, 220);
+        assert_eq!(ui.output(), [Out::Zoom(true)]);
+        // Together.
+        t(&mut ui, 0, 200, 600, TouchPhase::Down, 1000);
+        t(&mut ui, 1, 800, 600, TouchPhase::Down, 1000);
+        t(&mut ui, 0, 450, 600, TouchPhase::Move, 1100);
+        t(&mut ui, 1, 550, 600, TouchPhase::Move, 1100);
+        t(&mut ui, 1, 550, 600, TouchPhase::Up, 1200);
+        t(&mut ui, 0, 450, 600, TouchPhase::Up, 1200);
+        assert_eq!(ui.output(), [Out::Zoom(false)]);
+        // Held still, two fingers ask for nothing.
+        t(&mut ui, 0, 400, 600, TouchPhase::Down, 2000);
+        t(&mut ui, 1, 600, 600, TouchPhase::Down, 2000);
+        ui.tick(Duration::from_millis(3000));
+        t(&mut ui, 0, 400, 600, TouchPhase::Up, 3000);
+        t(&mut ui, 1, 600, 600, TouchPhase::Up, 3000);
+        assert!(ui.output().is_empty());
+    }
 }
+

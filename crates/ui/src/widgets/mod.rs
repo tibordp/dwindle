@@ -31,7 +31,7 @@ pub use self::layout::{
 };
 pub use self::level::{Meter, Slider, meter, slider};
 pub use self::linked::{Linked, Piece, linked};
-pub use self::picture::{Picture, PictureGesture, picture};
+pub use self::picture::{Picture, PictureGesture, Touches, picture};
 pub use self::sketchpad::{Sketchpad, sketchpad};
 pub use self::tabs::{Tabs, tabs};
 pub use self::trackpad::{Gesture, PadButton, Trackpad, trackpad};

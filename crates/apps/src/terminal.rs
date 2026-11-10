@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use dwindle_api::changes::{self, Change};
 use dwindle_api::chroot::{self, Chroot, Doing, Job, Listing, New, Room, Session as Target, Setting, Source};
+use dwindle_api::settings;
 use dwindle_api::system::Request;
 use dwindle_term::{Term, grid};
 use dwindle_ui::component::{Component, Task, Update, component};
@@ -148,9 +149,15 @@ struct State {
     /// The chroot asked about removing.
     removing: Option<String>,
     form: Form,
+    /// How big the terminals' face is, in pixels per em; none until it's read.
+    face: Option<f32>,
 }
 
 impl State {
+    fn face(&self) -> f32 {
+        self.face.unwrap_or(FACES[DEFAULT_FACE])
+    }
+
     fn chroot(&self, name: &str) -> Option<&Chroot> {
         self.listing.chroots.iter().find(|c| c.name == name)
     }
@@ -162,6 +169,8 @@ impl State {
 
 #[derive(Clone)]
 enum Msg {
+    /// Two fingers on a terminal went apart (bigger) or together.
+    Zoom(bool),
     Listed(Listing),
     Roomed(Room),
     Failed(String),
@@ -290,12 +299,22 @@ impl Component for Terminal {
     type Msg = Msg;
     type Out = Request;
 
-    fn mount(&self, _state: &mut State) -> Task<Msg> {
+    fn mount(&self, state: &mut State) -> Task<Msg> {
+        state.face = Some(settings::get(FACE).and_then(|f| f.trim().parse().ok()).filter(|f| FACES.contains(f)).unwrap_or(FACES[DEFAULT_FACE]));
         Task::batch([watch(), list()])
     }
 
     fn update(&self, state: &mut State, msg: Msg) -> Update<Msg, Request> {
         match msg {
+            Msg::Zoom(bigger) => {
+                let face = zoomed(state.face(), bigger);
+                if Some(face) != state.face {
+                    state.face = Some(face);
+                    if let Err(e) = settings::set(FACE, &face.to_string()) {
+                        state.note = Some(format!("Couldn't keep the text size: {e}"));
+                    }
+                }
+            }
             Msg::Listed(listing) => {
                 if let Screen::Settings(name) = &state.screen {
                     if let Some(c) = listing.chroots.iter().find(|c| c.name == *name) {
@@ -634,6 +653,19 @@ fn home(state: &State) -> Element<Msg> {
     column(content).spacing(theme::SPACE_M).padding(theme::SPACE_M).into()
 }
 
+/// The sizes a terminal's face goes through as fingers pinch, in pixels per em, and the one
+/// it starts at: about 70 columns across the screen. Kept in settings at `FACE`.
+const FACES: [f32; 8] = [16.0, 19.0, 22.0, 25.0, 29.0, 34.0, 40.0, 48.0];
+const DEFAULT_FACE: usize = 3;
+const FACE: &str = "/terminal/face";
+
+/// The next size up or down from `face`, as far as there is one.
+fn zoomed(face: f32, bigger: bool) -> f32 {
+    let at = FACES.iter().position(|f| *f >= face).unwrap_or(FACES.len() - 1);
+    let next = if bigger { (at + 1).min(FACES.len() - 1) } else { at.saturating_sub(1) };
+    FACES[next]
+}
+
 /// How many tabs the bar over a session shows, and how much of each one's name.
 const TABS_SHOWN: usize = 3;
 const TAB_CHARS: usize = 12;
@@ -848,7 +880,7 @@ fn session_view(state: &State, session: &Session) -> Element<Msg> {
     column([
         row(bar).spacing(theme::SPACE_S).padding(theme::SPACE_S).into(),
         // At the top: it's shorter than its room while the keyboard's up.
-        expand(row([space(theme::SPACE_S, 0).into(), expand(grid(session.term.clone(), Msg::Input).autofocus()).into(), space(theme::SPACE_S, 0).into()]).align(Align::Start))
+        expand(row([space(theme::SPACE_S, 0).into(), expand(grid(session.term.clone(), Msg::Input).size(state.face()).on_zoom(Msg::Zoom).autofocus()).into(), space(theme::SPACE_S, 0).into()]).align(Align::Start))
             .key(format!("grid {}", session.id)),
     ])
     .into()
@@ -861,6 +893,15 @@ pub fn root() -> Element<Request> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinching_steps_through_the_sizes_and_stops_at_the_ends() {
+        assert_eq!(zoomed(25.0, true), 29.0);
+        assert_eq!(zoomed(25.0, false), 22.0);
+        assert_eq!(zoomed(48.0, true), 48.0);
+        assert_eq!(zoomed(16.0, false), 16.0);
+        assert_eq!(zoomed(26.0, false), 25.0, "between two, down is the one below");
+    }
 
     #[test]
     fn an_archive_suggests_a_name() {
