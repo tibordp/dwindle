@@ -120,7 +120,8 @@ rm -rf "/out/lib/modules/$RELEASE"
 mkdir -p /out/lib/modules /out/boot
 cp -r "$MODULES" /out/lib/modules/
 cp "$STAGE/boot/zImage" /out/boot/zImage
-# Last, so that what's beside it is complete when dwindle's build sees it change.
+# Written last, so that the rest of kernel/out is complete by the time dwindle's build sees
+# build-id change.
 echo "$ID" > /out/build-id
 strings vmlinux | grep -m1 'Linux version'
 echo "$(find "$MODULES" -name '*.ko' | wc -l) modules, vermagic $VERMAGIC"

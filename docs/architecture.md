@@ -124,8 +124,8 @@ what's for other Kindles on the board, and the only firmware built in is NXP's f
 controller, from linux-firmware (`modules/firmware/WHENCE`). The kernel and its modules are
 built into main (the `kernel` feature), and so are ours for Amazon's kernel: on our kernel,
 modules come from the binary and nowhere else, and on another build of ours, none load, as
-each kernel build has an ID, in its `uname -v`, and main knows only its own. It's booted from
-Amazon's through our `dwindle_kexec` module (see [modules/README.md](../modules/README.md)).
+each kernel build has an ID, in its `uname -v`, and main knows only its own. Our kernel is
+booted from Amazon's through our `dwindle_kexec` module (see [modules/README.md](../modules/README.md)).
 Main does that first, unless it's on its own kernel already, or this boot came from a kexec
 already (`init=` on the command line). Should it stay on Amazon's kernel, it carries on there
 with Amazon's modules from the root, and `status` and the status page say why.
@@ -559,8 +559,9 @@ and on a file that also lets it truncate: PID 1 would then get a SIGBUS reading 
 dying reboots the device. This kernel doesn't have memfd seals to stop that. What the module
 gives isn't a file, so there's nothing to truncate, grow or write to, and all its pages are there
 for as long as anything has it open. Only root can open it, and PID 1 says its size before an
-app sees it, so an app can't get more. It's built into main, for either kernel,
-and should it not load, these apps say they can't start, and the rest carries on.
+app sees it, so an app can't get more. The module is built into main, for either
+kernel, and should the module not load, these apps say they can't start, and the rest carries
+on.
 
 **PID 1 doesn't trust what it's told.** Bad lengths and bytes that don't decode get an app killed
 on the spot, and `Open` only works for names in the table.
@@ -973,8 +974,8 @@ read-only, as remounting is for `install` and `arm`.
 
 **Updating** is `install` taking a binary on stdin, writing `.new` and renaming it over the
 slot, with the previous one kept as a hard link `.prev`, then `arm` and `reboot`.
-`scripts/kindle.sh update` does it all. The binary is the whole of it, our kernel and its
-modules included, so a slot is a kernel too. `install` takes a zImage or a module as well, at
+`scripts/kindle.sh update` does it all. The binary is the whole release, our kernel and
+its modules included, so a slot is a kernel too. `install` takes a zImage or a module as well, at
 a path, for trying something by hand. The recovery slot and the shim are deliberately
 harder: see [recovery.md](recovery.md).
 
@@ -1075,4 +1076,5 @@ Things that are the way they are for now, and aren't obvious from the rest:
 - **Recovery has none of this**, by design: its apps are all in PID 1.
 - **A kernel and its modules go together.** The kernel checks a module only by its release,
   so one from an earlier build of ours would load into a later one whose config moved a
-  structure it uses, and misbehave. Hence both in the binary, and the kernel build's ID.
+  structure it uses, and misbehave. Hence both are in the binary, and each kernel build has an
+  ID.

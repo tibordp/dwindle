@@ -3,9 +3,9 @@
 //!
 //! With the `kernel` feature, also our kernel and every module dwindle loads, from what
 //! `modules/build-kernel.sh` and `modules/build.sh` left in `kernel/out`, as
-//! `$OUT_DIR/kernel.rs`: a constant for each, which the code names, so that a module it needs
-//! and the kernel build didn't make doesn't build. Anything missing or for another kernel fails
-//! the build, saying what.
+//! `$OUT_DIR/kernel.rs`: a constant for each, which the code names, so that dwindle doesn't
+//! build without every module its code loads. A file that's missing, or a module built for
+//! another kernel, fails the build, and the error names the file.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -51,8 +51,9 @@ fn kernel() -> Result<(), String> {
     println!("cargo:rerun-if-changed={}", id_file.display());
     let id = fs::read_to_string(&id_file).map_err(|e| {
         format!(
-            "{}: {e}. The kernel feature builds our kernel into dwindle: modules/build-kernel.sh and \
-             modules/build.sh make it. To build without it, --no-default-features --features full.",
+            "{}: {e}. The kernel feature builds kernel/out into dwindle: modules/build-kernel.sh \
+             builds our kernel there, and modules/build.sh our modules for Amazon's kernel. \
+             To build dwindle without our kernel, use --no-default-features --features full.",
             id_file.display()
         )
     })?;
@@ -67,14 +68,14 @@ fn kernel() -> Result<(), String> {
     let _ = writeln!(code, "pub const ID: &str = {id:?};");
     let zimage = out.join("boot/zImage");
     let _ = writeln!(code, "/// Our kernel.");
-    let _ = writeln!(code, "pub const ZIMAGE: &[u8] = include_bytes!({:?});", path(&zimage)?);
-    for (module, release, what) in [
-        ("ours", OURS, "Modules for our kernel"),
-        ("amazons", AMAZONS, "Modules of ours for Amazon's kernel"),
+    let _ = writeln!(code, "pub const ZIMAGE: &[u8] = include_bytes!({:?});", path(&zimage, "modules/build-kernel.sh")?);
+    for (module, release, what, script) in [
+        ("ours", OURS, "Modules for our kernel", "modules/build-kernel.sh"),
+        ("amazons", AMAZONS, "Modules of ours for Amazon's kernel", "modules/build.sh"),
     ] {
         let root = out.join("lib/modules").join(release);
         let mut files = Vec::new();
-        walk(&root, &mut files).map_err(|e| format!("{}: {e}", root.display()))?;
+        walk(&root, &mut files).map_err(|e| format!("{}: {e}. {script} builds the modules there.", root.display()))?;
         files.sort();
         let _ = writeln!(code, "/// {what}, by their path under `lib/modules/{release}`.\npub mod {module} {{");
         for file in files {
@@ -84,7 +85,7 @@ fn kernel() -> Result<(), String> {
                 return Err(format!("{}: its vermagic is {vermagic:?}, not {release}'s", file.display()));
             }
             let name = file.strip_prefix(&root).unwrap().to_string_lossy().to_uppercase().replace(|c: char| !c.is_ascii_alphanumeric(), "_");
-            let _ = writeln!(code, "    pub const {name}: &[u8] = include_bytes!({:?});", path(&file)?);
+            let _ = writeln!(code, "    pub const {name}: &[u8] = include_bytes!({:?});", path(&file, script)?);
         }
         let _ = writeln!(code, "}}");
     }
@@ -92,7 +93,7 @@ fn kernel() -> Result<(), String> {
     fs::write(&dest, code).map_err(|e| format!("{}: {e}", dest.display()))
 }
 
-/// Every `.ko` under `dir`, each to be rebuilt on.
+/// Every `.ko` under `dir`. A change to any of them, or to what's in `dir`, runs this again.
 fn walk(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
     println!("cargo:rerun-if-changed={}", dir.display());
     for entry in fs::read_dir(dir)? {
@@ -107,10 +108,11 @@ fn walk(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
     Ok(())
 }
 
-fn path(file: &Path) -> Result<String, String> {
+/// `file`'s path, for `include_bytes!`, if `file` is there. `script` is what builds `file`.
+fn path(file: &Path, script: &str) -> Result<String, String> {
     println!("cargo:rerun-if-changed={}", file.display());
     if !file.is_file() {
-        return Err(format!("{} is missing: modules/build-kernel.sh makes it", file.display()));
+        return Err(format!("{script} builds {}, which is missing.", file.display()));
     }
     Ok(file.to_string_lossy().into_owned())
 }

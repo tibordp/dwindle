@@ -236,7 +236,10 @@ fn device() -> Vec<(&'static str, String)> {
     let mut rows = vec![
         ("Time", time),
         ("Version", format!("{}, build {}", env!("CARGO_PKG_VERSION"), crate::BUILD)),
-        ("Kernel", format!("{}, {}", kernel(&sys::uname_release(), &sys::uname_version()), sys::modules::which())),
+        ("Kernel", {
+            let kernel = kernel(&sys::uname_release(), &sys::uname_version());
+            sys::modules::which().map_or(kernel.clone(), |which| format!("{kernel}, {which}"))
+        }),
         ("Up for", format!("{}, {} asleep", span(up), span(asleep))),
         ("CPU", power::cpufreq().map_or("unknown".to_owned(), |c| format!("{}, {} MHz", c.governor, c.current_khz / 1000))),
         ("Memory", sys::memory().map_or("unknown".to_owned(), |m| format!("{} of {} in use", size_text(m.used), size_text(m.total)))),

@@ -55,9 +55,10 @@ https = ["dep:http-body-util", "dep:hyper", "dep:hyper-util", "dwindle-api/https
 resolver = []
 # Booting another kernel from this one, through our module.
 kexec = []
-# Our kernel, every module dwindle loads into it, and ours for Amazon's, built into the binary
-# from kernel/out by build.rs, and booted into at boot. Without it, modules come from
-# /lib/modules on the root, as recovery's do, and main stays on the kernel it was booted on.
+# Our kernel, every module dwindle loads into our kernel, and ours for Amazon's, built into the
+# binary from kernel/out by build.rs, and booted into at boot. Without this feature, modules
+# come from /lib/modules on the root, as recovery's do, and main stays on the kernel U-Boot
+# booted.
 kernel = ["kexec"]
 # Linux userlands to run programs in, each an image in a mount namespace and a cgroup of
 # its own: TODO.md. They need our kernel.

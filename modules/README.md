@@ -66,9 +66,9 @@ modules, and both builds checking the vermagic of all they deliver.
 
 dwindle's main build has all of `kernel/out` built into it, with the `kernel` feature, which
 is on by default: `build.rs` makes a constant of the kernel and of each module, and the code
-names the ones it loads, so that a module the kernel build didn't make is a build of dwindle
-that fails, rather than a boot without it. So does a `kernel/out` that's missing, or a module
-in it that isn't for the kernel it's under. A new kernel is a new build of dwindle:
+names the modules it loads. A module the code needs that the kernel build didn't make fails
+dwindle's build, rather than a boot without the module, and so does a missing `kernel/out` or
+a module built for the wrong kernel. A new kernel is a new build of dwindle:
 
 ```sh
 modules/build-kernel.sh
@@ -76,7 +76,7 @@ modules/build.sh
 scripts/kindle.sh update
 ```
 
-Nothing of it goes on the root, and `clean` removes what an earlier build put there:
+Nothing from `kernel/out` goes on the root, and `clean` removes what earlier builds put there:
 `/boot/zImage`, `/lib/modules/3.0.35-dwindle`, and ours in `/lib/modules/3.0.35-lab126/extra`.
 Built with `--no-default-features --features full` instead, for the tests or to try something
 with no kernel built, dwindle stays on the kernel it was booted on, with modules from
@@ -84,15 +84,15 @@ with no kernel built, dwindle stays on the kernel it was booted on, with modules
 
 **Which kernel's modules.** Each build of the kernel has an ID of its own, made up at random,
 the last word of its `uname -v` and in `kernel/out/build-id`, and dwindle has the ID of the
-one it was built with. On that kernel, its modules come from the binary and nowhere else. On
-Amazon's, ours for it come from the binary, `dwindle_kexec` among them, and the rest are
-stock's on the root. On any other, a build of ours that isn't this binary's, none of its
-modules load, as nothing could tell they're right for it: the log, `status` and the status
-page say so. `insmod PATH` loads one by its path, on any kernel.
+one it was built with. On that kernel, dwindle's modules come from the binary and nowhere
+else. On Amazon's kernel, our modules built for Amazon's come from the binary, `dwindle_kexec`
+among them, and the rest are stock's on the root. On any other kernel, such as a build of ours
+that isn't this binary's, none of dwindle's modules load, as nothing could tell whether they'd
+match, and the log says so. `insmod PATH` loads a module from a file, on any kernel.
 
-**To try a kernel once**, build dwindle with it and boot it from a slot of its own. Should it
-not come up, the next boot is recovery, and main, with the kernel it has, is still there to
-arm:
+**To try a kernel once**, build dwindle with the kernel and boot that build from a slot of its
+own. Should the trial not come up, the next boot is recovery, and main, with its own kernel, is
+still there to arm:
 
 ```sh
 ssh root@dwindle.local install trial < target/armv7-unknown-linux-musleabihf/release/dwindle
@@ -270,18 +270,18 @@ unloads some, itself:
 | | |
 |---|---|
 | USB | `fsl_otg_arc`, `ehci-hcd`, `arcotg_udc`, and one gadget at a time: `g_ether`, `g_serial`, `g_file_storage` or `gadgetfs-replies`. Changing what the port is means unloading one gadget and loading another, which 3.0 can only do with modules, and the stack is unloaded for a sleep with USB power and before a kexec |
-| Wi-Fi | `cfg80211`, `ath6kl_sdio`, and `ath`, which nothing loads: the build only goes into `ath/` through it. dwindle hands the driver its firmware from `/opt/ar6k`, which built in it would ask for before there was anyone to answer |
+| Wi-Fi | `cfg80211`, `ath6kl_sdio`, and `ath`, which nothing loads: the build only goes into `ath/` through it. dwindle hands the driver its firmware from `/opt/ar6k`, and a driver built into the kernel would ask for firmware before dwindle is there to answer |
 | The panel | `mxc_epdc_fb`, likewise, for its waveform |
-| Touch | `cyttsp4_i2c`, `cyttsp4_core`, `cyttsp4_mt_b`: it takes the better part of a second to start, which as a module comes after USB, the way back in |
+| Touch | `cyttsp4_i2c`, `cyttsp4_core`, `cyttsp4_mt_b`: touch takes the better part of a second to start, and as modules, that happens once USB, the way back in, is up |
 | Ours | `dwindle_buffer` and `dwindle_kexec` |
 
 What's always there and costs nothing is built in instead: TUN and FUSE. The rest of what
 Amazon's config builds as modules is for other Kindles on the same board, Wario (the Voyage's
 light and proximity sensors, pressure buttons and haptics, another touchscreen), for the 3G
 models' modem (`mwan`, USB serial, PPP), or for looking into hardware (Cypress's touch tools,
-i.MX28's performance monitor, crypto's self-tests), and isn't built. Before this, the 35
-modules stock has too came out with the same imported and exported symbols as stock's, but for
-the panel's driver.
+i.MX28's performance monitor, crypto's self-tests), and isn't built. Built from the same
+tree, the modules stock has too come out with the same imported and exported symbols as
+stock's, but for the panel's driver.
 
 A Kindle that had an earlier build keeps its modules in `/lib/modules/3.0.35-dwindle` until
 `clean` removes them: nothing reads them.
@@ -300,8 +300,9 @@ A Kindle that had an earlier build keeps its modules in `/lib/modules/3.0.35-dwi
 
 Main kexecs into the kernel built into it as the first thing it does at boot: from a cold
 boot, our kernel was up over SSH 20 to 22 s after `reboot`, against 17 to 21 for Amazon's. It
-passes on Amazon's kernel's command line, with `panic=10` and `init=` the slot. Should it not
-get there, it carries on on Amazon's kernel, which `status` and the status page say, with why.
+passes on Amazon's kernel's command line, with `panic=10` and `init=` the slot. Should main
+not get there, main carries on on Amazon's kernel, and `status` and the status page say so,
+and why.
 For a boot with more on it, the shell's `kexec built-in` takes a whole command line:
 
 - `user_debug=28` has the kernel log the address, the PC and the registers when a fault

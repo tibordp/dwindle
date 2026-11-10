@@ -3,12 +3,13 @@
 //! the panel driver at every boot. Our kernel has no initramfs, so after a kexec the driver asks
 //! for the waveform as firmware, and this is what answers.
 //!
-//! Each panel has its own: two Paperwhites of the same model have had different ones. So it's
-//! read from the device each time, never copied anywhere. The area is only ever opened
-//! read-only, as nothing before p1 may be written: without its waveform the panel shows nothing.
+//! Each panel has its own: two Paperwhites of the same model have had different ones. So the
+//! waveform is read from the device each time, never copied anywhere. The area is only ever
+//! opened read-only, as nothing before p1 may be written: without its waveform the panel shows
+//! nothing.
 //!
-//! The filesystem is read here rather than mounted. It's 3.7 MiB, read once a boot, and
-//! reading it ourselves takes no loop device, no mount point and none of the kernel's FAT code.
+//! The filesystem is read here rather than mounted. At 3.7 MiB, read once a boot, reading the
+//! filesystem ourselves takes no loop device, no mount point and none of the kernel's FAT code.
 
 use std::fs::File;
 use std::io;
@@ -165,7 +166,7 @@ impl<'a> Fat<'a> {
             }
             let attributes = e[11];
             if attributes & 0x3f == 0x0f {
-                // Long-name pieces come last first, the first of them marked.
+                // A long name's entries come in reverse order: the last piece first, marked 0x40.
                 if e[0] & 0x40 != 0 {
                     long.clear();
                     long_sum = Some(e[13]);
@@ -348,7 +349,7 @@ mod tests {
     #[test]
     fn a_file_longer_than_its_clusters_is_an_error() {
         let mut image = Image::kindle(&[("a.wrf.gz", b"A       GZ ", &[4], b"aaa")]);
-        // Its size, in the entry after `.`, `..` and its long name.
+        // The file's size, in the entry after `.`, `..` and the file's long name.
         image.cluster(3)[3 * 32 + 28..3 * 32 + 32].copy_from_slice(&(CLUSTER as u32 + 1).to_le_bytes());
         assert!(find(&image.bytes).unwrap_err().contains("its clusters hold"));
     }

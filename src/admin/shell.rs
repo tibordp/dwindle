@@ -198,8 +198,9 @@ const HELP_CHROOT: &str = "  chroot              list the chroots and what's run
 const HELP_CHROOT: &str = "";
 
 #[cfg(feature = "kernel")]
-const HELP_KEXEC: &str = "  kexec PATH [CMDLINE] boot the zImage at PATH in place of this kernel; PATH
-                       built-in is this build's own, the only one its modules load into
+const HELP_KEXEC: &str = "  kexec PATH [CMDLINE] boot the zImage at PATH in place of this kernel
+  kexec built-in [CMDLINE]
+                      boot the kernel built into dwindle again
 ";
 #[cfg(all(feature = "kexec", not(feature = "kernel")))]
 const HELP_KEXEC: &str = "  kexec PATH [CMDLINE] boot the zImage at PATH in place of this kernel
@@ -740,7 +741,8 @@ fn status() -> String {
     let read = |p: &str| fs::read_to_string(p).unwrap_or_default();
     let mut out = String::new();
     let _ = writeln!(out, "dwindle {} build {} (pid {})", env!("CARGO_PKG_VERSION"), crate::BUILD, std::process::id());
-    let _ = writeln!(out, "kernel {} {} ({})", sys::uname_release(), sys::uname_version(), sys::modules::which());
+    let which = sys::modules::which().map_or(String::new(), |which| format!(" ({which})"));
+    let _ = writeln!(out, "kernel {} {}{which}", sys::uname_release(), sys::uname_version());
     let _ = writeln!(out, "clock {}", clock::format_local(clock::now()));
     let up = clock::since_boot().as_secs_f64();
     let _ = writeln!(out, "uptime {up:.1}s ({:.1}s asleep)", (up - sys::log::uptime()).max(0.0));

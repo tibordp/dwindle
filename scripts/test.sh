@@ -2,8 +2,9 @@
 # Runs the library's tests on Linux in Docker: the code is Linux-only, so
 # it doesn't build for the Mac. Named volumes keep the registry and the
 # build between runs. Extra arguments go to `cargo test`. It tests the main
-# build, which has our kernel in it from kernel/out, the same without it
-# (`full`), and the recovery build (docs/recovery.md), each in its own target.
+# build with our kernel from kernel/out built in, the main build without our
+# kernel (`full`), and the recovery build (docs/recovery.md), each in a
+# target of its own.
 set -e
 cd "$(dirname "$0")/.."
 run() {

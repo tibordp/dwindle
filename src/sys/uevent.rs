@@ -14,8 +14,9 @@ use sha2::{Digest, Sha256};
 use crate::{log, power, sys::devices, sys::waveform};
 
 /// Firmware that isn't dwindle's to pass on, so stays where the device has it, by the SHA-256
-/// of what dwindle's been tried with: Wi-Fi's, as Amazon's firmware has it. Anything else is
-/// served all the same, as refusing it would only leave the driver without, but it's logged.
+/// of the files dwindle's been tried with: Wi-Fi's, as Amazon's firmware has them. A file that
+/// doesn't match is served all the same, as refusing the file would only leave the driver with
+/// nothing, and the mismatch is logged.
 const KNOWN: &[(&str, &str)] = &[
     ("/opt/ar6k/target/AR6003/hw2.1.1/bin/fw-4.bin", "cfe94b00a301284bc65d2efd5aee5e9b200d33d883aa0d1b9cb5a67225a3fbae"),
     ("/opt/ar6k/target/AR6003/hw2.1.1/bin/AR6003_wfo_calfile.bin", "6a90902b06c11135cfaefbfd46cc028f2a1e5b4cb4890a1029e2f572e014abfa"),
@@ -25,7 +26,7 @@ const KNOWN: &[(&str, &str)] = &[
 fn unexpected(path: &Path, image: &[u8]) -> Option<String> {
     let (_, want) = KNOWN.iter().find(|(known, _)| Path::new(known) == path)?;
     let got: String = Sha256::digest(image).iter().map(|b| format!("{b:02x}")).collect();
-    (got != *want).then(|| format!("{}: sha256 {got}, not the {want} dwindle's been tried with; serving it anyway", path.display()))
+    (got != *want).then(|| format!("{}: sha256 {got}, not the {want} dwindle's been tried with; serving the file anyway", path.display()))
 }
 
 struct Socket(libc::c_int);
@@ -195,7 +196,7 @@ mod tests {
     #[test]
     fn firmware_other_than_what_was_tried_is_said_so() {
         let path = Path::new("/opt/ar6k/target/AR6003/hw2.1.1/bin/fw-4.bin");
-        assert!(unexpected(path, b"not Amazon's").unwrap().contains("serving it anyway"));
+        assert!(unexpected(path, b"not Amazon's").unwrap().contains("serving the file anyway"));
         assert_eq!(unexpected(Path::new("/lib/firmware/other.bin"), b"anything"), None);
     }
 }

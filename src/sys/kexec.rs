@@ -53,7 +53,7 @@ pub fn command_line(current: &str, slot: &str) -> String {
     words.join(" ")
 }
 
-/// Why this isn't on the kernel built into it, if it isn't, as [`into_ours`] found.
+/// Why main isn't on the kernel built into dwindle, when [`into_ours`] found it couldn't be.
 #[cfg(feature = "kernel")]
 static STAYED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
@@ -74,14 +74,14 @@ pub fn why_not_ours() -> Option<String> {
 pub fn into_ours() {
     let why = match modules::Kernel::running() {
         modules::Kernel::Bundled => return,
-        modules::Kernel::Other { version, .. } => format!("booted on {version}, which isn't this build's kernel"),
+        modules::Kernel::Other { .. } => "booted on another kernel".to_owned(),
         modules::Kernel::Amazons => jump(),
     };
     log!("kexec: {why}; staying on this kernel");
     *STAYED.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
 }
 
-/// Why it came back, if it does.
+/// Jumps into the kernel built into dwindle, or says why the jump didn't happen.
 #[cfg(feature = "kernel")]
 fn jump() -> String {
     let cmdline = match std::fs::read_to_string("/proc/cmdline") {
@@ -89,18 +89,18 @@ fn jump() -> String {
         Err(e) => return format!("/proc/cmdline: {e}"),
     };
     if cmdline.split_whitespace().any(|w| w.starts_with("init=")) {
-        return "this boot came from a kexec already".to_owned();
+        return "this boot already came from a kexec".to_owned();
     }
     let exe = std::env::current_exe().ok();
     let slot = exe.as_ref().and_then(|p| p.to_str()?.strip_prefix("/sbin/dwindle.").map(str::to_owned)).unwrap_or_else(|| sys::MAIN_SLOT.to_owned());
     let cmdline = command_line(&cmdline, &slot);
     let image = modules::bundle::ZIMAGE;
     if let Err(e) = load(image, &cmdline) {
-        return format!("loading this build's kernel: {e}");
+        return format!("couldn't load the built-in kernel: {e}");
     }
-    log!("kexec: into this build's kernel, {}, {} bytes, as {slot}", modules::bundle::ID, image.len());
+    log!("kexec: into the built-in kernel {}, {} bytes, as {slot}", modules::bundle::ID, image.len());
     unsafe { libc::sync() };
-    exec().to_string()
+    format!("the jump didn't happen: {}", exec())
 }
 
 /// Gets `image`, a zImage, ready to boot with `cmdline`.

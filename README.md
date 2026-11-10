@@ -47,8 +47,9 @@ chooses what boots. If `/etc/dwindle.slot` names a slot, it deletes the
 file and runs `/sbin/dwindle.NAME`, so arming lasts exactly one boot.
 Otherwise, or if that won't run, it runs recovery (see
 [`docs/recovery.md`](docs/recovery.md)). The main build then kexecs into
-our kernel, which is built into it with every module it loads; recovery
-stays on Amazon's. If anything goes wrong, a reboot gets back to recovery:
+our kernel, which is built into the main build along with every module
+dwindle loads; recovery stays on Amazon's. If anything goes wrong, a
+reboot gets back to recovery:
 
 - a panic in dwindle, or in the kernel, reboots;
 - holding the power button for very long resets the hardware;

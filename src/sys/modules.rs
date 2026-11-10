@@ -5,11 +5,13 @@
 //! from `kernel/out`), along with ours built for Amazon's kernel. On our kernel, the one built
 //! in, modules come from the binary and nowhere else. On Amazon's, ours come from the binary and
 //! the rest from the root, as stock left them. On any other kernel, a build of ours that isn't
-//! this binary's, none load: the binary can't tell what they'd have to match, and says so.
+//! this binary's, no module loads, as nothing can tell what a module would have to match, and
+//! the error says so.
 //!
-//! Without it, every module comes from `/lib/modules/<release>` on the root, as recovery's do.
+//! Without the feature, every module comes from `/lib/modules/<release>` on the root, as
+//! recovery's do.
 //!
-//! `insmod PATH` in the shell loads any file by its path, whatever this says.
+//! `insmod PATH` in the shell loads any file by its path, on any kernel.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -51,28 +53,30 @@ impl Kernel {
         Kernel::Other { release: release.to_owned(), version: version.to_owned() }
     }
 
-    /// What it is, to people.
-    pub fn describe(&self) -> String {
+    /// Which kernel this is, as `status` and the status page put it after the kernel's name.
+    /// `None` when there's nothing to add.
+    pub fn describe(&self) -> Option<&'static str> {
         match self {
-            Kernel::Amazons => "Amazon's".to_owned(),
+            Kernel::Amazons => Some("Amazon's"),
             #[cfg(feature = "kernel")]
-            Kernel::Bundled => "this build's".to_owned(),
+            Kernel::Bundled => Some("built into dwindle"),
             #[cfg(feature = "kernel")]
-            Kernel::Other { .. } => format!("not this build's, which is {}", bundle::ID),
+            Kernel::Other { .. } => Some("not the one built into dwindle"),
             #[cfg(not(feature = "kernel"))]
-            Kernel::Other { .. } => "not Amazon's".to_owned(),
+            Kernel::Other { .. } => None,
         }
     }
 }
 
-/// Which kernel this is, to people, and on Amazon's or another, why it isn't this build's.
-pub fn which() -> String {
-    let kernel = Kernel::running();
+/// Which kernel this is, as [`Kernel::describe`] puts it, and why main didn't boot the one built
+/// into dwindle, when main didn't.
+pub fn which() -> Option<String> {
+    let kernel = Kernel::running().describe()?;
     #[cfg(feature = "kernel")]
     if let Some(why) = sys::kexec::why_not_ours() {
-        return format!("{}: {why}", kernel.describe());
+        return Some(format!("{kernel}: {why}"));
     }
-    kernel.describe()
+    Some(kernel.to_owned())
 }
 
 /// A module dwindle loads.
@@ -137,8 +141,9 @@ pub const ATH6KL_SDIO: Module = stock!(
 );
 
 // The panel and touch.
-/// Amazon's own, which their panel driver needs to load. Ours is built without what it's for,
-/// their gentler waveforms, so it's only ever loaded on Amazon's kernel.
+/// Amazon's own module for their gentler waveforms, which their panel driver needs to load. Our
+/// panel driver is built without those waveforms, so this module is only loaded on Amazon's
+/// kernel.
 pub const EINK: Module = Module {
     name: "mxc_epdc_eink",
     path: "extra/mxc_epdc_eink.ko",
@@ -176,7 +181,7 @@ fn source(module: &Module, kernel: &Kernel) -> io::Result<Source> {
         Kernel::Amazons => Ok(module.amazons.map_or_else(|| disk(AMAZONS, module), Source::Built)),
         Kernel::Other { version, .. } => Err(io::Error::new(
             io::ErrorKind::NotFound,
-            format!("this kernel ({version}) isn't this build's ({}), so none of its modules load: insmod PATH loads one by its path", bundle::ID),
+            format!("dwindle's modules only load into the kernel built into dwindle ({}), and this is {version}; insmod PATH loads a module from a file", bundle::ID),
         )),
     };
     #[cfg(not(feature = "kernel"))]
@@ -186,8 +191,8 @@ fn source(module: &Module, kernel: &Kernel) -> io::Result<Source> {
     });
 }
 
-/// Loads `module` with `params`, from wherever it comes from on this kernel. It being loaded
-/// already is fine.
+/// Loads `module` with `params`, from wherever `module` comes from on this kernel. A module
+/// that's loaded already counts as loaded.
 pub fn load(module: &Module, params: &str) -> io::Result<()> {
     let result = match source(module, &Kernel::running())? {
         Source::Built(image) => sys::load_module_image(image, params),
@@ -196,7 +201,7 @@ pub fn load(module: &Module, params: &str) -> io::Result<()> {
     result.map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", module.name)))
 }
 
-/// Unloads `module`; it not being loaded counts as success.
+/// Unloads `module`. A module that isn't loaded counts as unloaded.
 pub fn unload(module: &Module) -> io::Result<()> {
     sys::unload_module(module.name)
 }

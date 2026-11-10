@@ -57,8 +57,8 @@ const LEFTOVERS: &[&str] = &[
     "/var/local/dwindle/wifi",
 ];
 
-/// What's built into this binary, and so is left over on the root from before it was: our
-/// kernel and its modules, and ours for Amazon's kernel, which keeps the rest of its own.
+/// Files earlier builds put on the root, which this binary has built in: our kernel and its
+/// modules, and ours for Amazon's kernel. Amazon's own modules stay.
 #[cfg(feature = "kernel")]
 const BUILT_IN: &[&str] = &[
     "/boot/zImage",
