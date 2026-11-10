@@ -14,7 +14,9 @@
 //! - Content goes out at quality (GL16).
 //! - Feedback and Motion go out fast in black and white (DU, A2) and are
 //!   remembered as rough; once nothing has touched them for [`SETTLE`],
-//!   they are redrawn at quality.
+//!   they are redrawn at quality. Not while a finger is [down](Compositor::touching),
+//!   though: what it's holding would be cleaned up as it is, and what it does next
+//!   would wait for that.
 //! - Quality updates are counted per [`TILE`], once per commit; a content
 //!   update over a tile that has had [`GHOST_LIMIT`] of them flashes instead
 //!   (GC16), which clears the ghosting. Fast updates don't count: their
@@ -33,6 +35,9 @@ use crate::surface::Surface;
 
 /// How long rough regions wait for quiet before their cleanup.
 pub const SETTLE: Duration = Duration::from_millis(400);
+/// How much longer they wait under a finger that stays down: one that's only resting
+/// there, a thumb holding the Kindle, mustn't keep them rough for good.
+pub const HELD: Duration = Duration::from_millis(1600);
 /// The side of the squares ghosting is counted in.
 pub const TILE: i32 = 64;
 /// Partial updates a tile takes before the next content update flashes.
@@ -134,6 +139,8 @@ pub struct Compositor<P: Panel> {
     rough: Vec<Rect>,
     /// When the rough regions get cleaned up, unless touched again.
     settle_at: Option<Duration>,
+    /// A finger is on the screen.
+    touching: bool,
     /// Partial updates since the last flash, per tile.
     ghosts: Vec<u16>,
     tiles_x: i32,
@@ -199,6 +206,7 @@ impl<P: Panel> Compositor<P> {
             waiting: None,
             rough: Vec::new(),
             settle_at: None,
+            touching: false,
             ghosts: vec![0; (tiles_x * tiles_y) as usize],
             tiles_x,
             focused: None,
@@ -351,6 +359,22 @@ impl<P: Panel> Compositor<P> {
         self.commit(now);
     }
 
+    /// Whether a finger is on the screen. While one is, rough regions aren't cleaned up,
+    /// for [`HELD`] longer at most; once the last lifts, they wait for [`SETTLE`] again.
+    /// The panel takes longer over a cleanup than a press is usually held: under a finger
+    /// it would show what's held at quality, only for the release to wait until that's
+    /// done before it can change it back.
+    pub fn touching(&mut self, touching: bool, now: Duration) {
+        if std::mem::replace(&mut self.touching, touching) && !touching {
+            self.settle_at = self.settle_at.map(|at| at.max(now + SETTLE));
+        }
+    }
+
+    /// When the rough regions are cleaned up, as things stand.
+    fn clean_up_at(&self) -> Option<Duration> {
+        self.settle_at.map(|at| if self.touching { at + HELD } else { at })
+    }
+
     /// Stops waiting if that's gone on too long, cleans up rough regions that
     /// have settled, and sends what that leaves. Returns when to call it
     /// again, if anything is waiting.
@@ -358,11 +382,11 @@ impl<P: Panel> Compositor<P> {
         if self.waiting.as_ref().is_some_and(|w| now >= w.until) {
             self.waiting = None;
         }
-        if self.waiting.is_none() && self.settle_at.is_some_and(|at| now >= at) {
+        if self.waiting.is_none() && self.clean_up_at().is_some_and(|at| now >= at) {
             self.clean_up();
         }
         self.commit(now);
-        self.waiting.as_ref().map(|w| w.until).or(self.settle_at)
+        self.waiting.as_ref().map(|w| w.until).or(self.clean_up_at())
     }
 
     /// Sends everything now, rough regions cleaned up, without waiting for
@@ -753,6 +777,60 @@ mod tests {
         assert_eq!(cleanup.len(), 2, "{cleanup:?}");
         assert!(cleanup.iter().all(|u| u.waveform == Waveform::Gl16 && !u.full));
         assert!(!c.is_rough());
+    }
+
+    #[test]
+    fn nothing_is_cleaned_up_under_a_finger() {
+        let mut c = compositor();
+        let (id, _) = app(&mut c);
+        // A press, held.
+        c.touching(true, ms(0));
+        c.present(id, &[Rect::new(0, 0, 50, 50)], Kind::Feedback);
+        assert_eq!(sent(&mut c, ms(0))[0].waveform, Waveform::Du);
+        assert_eq!(c.tick(ms(500)), Some(SETTLE + HELD));
+        assert!(take(&mut c).is_empty(), "still held");
+        // Let go: the release goes out fast, and the cleanup waits for quiet after it.
+        c.touching(false, ms(900));
+        c.present(id, &[Rect::new(0, 0, 50, 50)], Kind::Feedback);
+        assert_eq!(sent(&mut c, ms(900))[0].waveform, Waveform::Du);
+        assert_eq!(c.tick(ms(1000)), Some(ms(1300)));
+        assert!(take(&mut c).is_empty());
+        assert_eq!(c.tick(ms(1300)), None);
+        assert_eq!(std::mem::take(&mut c.panel().updates), [quality(Rect::new(0, 0, 50, 50))]);
+    }
+
+    #[test]
+    fn a_finger_lifting_gives_what_it_left_rough_the_same_quiet() {
+        let mut c = compositor();
+        let (id, _) = app(&mut c);
+        c.touching(true, ms(0));
+        c.present(id, &[Rect::new(0, 0, 50, 50)], Kind::Feedback);
+        take(&mut c);
+        // Nothing fast since, and it lifts long after: not at once, with what the lift
+        // does on its way.
+        c.touching(false, ms(1500));
+        assert_eq!(c.tick(ms(1500)), Some(ms(1900)));
+        assert!(take(&mut c).is_empty());
+        // Another finger down before that holds it back again.
+        c.touching(true, ms(1800));
+        assert_eq!(c.tick(ms(1900)), Some(ms(1900) + HELD));
+        assert!(take(&mut c).is_empty());
+    }
+
+    #[test]
+    fn a_finger_that_only_rests_there_doesnt_keep_it_rough_for_good() {
+        let mut c = compositor();
+        let (id, _) = app(&mut c);
+        c.touching(true, ms(0));
+        c.present(id, &[Rect::new(0, 0, 50, 50)], Kind::Feedback);
+        take(&mut c);
+        assert_eq!(c.tick(SETTLE + HELD - ms(1)), Some(SETTLE + HELD));
+        assert!(take(&mut c).is_empty());
+        assert_eq!(c.tick(SETTLE + HELD), None);
+        assert_eq!(std::mem::take(&mut c.panel().updates), [quality(Rect::new(0, 0, 50, 50))]);
+        // And with nothing rough, a finger changes nothing.
+        c.touching(false, ms(5000));
+        assert_eq!(c.tick(ms(5000)), None);
     }
 
     #[test]

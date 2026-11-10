@@ -133,6 +133,20 @@ struct UpdateMarkerData {
 const _: () = assert!(size_of::<UpdateData>() == 72);
 const _: () = assert!(size_of::<UpdateMarkerData>() == 8);
 
+/// The waveforms the driver is to choose between if it has to send an update again, for
+/// what's black and white and for what has greys. An update that changes pixels another is
+/// still changing waits for that one, and is then sent with the waveform chosen by what's in
+/// it, from these two: left unsaid they're DU and GC16, so a cleanup that met the press
+/// before it, as most do, went out as GC16 and a stroke as DU. Said, each goes out as it
+/// was asked for: a fast one as itself, a full refresh as GC16, anything else as GL16.
+fn again(waveform_mode: u32, update_mode: u32) -> (u32, u32) {
+    if update_mode == UPDATE_MODE_FULL {
+        return (WAVEFORM_MODE_GC16, WAVEFORM_MODE_GC16);
+    }
+    let fast = if waveform_mode == WAVEFORM_MODE_A2 { WAVEFORM_MODE_A2 } else { WAVEFORM_MODE_DU };
+    (fast, WAVEFORM_MODE_GL16)
+}
+
 pub struct Framebuffer {
     file: File,
     pub var: VarScreenInfo,
@@ -201,11 +215,14 @@ impl Framebuffer {
     /// Sends a refresh for `region` and returns its update marker.
     pub fn update(&mut self, region: Rect, waveform_mode: u32, update_mode: u32) -> io::Result<u32> {
         self.marker = self.marker.wrapping_add(1).max(1);
+        let (hist_bw_waveform_mode, hist_gray_waveform_mode) = again(waveform_mode, update_mode);
         let mut data = UpdateData {
             update_region: region,
             waveform_mode,
             update_mode,
             update_marker: self.marker,
+            hist_bw_waveform_mode,
+            hist_gray_waveform_mode,
             temp: TEMP_USE_AMBIENT,
             ..Default::default()
         };
@@ -226,5 +243,19 @@ impl Framebuffer {
 impl Drop for Framebuffer {
     fn drop(&mut self) {
         unsafe { libc::munmap(self.mem.cast(), self.fix.smem_len as usize) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_update_sent_again_goes_out_as_it_was_asked_for() {
+        assert_eq!(again(WAVEFORM_MODE_DU, UPDATE_MODE_PARTIAL), (WAVEFORM_MODE_DU, WAVEFORM_MODE_GL16));
+        assert_eq!(again(WAVEFORM_MODE_A2, UPDATE_MODE_PARTIAL), (WAVEFORM_MODE_A2, WAVEFORM_MODE_GL16));
+        // A cleanup, which was going out as GC16.
+        assert_eq!(again(WAVEFORM_MODE_GL16, UPDATE_MODE_PARTIAL), (WAVEFORM_MODE_DU, WAVEFORM_MODE_GL16));
+        assert_eq!(again(WAVEFORM_MODE_GC16, UPDATE_MODE_FULL), (WAVEFORM_MODE_GC16, WAVEFORM_MODE_GC16));
     }
 }

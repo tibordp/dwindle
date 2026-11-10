@@ -8,13 +8,13 @@ use dwindle_ui::compositor::{Panel, PanelUpdate, Waveform};
 use dwindle_ui::geom::Rect;
 use dwindle_ui::surface::{Surface, quantize};
 
-/// About how long each waveform takes on the panel.
+/// How long each waveform takes on the panel, as the Kindle's driver timed them at 20 °C.
 fn latency(w: Waveform) -> Duration {
     Duration::from_millis(match w {
-        Waveform::A2 => 80,
-        Waveform::Du => 120,
-        Waveform::Gl16 => 300,
-        Waveform::Gc16 => 450,
+        Waveform::A2 => 185,
+        Waveform::Du => 385,
+        Waveform::Gl16 => 655,
+        Waveform::Gc16 => 650,
     })
 }
 

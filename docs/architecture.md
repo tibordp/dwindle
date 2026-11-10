@@ -23,7 +23,7 @@ modules have to be built from Amazon's source to load.
 
 Three things about this hardware shape everything:
 
-- **The panel is slow and keeps its picture without power.** A refresh takes 120 to 450
+- **The panel is slow and keeps its picture without power.** A refresh takes 190 to 650
   ms, can flash, leaves ghosts and costs energy, and a picture stays up through a suspend.
   So refreshing is a decision made centrally, nothing redraws by itself, and an app can go
   on being useful while the system sleeps.

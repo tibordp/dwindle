@@ -777,6 +777,9 @@ struct Host {
     clipboard: String,
     /// The layer each finger went down on.
     fingers: Vec<(u32, LayerId)>,
+    /// Every finger on the screen, wherever it is and whoever gets it: the compositor
+    /// cleans nothing up under one.
+    down: Vec<usize>,
     kiosk: Option<Kiosk>,
 }
 
@@ -808,7 +811,7 @@ pub fn run(fb_path: &str, touch_path: &'static str, shell: Shell, runtime: tokio
     let sleep_screen = c.add_layer(screen, 100);
     let edge = TopEdge::default();
     let apps = shell.apps.into_iter().map(|app| Slot { app, layer: None, stopped: false }).collect();
-    let mut host = Host { c, runtime, tx, apps, front: 0, sleep_screen, keyboard, sheet, power, edge, stopped: shell.stopped, chooser: shell.choosing, choosing: None, back: Vec::new(), going_down: None, showing_asleep: None, covered: false, clipboard: String::new(), fingers: Vec::new(), kiosk: None };
+    let mut host = Host { c, runtime, tx, apps, front: 0, sleep_screen, keyboard, sheet, power, edge, stopped: shell.stopped, chooser: shell.choosing, choosing: None, back: Vec::new(), going_down: None, showing_asleep: None, covered: false, clipboard: String::new(), fingers: Vec::new(), down: Vec::new(), kiosk: None };
     if !host.apps.is_empty() {
         host.bring_to_front(0, clock::since_boot());
     }
@@ -1012,6 +1015,9 @@ impl Host {
                 if let Some((reply, _)) = self.showing_asleep.take() {
                     let _ = reply.send(Ok(()));
                 }
+                // A finger that was down as it went to sleep may never be seen lifting.
+                self.down.clear();
+                self.c.touching(false, now);
                 self.c.set_visible(self.sleep_screen.0, false, Kind::Content);
                 self.tell_front(Input::Phase(Phase::Waking));
                 if let Some(id) = self.front_id() {
@@ -1424,6 +1430,12 @@ impl Host {
             touch::Phase::Move => TouchPhase::Move,
             touch::Phase::Up => TouchPhase::Up,
         };
+        match t.phase {
+            touch::Phase::Down if !self.down.contains(&t.finger) => self.down.push(t.finger),
+            touch::Phase::Up => self.down.retain(|f| *f != t.finger),
+            _ => {}
+        }
+        self.c.touching(!self.down.is_empty(), now);
         let touch = Touch { finger: t.finger as u32, at: Point::new(t.x, t.y), phase };
         // In kiosk mode the top edge is the app's like the rest.
         if self.c.is_visible(self.sheet.id) || self.c.is_visible(self.power.id) || self.kiosk.is_some() {

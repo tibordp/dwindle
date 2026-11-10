@@ -148,10 +148,18 @@ waveform.
 | Motion | dragging, smooth scrolling | A2: fastest, black and white | yes |
 | Full | page turns, clearing ghosting | GC16: flashes | no |
 
+- **How long they take,** as the driver timed them on the Kindle at 20 °C: A2
+  about 185 ms, DU 385 ms, GL16 and GC16 650 ms. An update of pixels that
+  another is still changing waits for it, so a press and its release are two
+  DUs end to end, however short the tap.
 - **Fast now, clean later.** Rectangles updated with Feedback or Motion are
   remembered as rough. Once nothing has touched them for a few hundred
   milliseconds, the compositor redraws them at quality. Typing, scrolling
   and pressing all rely on this one mechanism.
+- **Not under a finger.** The cleanup waits while a finger is down, and for
+  the same quiet after the last lifts: a press that's held would be cleaned
+  up pressed, for nothing, and its release would wait for that to finish.
+  A finger that only rests there holds it back for two seconds at most.
 - **Fast updates send black and white.** The controller takes what was
   last sent as what the panel shows, and drives only pixels that differ
   from it. Sent greys, a black-and-white waveform shows an approximation
@@ -704,8 +712,8 @@ system's own layers come sideways over one, as they do on the device held that w
   keyboard types too; Ctrl-K says whether it counts as a hardware keyboard,
   which keeps the on-screen one away.
 - **It behaves like the panel:**
-  - each waveform's latency (about 120 ms for DU, 300 ms for GL16, 450 ms
-    for GC16);
+  - each waveform's latency, as measured on the Kindle at 20 °C (about 185 ms
+    for A2, 385 ms for DU, 650 ms for GL16 and GC16);
   - a visible flash for full refreshes;
   - fast updates shown in black and white until their cleanup.
 - **A debug overlay outlines each update** with its kind.
