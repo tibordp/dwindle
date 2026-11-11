@@ -77,7 +77,7 @@ pub fn shell() -> Shell {
     }
     Shell {
         apps,
-        sheet: SystemLayer { root: sheet::root, place: Place::Top(sheet::HEIGHT) },
+        sheet: SystemLayer { root: sheet::root, place: Place::Top { most: sheet::HEIGHT, height: sheet::height } },
         power: SystemLayer { root: |_, _| sheet::power_menu(), place: Place::Middle(sheet::POWER_WIDTH, sheet::POWER_HEIGHT) },
         stopped: stopped::root,
         choosing: Chooser { root: chooser::root, size: chooser::size },

@@ -123,8 +123,9 @@ pub struct App {
 /// Where a system layer goes.
 #[derive(Clone, Copy)]
 pub enum Place {
-    /// Across the top, this tall.
-    Top(i32),
+    /// Across the top, at most `most` tall, and as tall as `height` says for the apps
+    /// that are open when it opens, or while it's open.
+    Top { most: i32, height: fn(&[OpenApp]) -> i32 },
     /// In the middle, this big.
     Middle(i32, i32),
 }
@@ -146,8 +147,6 @@ pub struct OpenApp {
     pub front: bool,
     /// When it was last in front, in Unix time.
     pub used: i64,
-    /// The app can be closed: every app but the first, which [`Request::Home`] goes to.
-    pub closes: bool,
     /// The app is in a process of its own, which can be killed.
     pub kills: bool,
 }
@@ -735,6 +734,7 @@ struct Overlay {
     id: LayerId,
     input: tmpsc::UnboundedSender<Input<Request>>,
     root: fn(u64, &[OpenApp]) -> Element<Request>,
+    place: Place,
     /// How many times it has opened.
     opened: u64,
 }
@@ -743,18 +743,19 @@ impl Overlay {
     fn start(c: &mut Compositor<Epdc>, runtime: &tokio::runtime::Handle, who: Who, layer: SystemLayer, tx: &Sender<Msg>) -> Overlay {
         let screen = c.screen();
         let area = match layer.place {
-            Place::Top(h) => Rect::new(0, 0, screen.w, h),
+            Place::Top { most, .. } => Rect::new(0, 0, screen.w, most),
             Place::Middle(w, h) => Rect::new((screen.w - w) / 2, (screen.h - h) / 2, w, h),
         };
         let (id, surface) = c.add_layer(area, 60);
         let (input, rx) = tmpsc::unbounded_channel();
         run_here(runtime, who, (layer.root)(0, &[]), surface, rx, false, tx.clone(), |r| Some(Msg::System(r)));
-        Overlay { id, input, root: layer.root, opened: 0 }
+        Overlay { id, input, root: layer.root, place: layer.place, opened: 0 }
     }
 
     fn open(&mut self, c: &mut Compositor<Epdc>, apps: &[OpenApp], now: Duration) {
         self.opened += 1;
         let _ = self.input.send(Input::Root((self.root)(self.opened, apps)));
+        self.fit(c, apps);
         let _ = self.input.send(Input::Phase(Phase::Shown));
         c.set_visible(self.id, true, Kind::Full);
         c.wait_for(&[self.id], now);
@@ -766,9 +767,17 @@ impl Overlay {
     }
 
     /// While the layer is open, shows these apps instead.
-    fn apps_changed(&self, c: &Compositor<Epdc>, apps: &[OpenApp]) {
+    fn apps_changed(&self, c: &mut Compositor<Epdc>, apps: &[OpenApp]) {
         if c.is_visible(self.id) {
             let _ = self.input.send(Input::Root((self.root)(self.opened, apps)));
+            self.fit(c, apps);
+        }
+    }
+
+    /// A layer across the top made as tall as `height` says for these apps.
+    fn fit(&self, c: &mut Compositor<Epdc>, apps: &[OpenApp]) {
+        if let Place::Top { height, .. } = self.place {
+            c.set_height(self.id, height(apps), Kind::Full);
         }
     }
 }
@@ -1065,7 +1074,7 @@ impl Host {
                         self.show_stopped((!started).then_some(why), now);
                     }
                     let apps = self.open_apps();
-                    self.sheet.apps_changed(&self.c, &apps);
+                    self.sheet.apps_changed(&mut self.c, &apps);
                     if let Some(kiosk) = self.kiosk.as_mut().filter(|k| k.app == i) {
                         if now.saturating_sub(kiosk.since) >= KIOSK_SETTLED {
                             kiosk.failures = 0;
@@ -1152,18 +1161,17 @@ impl Host {
     }
 
     /// The apps running, as the system sheet shows them: the one in front first, then the
-    /// rest by when they were last in front. The first app is there only while it's in
-    /// front, as the sheet has a button of its own for it.
+    /// rest by when they were last in front. The first app, which [`Request::Home`] goes to,
+    /// isn't one of them, as the sheet has a button of its own for it.
     fn open_apps(&self) -> Vec<OpenApp> {
         let mut apps: Vec<OpenApp> = (self.apps.iter().enumerate())
-            .filter(|(i, s)| *i == self.front || (*i != 0 && s.layer.is_some()))
+            .filter(|(i, s)| *i != 0 && s.layer.is_some())
             .map(|(i, s)| OpenApp {
                 name: s.app.name,
                 label: s.app.label,
                 icon: s.app.icon,
                 front: i == self.front,
                 used: s.used,
-                closes: i != 0,
                 kills: s.layer.as_ref().is_some_and(|l| l.pid.load(Ordering::SeqCst) != 0),
             })
             .collect();
@@ -1198,7 +1206,7 @@ impl Host {
         self.stop_showing_stopped(i);
         self.stop(i);
         let apps = self.open_apps();
-        self.sheet.apps_changed(&self.c, &apps);
+        self.sheet.apps_changed(&mut self.c, &apps);
     }
 
     fn close_sheet(&mut self) {

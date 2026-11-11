@@ -269,6 +269,22 @@ impl<P: Panel> Compositor<P> {
         self.record(area, kind, None);
     }
 
+    /// Shows only the top `height` rows of a layer, at most as many as its surface has: for
+    /// one whose tree is shorter at some times than others. What the change uncovers or
+    /// covers is refreshed.
+    pub fn set_height(&mut self, id: LayerId, height: i32, kind: Kind) {
+        let Some(layer) = self.layers.iter_mut().find(|l| l.id == id && !l.landscape) else { return };
+        let height = height.clamp(0, lock(&layer.surface).height);
+        if layer.area.h == height {
+            return;
+        }
+        let changed = Rect::new(layer.area.x, layer.area.y + height.min(layer.area.h), layer.area.w, (height - layer.area.h).abs());
+        layer.area.h = height;
+        if layer.visible {
+            self.record(changed, kind, None);
+        }
+    }
+
     /// The layer that keys go to.
     pub fn focus(&mut self, id: Option<LayerId>) {
         self.focused = id;
@@ -625,6 +641,27 @@ mod tests {
 
     fn quality(rect: Rect) -> PanelUpdate {
         PanelUpdate { rect, waveform: Waveform::Gl16, full: false }
+    }
+
+    #[test]
+    fn a_shorter_layer_shows_whats_under_the_rest_of_it() {
+        let mut c = compositor();
+        let (_, app_surface) = app(&mut c);
+        lock(&app_surface).painter().fill(0x44);
+        let (sheet, s) = c.add_layer(Rect::new(0, 0, 640, 300), 60);
+        lock(&s).painter().fill(0);
+        c.set_height(sheet, 200, Kind::Full);
+        c.set_visible(sheet, true, Kind::Full);
+        assert_eq!(take(&mut c), [full(Rect::new(0, 0, 640, 200))]);
+        assert_eq!((c.panel().fb.get(5, 199), c.panel().fb.get(5, 200)), (0, 255));
+        assert_eq!(c.route(Point::new(5, 250)).map(|(id, _)| id == sheet), Some(false));
+        // Taller again, as tall as its surface at most: only what changed goes out.
+        c.set_height(sheet, 900, Kind::Full);
+        assert_eq!(take(&mut c), [full(Rect::new(0, 200, 640, 100))]);
+        assert_eq!(c.panel().fb.get(5, 299), 0);
+        c.set_height(sheet, 250, Kind::Full);
+        assert_eq!(take(&mut c), [full(Rect::new(0, 250, 640, 50))]);
+        assert_eq!(c.panel().fb.get(5, 260), 0x44);
     }
 
     #[test]

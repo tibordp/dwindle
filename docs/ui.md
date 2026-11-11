@@ -205,15 +205,16 @@ what they painted to stay up, through suspend too.
     **settings** (a gear, which opens the settings app) and **power**;
   - the open apps, as a row of small tiles, five to a page: the app in front first,
     then the rest by when they were last in front, each tile saying when (a time today,
-    "yesterday", a day of the week, or a date). The launcher is there only while
-    it's in front, as home has a button of its own. With more than five, arrows either
+    "yesterday", a day of the week, or a date). The launcher isn't there, as home has a
+    button of its own. With nothing open, there's no row, and the sheet ends under the
+    buttons. With more than five, arrows either
     side of the row, as tall as the tiles and with no border, turn the pages; the row
     keeps its place and its height however many there are.
 - Tapping an open app's tile brings it to the front. Holding one offers **Close**,
   which asks the app to stop as going to the back does for an app that doesn't keep
   running there, and **Kill** for an app in a process of its own, which ends that
-  process at once. Neither is offered for the launcher. Closing the app in front goes
-  home; the sheet stays open, showing what's left.
+  process at once. Closing the app in front goes home; the sheet stays open, showing
+  what's left.
 - Power offers its choices in a dialog: reboot (arm, then reboot), power off
   (arm, then power off) and reboot to recovery (reboot without arming). It's a layer of its own, as the sheet is too short to
   hold it, and while it's up nothing else answers.

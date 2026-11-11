@@ -22,8 +22,9 @@ use crate::sys::clock;
 use crate::ui::{OpenApp, Request};
 use crate::net;
 
-/// How tall the sheet is.
-pub const HEIGHT: i32 = 564;
+/// How tall the sheet is with apps open, and with none.
+pub const HEIGHT: i32 = 562;
+const HEIGHT_ALONE: i32 = 323;
 /// How many open apps a page has.
 const PAGE: usize = 5;
 /// How tall a page of open apps is: a small tile with a line under its name.
@@ -128,7 +129,8 @@ impl Component for Sheet {
     }
 
     fn view(&self, page: &Page) -> Element<Msg> {
-        column([expand(content(page, &self.apps)).into(), rule().strong().into()]).into()
+        // The layer shows only as much as [`height`] says, which ends with the rule.
+        column([content(page, &self.apps), rule().strong().into()]).into()
     }
 }
 
@@ -155,13 +157,16 @@ fn content(page: &Page, apps: &[OpenApp]) -> Element<Msg> {
         icon_button(Icon::Gear).on_press(Msg::Out(Request::Open(super::SETTINGS))).into(),
         icon_button(Icon::Power).on_press(Msg::Out(Request::PowerMenu)).into(),
     ];
-    column([
+    let mut items: Vec<Element<Msg>> = vec![
         row(status).spacing(theme::SPACE_M).into(),
         slider(page.light, LIGHT_STEPS).on_change(Msg::Light).into(),
         grid([Track::Fr(1); 4], icons).spacing(theme::SPACE_M).into(),
-        rule().into(),
-        open_apps(page, apps),
-    ])
+    ];
+    if !apps.is_empty() {
+        items.push(rule().into());
+        items.push(open_apps(page, apps));
+    }
+    column(items)
     .spacing(theme::SPACE_M)
     .padding(theme::SPACE_M)
     .align(Align::Stretch)
@@ -177,7 +182,7 @@ fn open_apps(page: &Page, apps: &[OpenApp]) -> Element<Msg> {
     let first = shown * PAGE;
     let tiles = (first..first + PAGE).map(|i| match apps.get(i) {
         Some(app) => tile(app, page.now),
-        // There's always the app in front, which keeps the row as tall as a tile.
+        // The row is there only with an app in it, which keeps it as tall as a tile.
         None => space(0, 0).into(),
     });
     let arrow = |icon, to: Option<usize>| -> Element<Msg> {
@@ -205,9 +210,7 @@ fn tile(app: &OpenApp, now: i64) -> Element<Msg> {
     let when = if app.front { "in front".to_owned() } else { last_used(app.used, now, clock::zone_at(now).0 as i64) };
     let tile = app_tile(app.icon, app.label).small().detail(when).on_press(Msg::Out(Request::Open(app.name)));
     let mut menu = context_menu(tile);
-    if app.closes {
-        menu = menu.item(format!("Close {}", app.label), Msg::Out(Request::Close(app.name)));
-    }
+    menu = menu.item(format!("Close {}", app.label), Msg::Out(Request::Close(app.name)));
     if app.kills {
         menu = menu.item(format!("Kill {}", app.label), Msg::Out(Request::Kill(app.name)));
     }
@@ -226,6 +229,11 @@ fn last_used(at: i64, now: i64, offset: i64) -> String {
         2..=6 => civil.weekday().to_owned(),
         _ => format!("{} {}", civil.day, &civil.month_name()[..3]),
     }
+}
+
+/// How tall the sheet is with `apps` open: with none, there's no row for them.
+pub fn height(apps: &[OpenApp]) -> i32 {
+    if apps.is_empty() { HEIGHT_ALONE } else { HEIGHT }
 }
 
 /// The sheet, read afresh each time `opened` changes, showing `apps`.
@@ -277,15 +285,18 @@ mod tests {
     }
 
     fn app(name: &'static str, front: bool) -> OpenApp {
-        OpenApp { name, label: "Terminal", icon: Icon::Terminal, front, used: 0, closes: true, kills: true }
+        OpenApp { name, label: "Terminal", icon: Icon::Terminal, front, used: 0, kills: true }
     }
 
     #[test]
-    fn the_sheet_with_a_page_of_apps_fits_its_layer() {
+    fn the_sheet_is_as_tall_as_it_says_with_apps_open_and_without() {
         let apps: Vec<OpenApp> = (0..7).map(|i| app(["a", "b", "c", "d", "e", "f", "g"][i], i == 0)).collect();
         let page = Page { hostname: "dwindle".into(), time: "14:33 CET".into(), battery: Some((76, true)), ..Page::default() };
-        let wants = inked_height(column([content(&page, &apps), rule().strong().into()]).into());
-        assert!((wants..wants + theme::SPACE_S).contains(&HEIGHT), "it wants {wants}");
+        for apps in [&apps[..], &[]] {
+            let wants = inked_height(column([content(&page, apps), rule().strong().into()]).into());
+            assert_eq!(wants, height(apps), "with {} apps", apps.len());
+        }
+        assert_eq!(HEIGHT, height(&apps));
     }
 
     #[test]
