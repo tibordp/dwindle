@@ -1,0 +1,202 @@
+/* dwindle's site: black and white, in the fonts dwindle draws with. */
+
+@font-face {
+    font-family: "Ubuntu";
+    font-weight: 300;
+    src: url("fonts/Ubuntu-Light.ttf") format("truetype");
+}
+
+@font-face {
+    font-family: "Hack";
+    src: url("fonts/Hack-Regular.ttf") format("truetype");
+}
+
+:root {
+    --paper: #fff;
+    --ink: #000;
+    --quiet: #555;
+    --line: #000;
+    --rule: #ccc;
+    --radius: 6px;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --paper: #000;
+        --ink: #fff;
+        --quiet: #aaa;
+        --line: #fff;
+        --rule: #444;
+    }
+    /* The screenshots go dark the way a Dwindle does: inverted. */
+    .screen img:not(.dark) {
+        filter: invert(1);
+    }
+}
+
+* {
+    box-sizing: border-box;
+}
+
+html {
+    background: var(--paper);
+    color: var(--ink);
+    font: 300 19px/1.55 "Ubuntu", system-ui, sans-serif;
+}
+
+body {
+    margin: 0 auto;
+    max-width: 1080px;
+    padding: 0 24px 64px;
+}
+
+a {
+    color: inherit;
+    text-underline-offset: 3px;
+}
+
+h1, h2, h3 {
+    font-weight: 300;
+    line-height: 1.2;
+    margin: 0;
+}
+
+h1 {
+    font-size: 64px;
+    letter-spacing: -1px;
+}
+
+h2 {
+    font-size: 34px;
+    margin-bottom: 20px;
+}
+
+h3 {
+    font-size: 22px;
+}
+
+code, pre {
+    font-family: "Hack", ui-monospace, monospace;
+    font-size: 15px;
+}
+
+pre {
+    border: 2px solid var(--line);
+    border-radius: var(--radius);
+    margin: 16px 0;
+    overflow-x: auto;
+    padding: 14px 16px;
+}
+
+header {
+    align-items: baseline;
+    border-bottom: 3px solid var(--line);
+    display: flex;
+    gap: 24px;
+    justify-content: space-between;
+    padding: 24px 0 16px;
+}
+
+header .name {
+    font-size: 28px;
+    text-decoration: none;
+}
+
+nav {
+    display: flex;
+    gap: 20px;
+}
+
+section {
+    border-bottom: 1px solid var(--rule);
+    padding: 56px 0;
+}
+
+section:last-of-type {
+    border-bottom: none;
+}
+
+.intro {
+    align-items: center;
+    display: grid;
+    gap: 48px;
+    grid-template-columns: 1fr 360px;
+}
+
+.intro p {
+    font-size: 22px;
+    margin: 20px 0 28px;
+}
+
+.button {
+    border: 2px solid var(--line);
+    border-radius: var(--radius);
+    display: inline-block;
+    margin: 4px 12px 4px 0;
+    padding: 10px 22px;
+    text-decoration: none;
+}
+
+.button.primary {
+    background: var(--ink);
+    color: var(--paper);
+}
+
+.screen {
+    margin: 0;
+}
+
+.screen img {
+    border: 2px solid var(--line);
+    border-radius: var(--radius);
+    display: block;
+    height: auto;
+    width: 100%;
+}
+
+.screen figcaption {
+    color: var(--quiet);
+    font-size: 16px;
+    margin-top: 10px;
+}
+
+.gallery {
+    display: grid;
+    gap: 40px 28px;
+    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+}
+
+.features {
+    display: grid;
+    gap: 28px 40px;
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+}
+
+.features p, .points p {
+    margin: 6px 0 0;
+}
+
+.points {
+    display: grid;
+    gap: 20px;
+    max-width: 760px;
+}
+
+footer {
+    border-top: 3px solid var(--line);
+    color: var(--quiet);
+    font-size: 16px;
+    padding-top: 20px;
+}
+
+@media (max-width: 760px) {
+    h1 {
+        font-size: 48px;
+    }
+    .intro {
+        grid-template-columns: 1fr;
+    }
+    .intro .screen {
+        max-width: 360px;
+    }
+}

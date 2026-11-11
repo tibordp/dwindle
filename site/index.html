@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>dwindle: a userland for the Kindle Paperwhite 3</title>
+    <meta name="description" content="dwindle replaces the Kindle Paperwhite 3's software with one Rust binary: its own boot, networking, SSH, an E Ink UI and apps.">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <header>
+        <a class="name" href="#">dwindle</a>
+        <nav>
+            <a href="#screens">Screens</a>
+            <a href="#install">Install</a>
+            <a href="https://github.com/tibordp/dwindle">Source</a>
+        </nav>
+    </header>
+
+    <section class="intro">
+        <div>
+            <h1>A new userland for the Kindle Paperwhite&nbsp;3</h1>
+            <p>
+                dwindle is one Rust binary that runs as PID&nbsp;1 in place of Amazon's software,
+                and does the work itself: booting, Wi-Fi and USB networking, SSH, the E Ink
+                screen and its apps, and power management. A Kindle running it is a Dwindle.
+            </p>
+            <a class="button primary" href="https://github.com/tibordp/dwindle/releases">Download</a>
+            <a class="button" href="https://github.com/tibordp/dwindle">Source on GitHub</a>
+        </div>
+        <figure class="screen">
+            <img src="screenshots/home.png" width="1072" height="1448" alt="The home screen: the time and date over a grid of app icons">
+        </figure>
+    </section>
+
+    <section>
+        <h2>What it does</h2>
+        <div class="features">
+            <div>
+                <h3>Made for E Ink</h3>
+                <p>A UI toolkit that refreshes only the parts of the screen that change, picks the
+                waveform for each change, and keeps fast updates black and white so that they
+                need no second pass. Dark mode inverts the screen, but for pictures.</p>
+            </div>
+            <div>
+                <h3>Apps</h3>
+                <p>Notes, Sketch, Calendar, Calculator, Weather, Files, Paper for printed pages, a
+                browser that shows pages as text and pictures, QR code, Trackpad, Terminal, and a
+                Games folder with Snake,
+                Minesweeper, 2048, Sudoku and Chess. Most apps run in processes of their own.</p>
+            </div>
+            <div>
+                <h3>Chess three ways</h3>
+                <p>Two players on one Dwindle, against the Dwindle at three levels of play, or against
+                another Dwindle on the same Wi-Fi network, with draws and rematches.</p>
+            </div>
+            <div>
+                <h3>Networking</h3>
+                <p>Wi-Fi with WPA2-Personal and its own supplicant, USB networking with DHCP for the
+                computer on the cable, IPv6 beside IPv4, and mDNS, so a Dwindle is
+                <code>dwindle.local</code>.</p>
+            </div>
+            <div>
+                <h3>SSH and a shell</h3>
+                <p>Public-key logins, SFTP for the whole filesystem, and a shell of dwindle's own
+                commands for installing, settings, logs and the screen.</p>
+            </div>
+            <div>
+                <h3>Linux userlands</h3>
+                <p>Chroots: Alpine or any other root filesystem in an image on the user store, with
+                shells over SSH or in the Terminal app.</p>
+            </div>
+            <div>
+                <h3>A printer and a remote screen</h3>
+                <p>Other devices on the network can print to a Dwindle with AirPrint or IPP
+                Everywhere, and see its screen over VNC.</p>
+            </div>
+            <div>
+                <h3>Power</h3>
+                <p>One controller decides when to dim, sleep and save power on Wi-Fi, from the
+                needs that services and apps declare, and timers wake the system from suspend.</p>
+            </div>
+        </div>
+    </section>
+
+    <section id="screens">
+        <h2>Screens</h2>
+        <div class="gallery">
+            <figure class="screen">
+                <img src="screenshots/games.png" width="1072" height="1448" loading="lazy" alt="The home screen with the Games folder open along the bottom">
+                <figcaption>The Games folder</figcaption>
+            </figure>
+            <figure class="screen">
+                <img src="screenshots/sheet.png" width="1072" height="1448" loading="lazy" alt="The system sheet over a chess game: the clock, battery, light, buttons and the open apps">
+                <figcaption>The system sheet, with the open apps</figcaption>
+            </figure>
+            <figure class="screen">
+                <img src="screenshots/chess.png" width="1072" height="1448" loading="lazy" alt="A chess game, a knight picked up and its moves marked">
+                <figcaption>Chess</figcaption>
+            </figure>
+            <figure class="screen">
+                <img src="screenshots/sudoku.png" width="1072" height="1448" loading="lazy" alt="A Sudoku puzzle with pencil marks, and the number pad">
+                <figcaption>Sudoku</figcaption>
+            </figure>
+            <figure class="screen">
+                <img src="screenshots/minesweeper.png" width="1072" height="1448" loading="lazy" alt="A Minesweeper board, part opened, with flags">
+                <figcaption>Minesweeper</figcaption>
+            </figure>
+            <figure class="screen">
+                <img src="screenshots/2048.png" width="1072" height="1448" loading="lazy" alt="A game of 2048 up to 1024">
+                <figcaption>2048</figcaption>
+            </figure>
+            <figure class="screen">
+                <img src="screenshots/notes.png" width="1072" height="1448" loading="lazy" alt="A note being written">
+                <figcaption>Notes</figcaption>
+            </figure>
+            <figure class="screen">
+                <img src="screenshots/calendar.png" width="1072" height="1448" loading="lazy" alt="This month's calendar">
+                <figcaption>Calendar</figcaption>
+            </figure>
+            <figure class="screen">
+                <img src="screenshots/settings.png" width="1072" height="1448" loading="lazy" alt="Settings: Wi-Fi, display, time, device, USB, printer, remote screen, SSH and About">
+                <figcaption>Settings</figcaption>
+            </figure>
+            <figure class="screen">
+                <img class="dark" src="screenshots/chess-dark.png" width="1072" height="1448" loading="lazy" alt="The chess game in dark mode, white on black">
+                <figcaption>Dark mode</figcaption>
+            </figure>
+        </div>
+    </section>
+
+    <section id="install">
+        <h2>Before you install</h2>
+        <div class="points">
+            <div>
+                <h3>The device</h3>
+                <p>A Kindle Paperwhite 3 (7th generation, Wi-Fi) on Amazon's firmware 5.16.2.1.1,
+                jailbroken, with SSH working. Other Kindles and other firmware versions aren't
+                supported. dwindle doesn't read e-books, and has nothing of Amazon's store.</p>
+            </div>
+            <div>
+                <h3>The risks</h3>
+                <p>dwindle replaces the system that boots. Amazon's system stays on the disk beside
+                it, and booting dwindle lasts one boot, so after any failure the next boot is a
+                recovery build. The raw area before the first partition, where the panel's
+                waveform is, is never written. Back up the whole eMMC before installing all the
+                same: the
+                <a href="https://github.com/tibordp/dwindle#risks-and-what-protects-against-them">README</a>
+                says how.</p>
+            </div>
+            <div>
+                <h3>Installing</h3>
+                <p>Download a release, unpack it, and from a checkout of the source at the same
+                version:</p>
+                <pre>DWINDLE_RELEASE=path/to/dwindle-VERSION scripts/kindle.sh install
+scripts/kindle.sh arm
+scripts/kindle.sh ssh reboot</pre>
+                <p>The <a href="https://github.com/tibordp/dwindle#installing-a-release">README</a>
+                has the details, and how to build dwindle yourself.</p>
+            </div>
+        </div>
+    </section>
+
+    <footer>
+        dwindle is free software under the
+        <a href="https://github.com/tibordp/dwindle/blob/main/LICENSE">GNU General Public License, version 3 or later</a>.
+        The kernel built into it is Linux, under the GPL version 2, and each release has its source.
+        Kindle is a trademark of Amazon, which has nothing to do with dwindle.
+        The fonts are Ubuntu Light (<a href="fonts/UFL.txt">Ubuntu Font Licence</a>) and Hack
+        (<a href="fonts/Hack-Regular.txt">MIT and Bitstream Vera</a>).
+    </footer>
+</body>
+</html>

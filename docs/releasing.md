@@ -60,3 +60,12 @@ and modules takes the Docker image in `modules/` (Ubuntu 16.04, for Linaro's GCC
 
 `DWINDLE_RELEASE=path/to/dwindle-VERSION scripts/kindle.sh install` installs an unpacked
 release's binaries rather than building them; README.md has the rest.
+
+## The website
+
+`site/` is the website, published to GitHub Pages by `.github/workflows/pages.yml` whenever it
+changes on main. Its fonts are the ones dwindle draws with. `scripts/screenshots.sh` takes the
+screenshots in `site/screenshots/` from a running Dwindle over SSH (`DWINDLE_HOST`, by default
+`dwindle.local`): it starts the games from the saves in `scripts/screenshots/`, taps where the
+current layout puts things, and puts back the Dwindle's own saves, notes and dark mode setting
+afterwards. Run it again after a change to the UI, and commit the new pictures.
