@@ -31,6 +31,10 @@ release workflow.
   in** runs the main build's tests with them, in the same image.
 - **Licences** run `cargo deny check licenses sources`: every crate has to be under a licence in
   `deny.toml`, all of which dwindle's GPL-3.0-or-later can be distributed with, from crates.io.
+  It also checks that `THIRD-PARTY.md` is what `scripts/third-party.sh` writes now: every
+  crate built in, and its licence's text, from `about.toml` and `about.hbs`. Settings' About
+  page in the main build shows it, and a release ships it, so after a change of dependencies,
+  run the script and commit what it writes.
 
 `.github/workflows/release.yml` runs for a tag `v*`. It checks that the tag is the workspace's
 version, builds the kernel, then the main, recovery and shim builds with `scripts/kindle.sh
@@ -38,8 +42,7 @@ build` (which checks that the recovery build doesn't depend on our kernel or on 
 and packs them with `scripts/package.sh` into a GitHub release:
 
 - `dwindle-VERSION.tar.gz`: `dwindle.main`, `dwindle.recovery` and `init`, dwindle's licence,
-  the icons' and the SDMA firmware's, and `THIRD-PARTY.md`, which `cargo about` writes from
-  `about.toml` and `about.hbs`: every crate in the binaries, and its licence's text.
+  the icons' and the SDMA firmware's, and `THIRD-PARTY.md`.
 - `dwindle-VERSION-kernel-source.tar.gz`: the source of the kernel in `dwindle.main`, which
   the GPL version 2 asks to be offered with it: Amazon's `linux-3.0.35.tar.gz` and `modules/`
   as of the release.

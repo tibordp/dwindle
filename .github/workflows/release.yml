@@ -37,7 +37,7 @@ jobs:
           version: 0.15.2
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-zigbuild,cargo-about
+          tool: cargo-zigbuild
       - name: Build
         run: scripts/kindle.sh build
       - name: Package

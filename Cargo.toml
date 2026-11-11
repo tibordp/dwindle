@@ -78,6 +78,10 @@ sleep = []
 # Showing local time, with the tz database built in. Without it, everything's UTC.
 timezones = ["dep:jiff-tzdb", "dep:tz-rs"]
 
+[build-dependencies]
+# THIRD-PARTY.md, gzipped into the main build for Settings' About page.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
 [profile.release]
 panic = "abort"
 opt-level = 3

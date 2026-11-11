@@ -166,6 +166,13 @@ enum Page {
     /// Keys found somewhere, to add.
     #[cfg(feature = "persistence")]
     NewKeys,
+    About,
+    /// The third-party libraries and fonts in the binary, under licences of their own.
+    #[cfg(feature = "apps")]
+    Licences,
+    /// One of those licences, by its place among them.
+    #[cfg(feature = "apps")]
+    Licence(usize),
 }
 
 /// A network in range, as many APs as have its name reduced to the strongest.
@@ -254,6 +261,7 @@ enum Msg {
     Forget(String),
     Dismiss,
     Light(u32),
+    Dark(bool),
     SetTimeout(Timeout, Option<u64>),
     #[cfg(feature = "timezones")]
     SetZone(String),
@@ -388,6 +396,9 @@ impl Component for Settings {
             }
             Msg::Dismiss => s.asking = None,
             Msg::Light(step) => power::set_light(level_of(step, backlight::max().unwrap_or(4095))),
+            Msg::Dark(on) => {
+                settings::set(&keys::DARK, on);
+            }
             Msg::SetTimeout(which, seconds) => {
                 settings::set(which.key(), seconds.map(Duration::from_secs));
                 s.stack.pop();
@@ -573,6 +584,14 @@ impl Component for Settings {
             Page::GitHub => ("Keys from GitHub".to_owned(), github_page(s)),
             #[cfg(feature = "persistence")]
             Page::NewKeys => ("Add keys".to_owned(), new_keys_page(s)),
+            Page::About => ("About".to_owned(), about_page()),
+            #[cfg(feature = "apps")]
+            Page::Licences => ("Third-party licences".to_owned(), licences_page()),
+            #[cfg(feature = "apps")]
+            Page::Licence(i) => {
+                let name = super::licences::notices().get(*i).map_or("Licence", |n| n.name.as_str());
+                (name.to_owned(), licence_page(*i))
+            }
         };
         let heading = TextStyle::new(FontClass::Sans, theme::LARGE).bold();
         let header: Element<Msg> = if s.stack.is_empty() {
@@ -613,7 +632,7 @@ fn root_page() -> Element<Msg> {
     let signal = Icon::Wifi { on: status != wifi::Status::Off, connected: matches!(status, wifi::Status::Connected { .. }) };
     rows([
         entry(signal, "Wi-Fi", status.to_string(), Page::Wifi),
-        entry(Icon::Sun, "Display & power", "brightness, dimming, sleeping".to_owned(), Page::Power),
+        entry(Icon::Sun, "Display & power", "brightness, dark mode, dimming, sleeping".to_owned(), Page::Power),
         entry(Icon::Clock, "Time", clock::format_local(clock::now()), Page::Time),
         entry(Icon::Tablet, "Device", net::hostname(), Page::Device),
         entry(Icon::Usb, "USB", usb_title(usb::active()).to_owned(), Page::Usb),
@@ -623,7 +642,44 @@ fn root_page() -> Element<Msg> {
         entry(Icon::ScreenShare, "Remote screen", if crate::vnc::state().is_some() { "on".to_owned() } else { "off".to_owned() }, Page::Vnc),
         #[cfg(feature = "persistence")]
         entry(Icon::Key, "SSH", ssh_summary(), Page::Ssh),
+        entry(Icon::Info, "About", format!("dwindle {}", env!("CARGO_PKG_VERSION")), Page::About),
     ])
+}
+
+/// The repository with dwindle's source and the kernel's.
+const SOURCE: &str = "github.com/tibordp/dwindle";
+
+/// The version, the licence and the source's location, as the GPL asks an interactive
+/// program to show; and the third-party licences.
+fn about_page() -> Element<Msg> {
+    // The licences are only in the main build.
+    #[cfg_attr(not(feature = "apps"), allow(unused_mut))]
+    let mut items: Vec<Element<Msg>> = vec![
+        text(format!("dwindle {}, build {}", env!("CARGO_PKG_VERSION"), crate::BUILD)).style(theme::body().bold()).into(),
+        text("dwindle is free software: you can share it and change it under the terms of the GNU General Public License, version 3 or later. dwindle comes with no warranty.").into(),
+        text(format!("The source of dwindle, and of the kernel it runs, is at {SOURCE}, with the licence in full.")).into(),
+    ];
+    #[cfg(feature = "apps")]
+    {
+        items.push(list_item("Third-party licences").icon(Icon::File).detail("The libraries and fonts in dwindle").on_press(Msg::Open(Page::Licences)).into());
+    }
+    rows([column(items).spacing(theme::SPACE_M).into()])
+}
+
+#[cfg(feature = "apps")]
+fn licences_page() -> Element<Msg> {
+    rows(super::licences::notices().iter().enumerate().map(|(i, n)| {
+        let crates: Vec<&str> = n.crates.iter().map(|c| c.split(' ').next().unwrap_or(c)).collect();
+        list_item(n.name.clone()).detail(crates.join(", ")).on_press(Msg::Open(Page::Licence(i))).key(i)
+    }))
+}
+
+#[cfg(feature = "apps")]
+fn licence_page(i: usize) -> Element<Msg> {
+    let Some(notice) = super::licences::notices().get(i) else { return text("").into() };
+    let mut items: Vec<Element<Msg>> = vec![text(format!("Used by {}.", notice.crates.join(", "))).style(theme::small()).into()];
+    items.extend(notice.text.split("\n\n").map(|p| text(p.to_owned()).style(theme::small()).into()));
+    rows([column(items).spacing(theme::SPACE_S).into()])
 }
 
 /// Why to wait before taking a drive away from a computer.
@@ -992,7 +1048,14 @@ fn power_page() -> Element<Msg> {
     if cfg!(feature = "sleep") {
         items.extend([timeout(Timeout::Sleep), timeout(Timeout::UsbSleep)]);
     }
-    column([text("Brightness").into(), slider(step, LIGHT_STEPS).on_change(Msg::Light).into(), expand(rows(items)).into()]).spacing(theme::SPACE_M).into()
+    column([
+        text("Brightness").into(),
+        slider(step, LIGHT_STEPS).on_change(Msg::Light).into(),
+        checkbox("Dark mode", settings::get(&keys::DARK)).on_toggle(Msg::Dark).into(),
+        expand(rows(items)).into(),
+    ])
+    .spacing(theme::SPACE_M)
+    .into()
 }
 
 fn timeout_page(which: Timeout) -> Element<Msg> {

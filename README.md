@@ -29,7 +29,8 @@ versions aren't supported.
 - **SSH:** public-key logins (and a password, if set), a built-in shell (dwindle's own
   commands, not a Unix shell), and SFTP for the whole filesystem.
 - **Screen:** a UI toolkit for the E Ink panel and touchscreen, and a system sheet with a
-  swipe down from the top edge: the light, Wi-Fi, settings, power, and the apps that are open.
+  swipe down from the top edge: the light, Wi-Fi, settings, power, and the open apps. A dark
+  mode inverts the screen, but for pictures.
 - **Apps:** Sketch, Calculator, Calendar, Notes, Weather, Files, Paper (what's been printed),
   a browser that shows web pages as text and pictures, QR code, Trackpad, Terminal, and a
   Games folder: Snake, Minesweeper, 2048, Sudoku, and Chess for two players, against the

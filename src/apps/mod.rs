@@ -4,6 +4,8 @@
 
 #[cfg(feature = "apps")]
 mod launcher;
+#[cfg(feature = "apps")]
+mod licences;
 mod chooser;
 #[cfg(not(feature = "persistence"))]
 mod recovery;

@@ -444,6 +444,9 @@ pub struct PaintCx<'a> {
     pub focus_visible: bool,
     /// Areas marked while painting, in the frame's coordinates.
     pub(crate) marks: Vec<(Rect, crate::compositor::Kind)>,
+    /// The screen is inverted, for dark mode: a picture, which mustn't be, inverts itself, and
+    /// the inversion puts it back.
+    pub inverted: bool,
 }
 
 impl PaintCx<'_> {

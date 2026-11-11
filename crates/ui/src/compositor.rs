@@ -149,6 +149,8 @@ pub struct Compositor<P: Panel> {
     focused: Option<LayerId>,
     /// Nothing goes to the panel.
     held: bool,
+    /// Everything goes to the panel inverted, for dark mode.
+    inverted: bool,
 }
 
 /// Merges rectangles whose union wastes little. Overlapping isn't enough:
@@ -213,6 +215,7 @@ impl<P: Panel> Compositor<P> {
             tiles_x,
             focused: None,
             held: false,
+            inverted: false,
         }
     }
 
@@ -561,10 +564,21 @@ impl<P: Panel> Compositor<P> {
             }
             left = rest;
         }
-        // Whatever no layer covers is paper.
+        // Paper where no layer covers the screen.
         let mut painter = fb.painter();
         for piece in left {
             painter.fill_rect(piece, 255);
+        }
+        if self.inverted {
+            painter.invert_rect(rect);
+        }
+    }
+
+    /// Inverts everything on its way to the panel, for dark mode, or stops: the whole screen
+    /// goes out again, as one flash.
+    pub fn set_inverted(&mut self, inverted: bool) {
+        if std::mem::replace(&mut self.inverted, inverted) != inverted {
+            self.full_refresh();
         }
     }
 

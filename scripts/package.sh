@@ -8,7 +8,7 @@
 #                                         config and build scripts, as GPLv2 asks
 #   SHA256SUMS
 #
-# and target/release-notes.md. It needs cargo-about, and Amazon's archive in kernel/.
+# and target/release-notes.md. It needs Amazon's archive in kernel/.
 set -eu
 VERSION=$1
 cd "$(dirname "$0")/.."
@@ -25,7 +25,7 @@ cp "target/$TARGET/release/dwindle-shim" "$out/init"
 cp LICENSE "$out/LICENSE"
 cp crates/ui/assets/icons.LICENSE "$out/LICENSE.icons"
 cp modules/firmware/LICENSE.sdma_firmware "$out/LICENSE.sdma_firmware"
-cargo about generate --fail about.hbs -o "$out/THIRD-PARTY.md"
+cp THIRD-PARTY.md "$out/THIRD-PARTY.md"
 cat > "$out/README.md" <<README
 # dwindle $VERSION
 

@@ -44,6 +44,8 @@ pub struct Ui<O: 'static = ()> {
     captures: Vec<(Finger, NodeId)>,
     focus: Option<NodeId>,
     focus_visible: bool,
+    /// The screen is inverted: see [`Ui::set_inverted`].
+    inverted: bool,
     /// Had focus when a dialog opened over it, and gets it back.
     behind: Option<NodeId>,
     /// Where the open dialog is on screen, as last rendered.
@@ -90,6 +92,7 @@ impl<O: 'static> Ui<O> {
             captures: Vec::new(),
             focus: None,
             focus_visible: false,
+            inverted: false,
             behind: None,
             dialog: None,
             menu: None,
@@ -123,6 +126,15 @@ impl<O: 'static> Ui<O> {
     /// What the root published since the last call.
     pub fn output(&mut self) -> Vec<O> {
         std::mem::take(&mut self.output)
+    }
+
+    /// The screen is inverted on its way to the panel, for dark mode, or isn't any more: a
+    /// picture inverts itself to come out as it is, so the whole frame is painted again.
+    pub fn set_inverted(&mut self, inverted: bool) {
+        if std::mem::replace(&mut self.inverted, inverted) != inverted {
+            self.dirty = true;
+            self.whole = true;
+        }
     }
 
     /// The bottom `covered` pixels of the screen are hidden: the focused
@@ -464,7 +476,7 @@ impl<O: 'static> Ui<O> {
             p.fill(theme::PAPER);
             {
                 let mut p = p.child(Rect::new(0, -self.shift, self.size.w, self.size.h));
-                let mut cx = PaintCx { fonts: &mut self.fonts, focus: self.focus, focus_visible: self.focus_visible, marks: Vec::new() };
+                let mut cx = PaintCx { fonts: &mut self.fonts, focus: self.focus, focus_visible: self.focus_visible, marks: Vec::new(), inverted: self.inverted };
                 self.root.widget().paint(&self.tree, &mut cx, &mut p);
                 hints.append(&mut cx.marks);
             }
@@ -547,7 +559,7 @@ impl<O: 'static> Ui<O> {
                     p.fill_rect(area, theme::PAPER);
                     {
                         let mut p = p.child(Rect::new(0, -self.shift, self.size.w, self.size.h));
-                        let mut cx = PaintCx { fonts: &mut self.fonts, focus: self.focus, focus_visible: self.focus_visible, marks: Vec::new() };
+                        let mut cx = PaintCx { fonts: &mut self.fonts, focus: self.focus, focus_visible: self.focus_visible, marks: Vec::new(), inverted: self.inverted };
                         self.root.widget().paint(&self.tree, &mut cx, &mut p);
                     }
                     if let Some(menu) = &self.menu {

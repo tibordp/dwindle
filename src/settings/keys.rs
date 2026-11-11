@@ -10,6 +10,7 @@ use std::borrow::Cow;
 use super::Zone;
 use super::{Addresses, Entry, Hostname, Key, Text};
 
+pub const DARK: Key<bool> = Key::new("/display/dark", false, "dark mode: the screen inverted, white on black, but for pictures");
 pub const LIGHT: Key<u32> = Key::new("/light/level", 1024, "frontlight level, 0-4095; dims to a quarter when idle");
 
 pub const DIM: Key<Option<Duration>> = Key::new("/power/dim", Some(Duration::from_secs(5 * 60)), "idle seconds before the light dims, or never");
@@ -144,6 +145,7 @@ pub(super) static ALL: &[&dyn Entry] = &[
     &TIME_SERVER,
     #[cfg(feature = "timezones")]
     &TIME_ZONE,
+    &DARK,
     &LIGHT,
     &DIM,
     &SLEEP,

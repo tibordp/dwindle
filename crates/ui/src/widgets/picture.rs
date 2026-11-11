@@ -5,7 +5,7 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use crate::geom::Point;
+use crate::geom::{Point, Rect};
 use crate::input::{Finger, Touch, TouchPhase};
 use crate::surface::{Painter, Surface};
 use crate::widget::{Constraints, Element, Event, EventCx, LayoutCx, PaintCx, Size, Status, Tree, Widget, for_me, forward, layout_child, paint_child};
@@ -163,7 +163,12 @@ impl<M: Clone + Send + 'static> Widget<M> for Picture<M> {
     }
 
     fn paint(&self, tree: &Tree, cx: &mut PaintCx, p: &mut Painter) {
-        p.image(&self.surface, Point::new((tree.size.w - self.surface.width) / 2, (tree.size.h - self.surface.height) / 2));
+        let at = Point::new((tree.size.w - self.surface.width) / 2, (tree.size.h - self.surface.height) / 2);
+        p.image(&self.surface, at);
+        // A picture stays as it is in dark mode.
+        if cx.inverted {
+            p.invert_rect(Rect::new(at.x, at.y, self.surface.width, self.surface.height));
+        }
         if let (Some(over), Some(child)) = (self.over.first(), tree.children.first()) {
             paint_child(over, child, cx, p);
         }

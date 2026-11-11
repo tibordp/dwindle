@@ -1,6 +1,8 @@
 //! Which source the binary was built from: the commit, and "-dirty" if the tree had changes
 //! that aren't in it, as `DWINDLE_BUILD`. Without git or a repository it's "unknown".
 //!
+//! With the `apps` feature, THIRD-PARTY.md gzipped, as `$OUT_DIR/third-party.md.gz`.
+//!
 //! With the `kernel` feature, also our kernel and every module dwindle loads, from what
 //! `modules/build-kernel.sh` and `modules/build.sh` left in `kernel/out`, as
 //! `$OUT_DIR/kernel.rs`: a constant for each, which the code names, so that dwindle doesn't
@@ -36,12 +38,28 @@ fn main() {
             println!("cargo:rerun-if-changed={path}");
         }
     }
+    if std::env::var_os("CARGO_FEATURE_APPS").is_some()
+        && let Err(e) = third_party()
+    {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
     if std::env::var_os("CARGO_FEATURE_KERNEL").is_some() {
         if let Err(e) = kernel() {
             eprintln!("error: {e}");
             std::process::exit(1);
         }
     }
+}
+
+/// Writes `$OUT_DIR/third-party.md.gz`: THIRD-PARTY.md, for Settings to show.
+fn third_party() -> Result<(), String> {
+    use std::io::Write as _;
+    println!("cargo:rerun-if-changed=THIRD-PARTY.md");
+    let text = fs::read("THIRD-PARTY.md").map_err(|e| format!("THIRD-PARTY.md: {e}. scripts/third-party.sh writes it."))?;
+    let dest = Path::new(&std::env::var("OUT_DIR").map_err(|e| e.to_string())?).join("third-party.md.gz");
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    gz.write_all(&text).and_then(|()| gz.finish()).and_then(|bytes| fs::write(&dest, bytes)).map_err(|e| format!("{}: {e}", dest.display()))
 }
 
 /// Writes `$OUT_DIR/kernel.rs`.
