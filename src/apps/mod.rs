@@ -27,6 +27,10 @@ use crate::ui::Export;
 /// What the system sheet's gear opens.
 const SETTINGS: &str = dwindle_api::system::SETTINGS_APP;
 
+/// The launcher's folders, and the apps in each, by name.
+#[cfg(feature = "apps")]
+const FOLDERS: &[launcher::Folder] = &[("Games", Icon::Gamepad, &["snake"])];
+
 pub(crate) use dwindle_api::files::size_text;
 
 /// What's on screen. Most apps start afresh on opening. Sketch's drawing, a note being
@@ -59,15 +63,15 @@ pub fn shell() -> Shell {
         #[cfg(feature = "apps")]
         App { name: "qr", label: "QR code", icon: Icon::QrCode, root: Box::new(qr::root), asleep: Asleep::Repaint, hidden: Hidden::Stop, landscape: false, process: true, exports: &[], imports: &[system::NAME] },
         #[cfg(feature = "apps")]
-        App { name: "snake", label: "Snake", icon: Icon::Gamepad, root: Box::new(snake::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: true, exports: &[], imports: &[power::NAME] },
+        App { name: "snake", label: "Snake", icon: Icon::Snail, root: Box::new(snake::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: true, exports: &[], imports: &[power::NAME] },
         // Anything run in a chroot is as good as root: nothing else imports dwindle:chroot.
         #[cfg(feature = "chroots")]
         App { name: "terminal", label: "Terminal", icon: Icon::Terminal, root: Box::new(dwindle_apps::terminal::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: true, exports: &[], imports: &[dwindle_api::chroot::NAME, dwindle_api::changes::NAME, dwindle_api::settings::NAME] },
     ];
     #[cfg(feature = "apps")]
     {
-        let others: Vec<(&'static str, &'static str, Icon)> = apps.iter().map(|a| (a.name, a.label, a.icon)).collect();
-        let root = Box::new(move || launcher::root(others.clone()));
+        let others: Vec<launcher::Tile> = apps.iter().map(|a| (a.name, a.label, a.icon)).collect();
+        let root = Box::new(move || launcher::root(others.clone(), FOLDERS));
         apps.insert(0, App { name: launcher::NAME, label: "Apps", icon: Icon::Home, root, asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: false, exports: &[], imports: &[] });
     }
     #[cfg(not(feature = "persistence"))]

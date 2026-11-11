@@ -54,6 +54,7 @@ screen-share
 search
 server
 settings
+snail
 sun
 sunrise
 sunset

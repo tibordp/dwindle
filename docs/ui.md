@@ -225,6 +225,10 @@ what they painted to stay up, through suspend too.
   boot and lists the others; the sheet's home button comes back to it, as one
   refresh of the whole screen once the launcher has painted. Those already open are
   switched between in the sheet too.
+- **Folders in the launcher** hold apps that go together: Games has Snake. Which apps
+  are in which folder is a list in `src/apps/mod.rs`, with each folder's icon. A
+  folder's tile is where the first of its apps would be. It opens as a tray along the bottom of the screen with the folder's name over
+  its apps, and a tap anywhere else puts it away; opening an app from it does too.
 - The power button always suspends immediately, whatever is on screen;
   holding it for a second offers the power menu, over whatever is on screen.
   Held for very long, the hardware resets the device, however stuck it is.
@@ -540,6 +544,11 @@ modal(content, asking).into()
   lets other touches through: one on the same widget leaves it open, so a tap can put
   the cursor where Paste is to go, and the menu follows the cursor. One on anything
   else closes it and carries on.
+- **Trays:** `tray(content, Some(over))` puts `over` along the bottom of the screen, on
+  paper with a line along its top, as tall as it needs to be, as the keyboard is. While
+  it's up nothing behind it answers, and a finger going down anywhere else sends what
+  `.on_dismiss(msg)` says. It belongs to the app, like a dialog: the app's state says
+  whether one is up.
 - **The clipboard** is held by the host, in memory, shared between trees and asked for
   by message. Secret fields can't be selected, only pasted into. The shell's
   `clipboard` reads and sets it, to paste from another machine.

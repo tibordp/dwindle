@@ -47,6 +47,7 @@ pub const SCREEN_SHARE: char = '\u{ed18}';
 pub const SEARCH: char = '\u{eb1c}';
 pub const SERVER: char = '\u{eb1f}';
 pub const SETTINGS: char = '\u{eb20}';
+pub const SNAIL: char = '\u{102c9}';
 pub const SUN: char = '\u{eb30}';
 pub const SUNRISE: char = '\u{ef1c}';
 pub const SUNSET: char = '\u{ec31}';

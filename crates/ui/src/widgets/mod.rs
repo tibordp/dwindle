@@ -16,6 +16,7 @@ mod select;
 mod sketchpad;
 mod tabs;
 mod trackpad;
+mod tray;
 
 pub use self::chart::{Chart, chart};
 pub use self::context_menu::{ContextMenu, context_menu};
@@ -35,6 +36,7 @@ pub use self::picture::{Picture, PictureGesture, Touches, picture};
 pub use self::sketchpad::{Sketchpad, sketchpad};
 pub use self::tabs::{Tabs, tabs};
 pub use self::trackpad::{Gesture, PadButton, Trackpad, trackpad};
+pub use self::tray::{Tray, tray};
 
 use crate::widget::Element;
 
@@ -57,4 +59,4 @@ into_element!(Any: Text, FitText, Space, Rule, Sketchpad, Chart, IconView, Image
 pub trait Message: Clone + Send {}
 impl<T: Clone + Send> Message for T {}
 
-into_element!(Message: ContextMenu<M>, Button<M>, ListItem<M>, TextInput<M>, TextArea<M>, IconButton<M>, AppTile<M>, Slider<M>, Tabs<M>, Linked<M>);
+into_element!(Message: Tray<M>, ContextMenu<M>, Button<M>, ListItem<M>, TextInput<M>, TextArea<M>, IconButton<M>, AppTile<M>, Slider<M>, Tabs<M>, Linked<M>);
