@@ -25,6 +25,7 @@ pub mod power;
 pub mod print;
 #[cfg(feature = "print")]
 pub mod raster;
+pub mod services;
 pub mod settings;
 pub mod store;
 pub mod system;

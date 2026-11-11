@@ -428,9 +428,9 @@ fn only_record(hostname: &str, addresses: &Addresses) -> Vec<u8> {
     out
 }
 
-/// The answer to a message, if it's a question about this name. `port` is where
-/// it came from: an asker not on the mDNS port is an ordinary DNS client, who
-/// gets its question echoed and is answered directly.
+/// The answer to a message, if it's a question about this name or what's on offer. `port`
+/// is where it came from: an asker not on the mDNS port is an ordinary DNS client or a
+/// one-shot query, which gets its question echoed and is answered directly.
 fn respond(packet: &[u8], hostname: &str, addresses: &Addresses, services: &[Service], port: u16) -> Option<Reply> {
     let word = |at: usize| Some(u16::from_be_bytes([*packet.get(at)?, *packet.get(at + 1)?]));
     let id = word(0)?;
@@ -442,19 +442,24 @@ fn respond(packet: &[u8], hostname: &str, addresses: &Addresses, services: &[Ser
     let legacy = port != PORT;
     let mut found = ServiceAnswers::default();
     let mut all_unicast = true;
+    // For a one-shot asker, the first question about something on offer, to echo.
+    let mut echo: Option<&[u8]> = None;
     let mut at = 12;
     for _ in 0..word(4)? {
+        let start = at;
         let (name, after) = decode_name(packet, at)?;
         let (kind, class) = (word(after)?, word(after + 2)?);
         at = after + 4;
         if class & !TOP_BIT != CLASS_IN {
             continue;
         }
-        // Something on offer, which an ordinary DNS client isn't going to be looking for.
+        // Something on offer.
         if name != wanted {
-            if !legacy {
-                found.look(&name, kind, hostname, addresses, services);
-                all_unicast &= class & TOP_BIT != 0;
+            let before = found.answered;
+            found.look(&name, kind, hostname, addresses, services);
+            all_unicast &= class & TOP_BIT != 0;
+            if legacy && found.answered > before && echo.is_none() {
+                echo = packet.get(start..at);
             }
             continue;
         }
@@ -473,10 +478,40 @@ fn respond(packet: &[u8], hostname: &str, addresses: &Addresses, services: &[Ser
         };
         return Some(Reply { packet, unicast });
     }
-    (found.answered > 0).then(|| Reply {
-        packet: message(found.answered, found.extras, &[found.answers, found.extra].concat()),
-        unicast: all_unicast,
-    })
+    if found.answered == 0 {
+        return None;
+    }
+    let records = [found.answers, found.extra].concat();
+    if let Some(question) = echo {
+        // A one-shot asker on a port of its own (RFC 6762 6.7): its question back, and the
+        // records as ordinary DNS has them, to it alone.
+        let mut packet = header(id, 1, found.answered);
+        packet[10..12].copy_from_slice(&found.extras.to_be_bytes());
+        packet.extend_from_slice(question);
+        packet.extend_from_slice(&legacy_records(&records)?);
+        return Some(Reply { packet, unicast: true });
+    }
+    Some(Reply { packet: message(found.answered, found.extras, &records), unicast: all_unicast })
+}
+
+/// `records` as written here, with names in full, made fit for an ordinary DNS client: no
+/// cache-flush bit, and kept no longer than [`LEGACY_TTL`].
+fn legacy_records(records: &[u8]) -> Option<Vec<u8>> {
+    let mut out = records.to_vec();
+    let mut at = 0;
+    while at < out.len() {
+        // The name: labels to a zero, never pointers, as these records are written.
+        while *out.get(at)? != 0 {
+            at += 1 + *out.get(at)? as usize;
+        }
+        at += 1;
+        let class = u16::from_be_bytes([*out.get(at + 2)?, *out.get(at + 3)?]) & !TOP_BIT;
+        out[at + 2..at + 4].copy_from_slice(&class.to_be_bytes());
+        out[at + 4..at + 8].copy_from_slice(&LEGACY_TTL.to_be_bytes());
+        let length = u16::from_be_bytes([*out.get(at + 8)?, *out.get(at + 9)?]) as usize;
+        at += 10 + length;
+    }
+    (at == out.len()).then_some(out)
 }
 
 /// For an ordinary DNS client: its question back, and the addresses of the kind it asked for,
@@ -557,6 +592,20 @@ mod tests {
     }
 
     #[test]
+    fn a_one_shot_asker_gets_the_service_back_as_ordinary_dns() {
+        let reply = respond(&query("_ipp._tcp.local", TYPE_PTR, CLASS_IN), "dwindle", &v4(), &[printer()], 40_000).unwrap();
+        let p = reply.packet;
+        assert!(reply.unicast);
+        assert_eq!(p[0..2], [0x12, 0x34], "the asker's id");
+        assert_eq!((&p[4..6], &p[6..8], &p[10..12]), (&[0u8, 1][..], &[0u8, 1][..], &[0u8, 3][..]), "its question, the PTR, then SRV, TXT and A");
+        assert!(contains(&p, b"\x04_ipp\x04_tcp\x05local\0\0\x0c\0\x01"), "the question echoed");
+        assert!(contains(&p, &[0, 0, 0, 0, 2, 0x77]), "the port");
+        // No record keeps the cache-flush bit or more than ten seconds.
+        assert!(!contains(&p, &[0x80, 0x01, 0, 0, 0, 120]), "{p:?}");
+        assert!(contains(&p, &[0, 0x21, 0, 0x01, 0, 0, 0, 10]), "SRV, class IN, ten seconds");
+    }
+
+    #[test]
     fn asked_by_its_own_name_it_says_where_and_what() {
         let srv = ask_printer(&query("dwindle._ipp._tcp.local", TYPE_SRV, CLASS_IN)).unwrap().packet;
         assert_eq!(srv[6..8], [0, 1]);
@@ -574,7 +623,6 @@ mod tests {
     fn with_nothing_on_offer_or_not_asked_for_it_stays_quiet() {
         assert!(ask(&query("_ipp._tcp.local", TYPE_PTR, CLASS_IN)).is_none());
         assert!(ask_printer(&query("_http._tcp.local", TYPE_PTR, CLASS_IN)).is_none());
-        assert!(respond(&query("_ipp._tcp.local", TYPE_PTR, CLASS_IN), "dwindle", &v4(), &[printer()], 40000).is_none());
     }
 
     #[test]

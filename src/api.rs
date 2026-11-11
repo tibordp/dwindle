@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use dwindle_api::client::{self, Client};
 use dwindle_api::wire::{self, CallId, Error, FromHost, HandleId, ToHost, encode};
-use dwindle_api::{chroot as api_chroot, changes as api_changes, clock as api_clock, net as api_net, open as api_open, power as api_power, print as api_print, settings as api_settings, store as api_store, system as api_system};
+use dwindle_api::{chroot as api_chroot, changes as api_changes, clock as api_clock, net as api_net, open as api_open, power as api_power, print as api_print, services as api_services, settings as api_settings, store as api_store, system as api_system};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::io::AsyncWriteExt;
@@ -152,6 +152,16 @@ impl Connection {
 
     fn dispatch(&self, id: CallId, interface: &str, method: u16, bytes: &[u8], mut fds: Vec<OwnedFd>) -> Result<Outcome, Error> {
         Ok(match (interface, method) {
+            (api_services::NAME, api_services::ADVERTISE) => {
+                let (handle, port, txt): (HandleId, u16, Vec<String>) = args(bytes)?;
+                // Only as itself, under the device's name, on a port anyone may have.
+                if port >= 1024 {
+                    let service = net::mdns::Service { instance: net::hostname(), kind: kind_of(self.name), subtypes: &[], port, txt };
+                    log!("api: {} advertised on port {port}", self.name);
+                    lock(&self.handles).insert(handle, Box::new(net::mdns::advertise(service)));
+                }
+                Outcome::Now(answer(&()))
+            }
             (api_power::NAME, api_power::HOLD) => {
                 let (handle, name, needs): (HandleId, String, Needs) = args(bytes)?;
                 let mut hold = power::hold(self.named(&name));
@@ -478,6 +488,19 @@ pub async fn serve(name: &'static str, imports: &'static [&'static str], pid: u3
     if registry.apps.get(name).is_some_and(|r| r.pid == pid) {
         registry.apps.remove(name);
     }
+}
+
+/// The kind of service app `name` is advertised as, kept for good: there's one per app.
+fn kind_of(name: &str) -> &'static str {
+    static KINDS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let kind = api_services::kind_of(name);
+    let mut kinds = lock(&KINDS);
+    if let Some(&known) = kinds.iter().find(|k| **k == kind) {
+        return known;
+    }
+    let known: &'static str = Box::leak(kind.into_boxed_str());
+    kinds.push(known);
+    known
 }
 
 #[cfg(test)]
