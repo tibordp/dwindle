@@ -25,9 +25,10 @@ release workflow.
 
 - **Tests** run the libraries' tests, the main build's without our kernel
   (`--no-default-features --features full`), and the recovery build's (`--no-default-features`),
-  natively on Linux, as `scripts/test.sh` runs them in Docker. Warnings fail the build.
-- **Tests with our kernel built in** build the kernel and modules (see below) and run the main
-  build's tests with them.
+  in the `rust:1-bookworm` image and as root, as `scripts/test.sh` runs them: unpacking a
+  chroot's archive keeps who owns what. Warnings fail the build.
+- **Our kernel** builds the kernel and modules (see below), and **Tests with our kernel built
+  in** runs the main build's tests with them, in the same image.
 - **Licences** run `cargo deny check licenses sources`: every crate has to be under a licence in
   `deny.toml`, all of which dwindle's GPL-3.0-or-later can be distributed with, from crates.io.
 

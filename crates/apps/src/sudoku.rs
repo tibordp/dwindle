@@ -768,10 +768,17 @@ impl Geometry {
     }
 }
 
-/// The board: a square as wide as the space given.
+/// The board: a square as wide as the space given. The squares whose look changed since it
+/// last drew go out fast, however many messages came between.
 struct Board {
     looks: [Look; 81],
-    /// Squares whose look just changed, to be shown fast.
+}
+
+#[derive(Default)]
+struct Drawn {
+    /// What each square looked like last.
+    looks: Option<[Look; 81]>,
+    /// The squares that differ from that, to be shown fast.
     fresh: Vec<u8>,
 }
 
@@ -803,7 +810,18 @@ impl Board {
 }
 
 impl Widget<Msg> for Board {
-    fn layout(&self, _: &mut Tree, _: &mut LayoutCx, c: Constraints) -> Size {
+    fn state(&self) -> Box<dyn std::any::Any + Send> {
+        Box::new(Drawn::default())
+    }
+
+    fn layout(&self, tree: &mut Tree, _: &mut LayoutCx, c: Constraints) -> Size {
+        let drawn: &mut Drawn = tree.state_mut();
+        // The first frame, and a new puzzle's, goes out at quality with the page.
+        drawn.fresh = match &drawn.looks {
+            Some(was) => (0..81).filter(|&i| was[i] != self.looks[i]).map(|i| i as u8).collect(),
+            None => Vec::new(),
+        };
+        drawn.looks = Some(self.looks);
         c.constrain(Size::new(c.max.w, c.max.w.min(c.max.h)))
     }
 
@@ -813,7 +831,8 @@ impl Widget<Msg> for Board {
         for (i, &look) in self.looks.iter().enumerate() {
             Board::paint_square(cx, p, g.square(i), look);
         }
-        for &i in &self.fresh {
+        let drawn: &Drawn = tree.state();
+        for &i in &drawn.fresh {
             cx.feedback(p, g.square(i as usize));
         }
     }
@@ -853,7 +872,6 @@ struct State {
     making: Option<Level>,
     /// Counts puzzles asked for, so that only the last one asked for is taken.
     asked: u64,
-    fresh: Vec<u8>,
 }
 
 #[derive(Clone)]
@@ -980,16 +998,12 @@ impl Component for Sudoku {
     }
 
     fn update(&self, s: &mut State, msg: Msg) -> Update<Msg, Request> {
-        let before = looks(s);
-        let task = self.handle(s, msg);
-        let after = looks(s);
-        s.fresh = (0..81).filter(|&i| before[i] != after[i]).map(|i| i as u8).collect();
-        Update::task(task)
+        Update::task(self.handle(s, msg))
     }
 
     fn view(&self, s: &State) -> Element<Msg> {
         let header = row([expand(text(status(s)).style(STATUS).lines(1)).into(), button("New game").on_press(Msg::Ask).into()]).spacing(theme::SPACE_M);
-        let board = Element::new(Board { looks: looks(s), fresh: s.fresh.clone() });
+        let board = Element::new(Board { looks: looks(s) });
         let digit = |d: u8| button(d.to_string()).on_press(Msg::Digit(d)).tall(KEY).into();
         let can_undo = s.making.is_none() && s.game.as_ref().is_some_and(|g| !g.undo.is_empty() && !g.solved());
         let keys: Vec<Element<Msg>> = (1..=5)

@@ -1,5 +1,6 @@
 # Tests on every push to main and every pull request: the libraries, the main build with and
-# without our kernel, and the recovery build, as scripts/test.sh runs them in Docker; and that
+# without our kernel, and the recovery build, in the same image and as root as
+# scripts/test.sh runs them, since unpacking a chroot's archive keeps who owns what; and that
 # every dependency's licence is one dwindle can be distributed with.
 name: CI
 
@@ -16,9 +17,9 @@ jobs:
   test:
     name: Tests
     runs-on: ubuntu-24.04
+    container: rust:1-bookworm
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
       - name: The libraries
         run: cargo test --lib --workspace --exclude dwindle --exclude dwindle-shim --exclude dwindle-sim
@@ -28,12 +29,28 @@ jobs:
         run: cargo test --lib --no-default-features
 
   kernel:
-    name: Tests with our kernel built in
+    name: Our kernel
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: ./.github/actions/kernel
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-out
+          path: kernel/out
+          retention-days: 1
+
+  test-kernel:
+    name: Tests with our kernel built in
+    needs: kernel
+    runs-on: ubuntu-24.04
+    container: rust:1-bookworm
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-out
+          path: kernel/out
       - uses: Swatinem/rust-cache@v2
       - name: The main build
         run: cargo test --lib
@@ -42,7 +59,7 @@ jobs:
     name: Licences
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check licenses sources
