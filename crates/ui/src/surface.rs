@@ -261,6 +261,37 @@ impl Painter<'_> {
         }
     }
 
+    /// Black dots `every` pixels apart each way over white, in `rect`: something that looks
+    /// grey without being grey, which the fast waveforms show as it is. The dots are placed
+    /// by where they are on the surface, so neighbouring rectangles line up.
+    pub fn fill_dots(&mut self, rect: Rect, every: i32) {
+        let r = self.place(rect);
+        let every = every.max(1);
+        for y in r.y..r.bottom() {
+            let at = (y * self.surface.width) as usize;
+            let row = &mut self.surface.pixels[at + r.x as usize..at + r.right() as usize];
+            if y % every != 0 {
+                row.fill(255);
+                continue;
+            }
+            for (i, p) in row.iter_mut().enumerate() {
+                *p = if (r.x + i as i32) % every == 0 { 0 } else { 255 };
+            }
+        }
+    }
+
+    /// Makes every pixel in `rect` black or white, whichever it's nearer: for something drawn
+    /// to go out fast exactly as it is, which costs text and icons their smooth edges.
+    pub fn threshold(&mut self, rect: Rect) {
+        let r = self.place(rect);
+        for y in r.y..r.bottom() {
+            let at = (y * self.surface.width) as usize;
+            for p in &mut self.surface.pixels[at + r.x as usize..at + r.right() as usize] {
+                *p = if *p >= 128 { 255 } else { 0 };
+            }
+        }
+    }
+
     /// A border `width` wide just inside `rect`.
     pub fn stroke_rect(&mut self, rect: Rect, width: i32, grey: Grey) {
         let w = width.min(rect.w / 2 + 1).min(rect.h / 2 + 1);
@@ -395,6 +426,17 @@ impl Painter<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dots_are_black_and_white_and_line_up_across_rectangles() {
+        let mut s = Surface::new(12, 6, 128);
+        let mut p = s.painter();
+        p.fill_dots(Rect::new(0, 0, 5, 6), 3);
+        p.fill_dots(Rect::new(5, 0, 7, 6), 3);
+        assert!(s.pixels.iter().all(|&v| v == 0 || v == 255));
+        let black: Vec<(i32, i32)> = (0..6).flat_map(|y| (0..12).map(move |x| (x, y))).filter(|&(x, y)| s.get(x, y) == 0).collect();
+        assert_eq!(black, [(0, 0), (3, 0), (6, 0), (9, 0), (0, 3), (3, 3), (6, 3), (9, 3)]);
+    }
 
     #[test]
     fn scaling_down_averages_what_each_pixel_covers() {

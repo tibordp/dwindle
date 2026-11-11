@@ -14,7 +14,9 @@
 //! - Content goes out at quality (GL16).
 //! - Feedback and Motion go out fast in black and white (DU, A2) and are
 //!   remembered as rough; once nothing has touched them for [`SETTLE`],
-//!   they are redrawn at quality. Not while a finger is [down](Compositor::touching),
+//!   they are redrawn at quality. Feedback that is all black and white
+//!   already, which DU shows exactly, isn't: it counts towards the tiles'
+//!   flash as a quality update does. Not while a finger is [down](Compositor::touching),
 //!   though: what it's holding would be cleaned up as it is, and what it does next
 //!   would wait for that.
 //! - Quality updates are counted per [`TILE`], once per commit; a content
@@ -484,15 +486,22 @@ impl<P: Panel> Compositor<P> {
         }
         for (rects, kind) in [(feedback, Kind::Feedback), (motion, Kind::Motion)] {
             for rect in rects {
+                let exact = self.send(rect, kind);
+                if kind == Kind::Feedback && exact {
+                    for (t, _) in self.tiles(rect).collect::<Vec<_>>() {
+                        self.ghosts[t] = self.ghosts[t].saturating_add(1);
+                    }
+                    continue;
+                }
                 self.rough.push(rect);
                 self.settle_at = Some(now + SETTLE);
-                self.send(rect, kind);
             }
         }
     }
 
-    /// Composes `rect` and sends it to the panel.
-    fn send(&mut self, rect: Rect, kind: Kind) {
+    /// Composes `rect` and sends it to the panel. Says whether a fast update showed it exactly,
+    /// being all black and white already.
+    fn send(&mut self, rect: Rect, kind: Kind) -> bool {
         self.compose(rect);
         let (waveform, full) = match kind {
             Kind::Feedback => (Waveform::Du, false),
@@ -500,15 +509,18 @@ impl<P: Panel> Compositor<P> {
             Kind::Content => (Waveform::Gl16, false),
             Kind::Full => (Waveform::Gc16, true),
         };
+        let mut exact = false;
         if matches!(kind, Kind::Feedback | Kind::Motion) {
             // Sent as the black and white it can show. The controller
             // takes what was last sent as what the panel shows; were it
             // sent greys, the cleanup would find them unchanged and
             // skip them, leaving the black-and-white approximation up.
             let fb = self.panel.framebuffer();
+            exact = true;
             for y in rect.y..rect.bottom() {
                 let at = (y * fb.width + rect.x) as usize;
                 for p in &mut fb.pixels[at..at + rect.w as usize] {
+                    exact &= *p == 0 || *p == 255;
                     *p = if *p >= 128 { 255 } else { 0 };
                 }
             }
@@ -520,6 +532,7 @@ impl<P: Panel> Compositor<P> {
             }
         }
         self.panel.update(PanelUpdate { rect, waveform, full });
+        exact
     }
 
     /// `rect`, out to whole tiles.
@@ -800,7 +813,9 @@ mod tests {
     #[test]
     fn fast_updates_are_cleaned_up_once_quiet() {
         let mut c = compositor();
-        let (id, _) = app(&mut c);
+        let (id, s) = app(&mut c);
+        // Greys, which a fast update can't show.
+        lock(&s).painter().fill(0xcc);
         c.present(id, &[Rect::new(0, 0, 50, 50)], Kind::Feedback);
         assert_eq!(sent(&mut c, ms(0))[0].waveform, Waveform::Du);
         assert_eq!(c.tick(ms(100)), Some(ms(400)));
@@ -819,7 +834,9 @@ mod tests {
     #[test]
     fn nothing_is_cleaned_up_under_a_finger() {
         let mut c = compositor();
-        let (id, _) = app(&mut c);
+        let (id, s) = app(&mut c);
+        // Greys, which a fast update can't show.
+        lock(&s).painter().fill(0xcc);
         // A press, held.
         c.touching(true, ms(0));
         c.present(id, &[Rect::new(0, 0, 50, 50)], Kind::Feedback);
@@ -839,7 +856,9 @@ mod tests {
     #[test]
     fn a_finger_lifting_gives_what_it_left_rough_the_same_quiet() {
         let mut c = compositor();
-        let (id, _) = app(&mut c);
+        let (id, s) = app(&mut c);
+        // Greys, which a fast update can't show.
+        lock(&s).painter().fill(0xcc);
         c.touching(true, ms(0));
         c.present(id, &[Rect::new(0, 0, 50, 50)], Kind::Feedback);
         take(&mut c);
@@ -857,7 +876,9 @@ mod tests {
     #[test]
     fn a_finger_that_only_rests_there_doesnt_keep_it_rough_for_good() {
         let mut c = compositor();
-        let (id, _) = app(&mut c);
+        let (id, s) = app(&mut c);
+        // Greys, which a fast update can't show.
+        lock(&s).painter().fill(0xcc);
         c.touching(true, ms(0));
         c.present(id, &[Rect::new(0, 0, 50, 50)], Kind::Feedback);
         take(&mut c);
@@ -881,6 +902,18 @@ mod tests {
         assert_eq!((c.panel().fb.get(5, 5), c.panel().fb.get(15, 5)), (0, 255));
         c.tick(ms(1000));
         assert_eq!((c.panel().fb.get(5, 5), c.panel().fb.get(15, 5)), (0x44, 0xcc));
+    }
+
+    #[test]
+    fn feedback_already_black_and_white_needs_no_cleanup() {
+        let mut c = compositor();
+        let (id, s) = app(&mut c);
+        lock(&s).painter().fill_rect(Rect::new(0, 0, 10, 10), 0);
+        c.present(id, &[Rect::new(0, 0, 20, 10)], Kind::Feedback);
+        assert_eq!(sent(&mut c, ms(0))[0].waveform, Waveform::Du);
+        assert!(!c.is_rough());
+        assert_eq!(c.tick(ms(1000)), None);
+        assert!(take(&mut c).is_empty());
     }
 
     #[test]
@@ -938,7 +971,9 @@ mod tests {
     #[test]
     fn a_flush_sends_everything_without_waiting() {
         let mut c = compositor();
-        let (id, _) = app(&mut c);
+        let (id, s) = app(&mut c);
+        // Greys, which a fast update can't show.
+        lock(&s).painter().fill(0xcc);
         let (other, _) = c.add_layer(c.screen(), 0);
         c.present(id, &[Rect::new(0, 0, 50, 50)], Kind::Feedback);
         take(&mut c);
