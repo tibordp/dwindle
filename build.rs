@@ -29,8 +29,12 @@ fn main() {
     };
     println!("cargo:rustc-env=DWINDLE_BUILD={build}");
     // A commit moves HEAD's ref and the index; a change to the tree is a change to what's built.
+    // Only what's there: cargo takes a path that isn't as changed, every time. packed-refs
+    // comes and goes with git's housekeeping, which changes .git/refs as it does.
     for path in [".git/HEAD", ".git/index", ".git/refs", ".git/packed-refs", "src", "crates", "modules", "Cargo.toml", "Cargo.lock", "build.rs"] {
-        println!("cargo:rerun-if-changed={path}");
+        if Path::new(path).exists() {
+            println!("cargo:rerun-if-changed={path}");
+        }
     }
     if std::env::var_os("CARGO_FEATURE_KERNEL").is_some() {
         if let Err(e) = kernel() {
