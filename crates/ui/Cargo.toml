@@ -1,8 +1,10 @@
 [package]
 name = "dwindle-ui"
-version = "0.1.0"
-edition = "2024"
 description = "dwindle's compositor core and UI toolkit, independent of the device"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
 
 [dependencies]
 epaint_default_fonts = "0.37"

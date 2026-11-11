@@ -1,8 +1,10 @@
 [package]
 name = "dwindle-apps"
-version = "0.1.0"
-edition = "2024"
 description = "The apps that run in processes of their own, which can't name anything of PID 1's"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
 
 [dependencies]
 dwindle-api = { path = "../api", features = ["https", "print", "services"] }

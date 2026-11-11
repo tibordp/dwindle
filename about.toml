@@ -1,0 +1,19 @@
+# What cargo-about puts in THIRD-PARTY.md, which a release ships beside the binaries: every
+# crate built into them, under which licence, and the licence's text.
+accepted = [
+    "GPL-3.0-or-later",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "OFL-1.1",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+    "Ubuntu-font-1.0",
+]
+targets = ["armv7-unknown-linux-musleabihf"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true

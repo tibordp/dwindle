@@ -87,6 +87,10 @@ Not goals: dark mode, a system-wide landscape mode, autocorrect or suggestions.
 | `dwindle-apps` | the apps in processes of their own, reaching the system only through `dwindle-api` | Kindle |
 | `dwindle` | PID 1 and the Linux services; the system UI and the apps that stay in PID 1; implements `Panel` for the EPDC and touchscreen | Kindle |
 | `dwindle-sim` | a Mac window; implements `Panel`, with a demo app | Mac |
+| `dwindle-html` | HTML read into blocks of styled, linked text, for the browser | Mac and Kindle |
+| `dwindle-term` | a terminal's grid from what a program writes, and the widget that shows it | Mac and Kindle |
+| `dwindle-ext3` | an empty ext3 filesystem, for a chroot's image | Mac and Kindle |
+| `dwindle-shim` | `/sbin/init`, which chooses what boots | Kindle |
 
 The compositor core and its `Panel` backend are split the way the power
 controller's `Core` and `Backend` are: the decisions are pure and testable,
@@ -211,8 +215,8 @@ what they painted to stay up, through suspend too.
   - a row of icon buttons: **home** (back to the launcher), **Wi-Fi** (turns
     it on and off, filled while on, with all its waves when connected),
     **settings** (a gear, which opens the settings app) and **power**;
-  - the open apps, as a row of small tiles, five to a page: the app in front first,
-    then the rest by when they were last in front, each tile saying when (a time today,
+  - the open apps, as a row of small tiles, five to a page: the app in front first, its
+    tile saying "in front", then the rest by when they were last in front, each tile saying when (a time today,
     "yesterday", a day of the week, or a date). The launcher isn't there, as home has a
     button of its own. With nothing open, there's no row, and the sheet ends under the
     buttons. With more than five, arrows either
@@ -265,7 +269,8 @@ step, with the app in front told `Phase::Sleeping` as it starts:
 1. An app in front with something useful to show (`Asleep::Repaint`) has 500 ms to
    paint it; the sequence goes on once it has presented, or at the deadline. The
    sketch app takes its toolbar away like this, to leave just the drawing, a picture
-   in a frame; the calendar, QR code and weather leave just the month, the code and the forecast.
+   in a frame; the calendar, QR code, weather and Paper leave just the month, the code, the
+   forecast and the page.
 2. Rough regions are cleaned up, so nothing stays jagged for the hours the
    screen may sit asleep.
 3. For any other app (`Asleep::Screen`, declared in advance, not a round trip at
@@ -707,7 +712,7 @@ Widgets:
   (with `-`, `.` and `,`), for addresses (`/` in place of `-`, for a prefix
   length) and for PINs (digits only); `@` beside the space
   bar for email, `/` for URLs; passwords never capitalize. A terminal gets
-  the text layout.
+  the text layout with a row more above it: Esc, Tab, Ctrl, Alt and the arrows.
 - Keys invert with a Feedback update while held and send on release, so
   sliding off cancels. The gaps between keys count toward the nearest key.
   Backspace repeats while held: after 500 ms, then every 80 ms.

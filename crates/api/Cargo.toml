@@ -1,8 +1,10 @@
 [package]
 name = "dwindle-api"
-version = "0.1.0"
-edition = "2024"
 description = "What an app can ask of the system, wherever the app is running"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
 
 [dependencies]
 flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }

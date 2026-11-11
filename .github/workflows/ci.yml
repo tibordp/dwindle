@@ -1,0 +1,48 @@
+# Tests on every push to main and every pull request: the libraries, the main build with and
+# without our kernel, and the recovery build, as scripts/test.sh runs them in Docker; and that
+# every dependency's licence is one dwindle can be distributed with.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: The libraries
+        run: cargo test --lib --workspace --exclude dwindle --exclude dwindle-shim --exclude dwindle-sim
+      - name: The main build without our kernel
+        run: cargo test --lib --no-default-features --features full
+      - name: The recovery build
+        run: cargo test --lib --no-default-features
+
+  kernel:
+    name: Tests with our kernel built in
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/kernel
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: The main build
+        run: cargo test --lib
+
+  licences:
+    name: Licences
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses sources

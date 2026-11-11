@@ -20,6 +20,9 @@
 #   scripts/kindle.sh install          put both builds and the shim on the rootfs
 #   scripts/kindle.sh arm              boot dwindle once on the next boot
 #   scripts/kindle.sh uninstall        restore Amazon's /sbin/init
+#
+# With DWINDLE_RELEASE set to an unpacked release, its binaries are installed and nothing
+# is built.
 set -eu
 
 # As ssh's askpass, for recovery's password.
@@ -37,6 +40,12 @@ BIN=target/$TARGET/release/dwindle
 RECOVERY_TARGET=target/recovery
 RECOVERY_BIN=$RECOVERY_TARGET/$TARGET/release/dwindle
 SHIM_BIN=target/$TARGET/release/dwindle-shim
+if [ -n "${DWINDLE_RELEASE:-}" ]; then
+    DWINDLE_RELEASE=$(cd "$DWINDLE_RELEASE" && pwd)
+    BIN=$DWINDLE_RELEASE/dwindle.main
+    RECOVERY_BIN=$DWINDLE_RELEASE/dwindle.recovery
+    SHIM_BIN=$DWINDLE_RELEASE/init
+fi
 
 cd "$(dirname "$0")/.."
 
@@ -57,17 +66,20 @@ r() {
 }
 
 build() {
+    [ -z "${DWINDLE_RELEASE:-}" ] || return 0
     cargo zigbuild --release --target "$TARGET"
 }
 
 # The shim, built alone: it's its own small binary.
 build_shim() {
+    [ -z "${DWINDLE_RELEASE:-}" ] || return 0
     cargo zigbuild --release -p dwindle-shim --target "$TARGET"
     echo "shim $(wc -c < "$SHIM_BIN") bytes"
 }
 
 # Fails if the recovery build reaches for what it must do without.
 build_recovery() {
+    [ -z "${DWINDLE_RELEASE:-}" ] || return 0
     CARGO_TARGET_DIR=$RECOVERY_TARGET cargo zigbuild --release --no-default-features --target "$TARGET"
     if LC_ALL=C strings "$RECOVERY_BIN" | grep -E '/var/local|authorized_keys|3\.0\.35-dwindle'; then
         echo "recovery must not depend on /var/local or our kernel: see docs/recovery.md" >&2
@@ -84,14 +96,17 @@ wait_for_dwindle() {
         if d status 2>/dev/null; then
             return 0
         fi
-        # Stock answering means the new build didn't come up.
+        # Stock answering means the shim isn't installed and the new build didn't come up.
         if k true 2>/dev/null; then
             echo "came up in stock; scripts/kindle.sh log for what happened" >&2
             exit 1
         fi
         sleep 3
     done
-    echo "no answer from the Kindle" >&2
+    # With the shim installed, a build that doesn't come up leads to recovery, which takes a
+    # password and so doesn't answer here.
+    echo "dwindle didn't answer: if the Kindle came up in recovery, its password is on the" \
+        "panel, for KINDLE_PASSWORD=... scripts/kindle.sh recovery-shell" >&2
     exit 1
 }
 
@@ -164,7 +179,7 @@ case "$cmd" in
             md5sum /sbin/init'
         ;;
     *)
-        sed -n '2,22p' "$0"
+        sed -n '2,25p' "$0"
         exit 2
         ;;
 esac

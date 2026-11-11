@@ -1,7 +1,9 @@
 [package]
 name = "dwindle-ext3"
-version = "0.1.0"
-edition = "2024"
 description = "Makes an empty ext3 filesystem, for a chroot's image"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
 
 [dependencies]

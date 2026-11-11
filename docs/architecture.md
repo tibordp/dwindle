@@ -1,7 +1,7 @@
 # How dwindle fits together
 
-dwindle replaces everything Amazon runs on a Kindle Paperwhite 3 above the kernel. This
-is the whole of it, from the bootloader to a finger on the screen: what the parts are,
+dwindle replaces everything Amazon runs on a Kindle Paperwhite 3 after the bootloader: the
+main build boots a kernel of its own, built from Amazon's source. This is the whole of it, from the bootloader to a finger on the screen: what the parts are,
 what each is responsible for, and how they talk. For the detail of a part, follow the
 links; the other documents go deeper and this one doesn't repeat them:
 
@@ -9,6 +9,7 @@ links; the other documents go deeper and this one doesn't repeat them:
 - [filesystem.md](filesystem.md): every path touched, partition by partition.
 - [recovery.md](recovery.md): the recovery build and what runs before us.
 - [../modules/README.md](../modules/README.md): building our kernel and our modules from Amazon's source.
+- [releasing.md](releasing.md): versions, releases and CI.
 
 These describe what exists. What doesn't yet is in [../TODO.md](../TODO.md).
 
@@ -17,9 +18,9 @@ These describe what exists. What doesn't yet is in [../TODO.md](../TODO.md).
 An i.MX6 SoloLite: one Cortex-A9 core, 396 to 996 MHz, with no hardware division, and 512
 MiB of RAM. A 1072×1448 E Ink panel at 300 ppi behind an EPDC, a multitouch
 screen, a frontlight, a MAX77696 PMIC (battery, charger, RTC, lights), an ath6kl Wi-Fi
-chip and a USB port, used as a device. The kernel is Amazon's 3.0.35, which
-stays as it is: no devtmpfs, no `getrandom`, firmware loading through userspace, and
-modules have to be built from Amazon's source to load.
+chip and a USB port, used as a device. U-Boot boots Amazon's 3.0.35 kernel, which has no
+devtmpfs and no `getrandom`, loads firmware through userspace, and loads only modules built
+from Amazon's source. The main build replaces that kernel with ours at boot (see Booting).
 
 Three things about this hardware shape everything:
 
@@ -46,7 +47,7 @@ Three things about this hardware shape everything:
  │                                                                                      │
  │  service table  reaper  links  usb  usb-mode  console  dhcp  ssh  wifi  wifi-leases  │
  │                 mdns-usb  mdns-wifi  sntp  print  vnc  battery  panel                │
- │                 powerbutton  ui                                                      │
+ │                 powerbutton  ui  resolver                                            │
  │                                                                                      │
  │  power          the one place that decides sleep, the light, Wi-Fi power saving      │
  │  settings       dconf-style paths, checked against a schema, in one file             │
@@ -66,11 +67,11 @@ Three things about this hardware shape everything:
                           │   the same tree loop, dwindle-api's client         │
                           │   sketch calculator widgets calendar notes weather │
                           │   files paper qr browser snake minesweeper 2048    │
-                          │   sudoku chess                                     │
+                          │   sudoku chess terminal                            │
                           └────────────────────────────────────────────────────┘
 ```
 
-One binary is all of this. It never runs anything but itself: an app is the same file
+One binary is all of this. Outside chroots, it never runs anything but itself: an app is the same file
 started again, as `/proc/self/exe app NAME …`, and there's no shell, no libc userland and
 nothing of Amazon's above the kernel at runtime, other than the modules and firmware it
 loads.
@@ -133,8 +134,8 @@ with Amazon's modules from the root, and `status` and the status page say why.
 Recovery never does: it stays on Amazon's kernel, with IPv4 only. Should ours not come up, the
 next boot goes through U-Boot and the shim into recovery, as when a slot dies.
 
-The first three are Amazon's and stay untouched, along with everything on the disk before
-p1, without which the panel can't show anything. The boot chain's detail is in
+U-Boot, Amazon's kernel and its initramfs are Amazon's and stay untouched, along with
+everything on the disk before p1, without which the panel can't show anything. The boot chain's detail is in
 [recovery.md](recovery.md).
 
 **The shim** is the only part that can't be fixed in place, so it's `no_std`, depends only
@@ -149,8 +150,10 @@ plain `reboot` from the shell, a hardware reset and the screen's reboot to recov
 so come up in recovery.
 
 **`main`** decides what this process is before anything else. Started as `app` or
-`app-check`, it's an app and never returns. Otherwise it insists on being PID 1, sets a
-panic hook that logs and reboots, and starts the optional dead-man timer. `boot()` then
+`app-check`, it's an app, and as `chroot-helper`, it sets up a process in a chroot; neither
+returns. Otherwise it insists on being PID 1, sets a panic hook that logs and reboots, and
+starts the dead-man timer if started with `--deadman`, which the shim never does (`stay SECS`
+in the shell sets one). `boot()` then
 does, in this order, what everything else assumes:
 
 1. Mounts `/proc`, `/sys` and a tmpfs on `/dev`.
@@ -159,12 +162,15 @@ does, in this order, what everything else assumes:
 3. Makes device nodes from sysfs. Only `null`, `zero`, `random` and `urandom` are for
    everyone; the rest are root's.
 4. Attaches the log to `/dev/kmsg`.
-5. Mounts p3 on `/var/local` (`persistence`): rotates the log, credits the saved entropy
+5. On main, on Amazon's kernel, boots ours by kexec, which starts this list again on that
+   kernel (see above).
+6. Mounts p3 on `/var/local` (`persistence`): rotates the log, credits the saved entropy
    seed, since crypto would otherwise wait minutes on this kernel, and loads the settings.
-6. Mounts a tmpfs on `/var/run` for `resolv.conf`, and starts the uevent thread, which makes
+7. Mounts a tmpfs on `/var/run` for `resolv.conf`, sets up what chroots need (cgroups and
+   devpts, with `chroots`), and starts the uevent thread, which makes
    nodes for hotplugged devices and answers firmware requests. On this kernel, a request
    nobody answers stalls its driver for 60 s.
-7. Starts the power controller, which everything after this might hold or set timers on.
+8. Starts the power controller, which everything after this might hold or set timers on.
 
 Then it builds a tokio runtime with two workers, connects the API for apps in this process,
 starts the service table, and the main thread parks for good.
@@ -187,6 +193,7 @@ starts the service table, and the main thread parks for good.
     │              ├────────► dwindle-term ──► dwindle-ui
     │              └────────► dwindle-ui
     ├────────────────────────► dwindle-api
+    ├────────────────────────► dwindle-ext3
     └────────────────────────► dwindle-ui
 ```
 
@@ -213,9 +220,11 @@ empty in another process.
 
 ## Builds
 
-`Cargo.toml`'s default features make the main build; `--no-default-features` makes recovery.
-`scripts/test.sh` and `scripts/kindle.sh build` always do both, and the build fails if the
-recovery binary mentions `/var/local` or `authorized_keys`.
+`Cargo.toml`'s default features, `full` and `kernel`, make the main build;
+`--no-default-features` makes recovery, and `--no-default-features --features full` the main
+build without our kernel. `scripts/test.sh` tests all three, `scripts/kindle.sh build` builds
+main and recovery, and the build fails if the recovery binary mentions `/var/local`,
+`authorized_keys` or our kernel's release.
 
 | Feature | Brings | Recovery instead |
 |---|---|---|
@@ -224,9 +233,13 @@ recovery binary mentions `/var/local` or `authorized_keys`.
 | `sleep` | suspending | it never sleeps |
 | `timezones` | the tz database | UTC |
 | `chroots` | chroots, which need our kernel | none |
+| `kexec` | the shell's `kexec`, through our module | no `kexec` |
+| `kernel` | our kernel and modules built into the binary, and booted into at boot | Amazon's kernel, with modules from the root |
+| `resolver` | a stub resolver, which asks `.local` names over mDNS | `resolv.conf` names the name servers themselves |
 
 Release builds are `armv7-unknown-linux-musleabihf`, static, with `panic = "abort"`, fat LTO
-and one codegen unit: the main binary is about 8.4 MB, recovery 5.7 MB, the shim under 6 KB.
+and one codegen unit: the main binary is about 15.6 MB with our kernel and modules in it,
+recovery 5.9 MB, the shim under 6 KB.
 
 ## Services
 
@@ -417,7 +430,8 @@ with a z-order. Presenting records a change and sends nothing; the host handles 
 waiting, and then a single `commit` works out the fewest updates that cover it, with the
 strongest kind taking overlaps. The kinds become waveforms: Content is GL16, Feedback DU,
 Motion A2, Full GC16. Fast updates are remembered as rough and cleaned up at quality once
-they've been left alone for 400 ms. A tile with 24 quality updates flashes next time. A change
+they've been left alone for 400 ms, and up to 1.6 s more while a finger is down; Feedback that
+was black and white already needs none. A tile with 24 quality updates flashes next time. A change
 that depends on a layer still painting (a new app, the keyboard) waits at most a second, so
 that everything goes out as one refresh and a stuck app can't freeze the screen.
 
@@ -482,6 +496,7 @@ Everything on screen is in the table in `apps/mod.rs`:
 | Notes | process | keep | screen | |
 | QR code | process | stop | repaint | system |
 | Snake | process | keep | screen | power |
+| Terminal | process | keep | screen | chroot, changes, settings |
 | Minesweeper | process | keep | screen | |
 | 2048 | process | keep | screen | |
 | Sudoku | process | keep | screen | |
@@ -600,11 +615,12 @@ per-app imports and exports in a table, and handles the host tracks per connecti
 | `dwindle:settings@0.1` | `GET`, `SET` | only under `/NAME/` |
 | `dwindle:print@0.1` | `ENABLED` | being a printer; what's printed is files on the store |
 | `dwindle:open@0.1` | `FILE` | opening a file with whichever app takes it |
-| `dwindle:services@0.1` | `ADVERTISE` | being found on the local network as `_dwindle-NAME._tcp`, under the device's name, on a port of 1024 or above, while the handle's held |
+| `dwindle:services@0.1` | `ADVERTISE` | being found on the local network as `_dwindle-NAME._tcp`, under the device's name, on a port of 1024 or above, with the TXT lines given, while the handle's held |
+| `dwindle:chroot@0.1` | `LIST`, `SPAWN`, `STOP`, `REMOVE`, `CONFIGURE`, `CREATE`, `EXPORT`, `DISMISS`, `ROOM` | chroots: only Terminal imports it |
 
 Not everything in the crate is a call. HTTPS runs in the asking process with its own rustls and
 webpki roots, finding other devices that advertise a kind of service (`services::browse`) is a
-one-shot mDNS question from the asking process's own socket, reading printed pages is reading files, and writing a file safely is just code.
+one-shot mDNS question over IPv4 from the asking process's own socket, reading printed pages is reading files, and writing a file safely is just code.
 Those are libraries both sides share.
 
 **Two kinds of call.** `call_now` is answered inline by the host and blocks for the answer, so
@@ -1019,7 +1035,7 @@ and a notice.
 | What | What happens |
 |---|---|
 | An app panics or crashes | it alone is gone; the log says how; the page offers to reopen it, or in kiosk mode it starts again by itself |
-| An app hangs in front | the compositor stops waiting for it after a second; a swipe and Home stops it, killing it if need be |
+| An app hangs in front | the compositor stops waiting for it after a second; in the system sheet, holding the app's tile offers Kill, which ends its process at once |
 | An app sends nonsense | it's killed |
 | An app holds something when it dies | PID 1 lets go of it |
 | Memory runs out | apps first, and an app past 256 MB fails on its own first |
@@ -1046,7 +1062,9 @@ The architecture is what makes this work, since little of it needs the device:
 - **Apps with no system:** `dwindle_api::testing` is a fake host for tests of apps.
 - **On a Mac:** `dwindle-ui` tests natively, and `dwindle-sim` is a window behaving like the panel,
   with `--script` to run input on a fake clock and save what it shows.
-- **In Docker:** `scripts/test.sh` runs main and recovery as Linux, each in its own target.
+- **In Docker:** `scripts/test.sh` runs the main build with our kernel and without it, and
+  recovery, as Linux, each in its own target. CI runs the same natively (see
+  [releasing.md](releasing.md)).
 - **The shim:** `scripts/test-shim.sh` runs it through its cases in a throwaway root, and
   `scripts/test-shim-qemu.sh` boots it as PID 1 on ARMv7 with a kernel that doesn't reboot by
   itself.
@@ -1087,11 +1105,11 @@ Things that are the way they are for now, and aren't obvious from the rest:
   what they read.
 - **Dispatch is written by hand.** Each method is a constant and a function on one side and a
   match arm on the other, with nothing checking they agree but tests.
-- **uids could collide.** They're a hash of the name. Today's 14 names don't, worked out by hand,
+- **uids could collide.** They're a hash of the name. Today's 16 names don't, worked out by hand,
   but no test checks it, and a collision would mean two apps being the same user.
 - **Moving to folders of their own left old data behind.** Notes and the weather forecast from
   before are in `/var/local/dwindle/notes` and `weather.json`, where nothing reads them, on any
-  device that had them and hasn't had them moved by hand.
+  device that had them, until `clean` removes them.
 - **Some things are there to exercise this.** Widgets keeps a given file open and has a Crash
   button, and the `.demo` kind gives the chooser something to choose between.
 - **Recovery has none of this**, by design: its apps are all in PID 1.

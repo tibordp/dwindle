@@ -1,0 +1,33 @@
+# What cargo-deny checks of the dependencies, in CI: that every one is under a licence
+# dwindle's GPL-3.0-or-later can be distributed with, and that none is a known advisory.
+
+[graph]
+targets = ["armv7-unknown-linux-musleabihf", "x86_64-unknown-linux-gnu", "aarch64-apple-darwin"]
+all-features = true
+
+[licenses]
+allow = [
+    "GPL-3.0-or-later",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "OFL-1.1",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+    "Ubuntu-font-1.0",
+]
+confidence-threshold = 0.9
+
+[advisories]
+ignore = []
+
+[bans]
+multiple-versions = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

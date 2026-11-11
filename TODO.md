@@ -9,8 +9,8 @@ in any order, and being here doesn't mean it's decided.
   renders its components too.
 - **Subscriptions:** external events (Wi-Fi status, a followed setting) arriving through
   subscriptions, cancelled along with the component, rather than a task waiting on `changes`.
-- **Callbacks as closures**, not only `fn` pointers, everywhere: so far only a text field's
-  `on_change` takes one. Props then need an explicit comparison.
+- **Callbacks as closures**, not only `fn` pointers, everywhere: so far a text field's
+  `on_change` and the trackpad's `on_gesture` take one. Props then need an explicit comparison.
 - **A JSX-like macro**, purely as syntax over the builders.
 - **A general canvas:** raw touches and drawing. The sketchpad stands in for now.
 - **Pictures turned as the camera held them:** EXIF orientation isn't followed.
@@ -30,9 +30,8 @@ in any order, and being here doesn't mean it's decided.
 
 ## The keyboard
 
-- **A terminal layout:** Ctrl, Alt, Esc, Tab, arrows, PgUp/PgDn, Home/End and F-keys, with
-  latching modifiers (a double tap locks them). Normal fields never get it. For now a terminal
-  gets the text layout.
+- **More of a terminal's keys:** PgUp/PgDn, Home/End and F-keys, beside the Esc, Tab, arrows,
+  Ctrl and Alt there are now.
 - **Long-press for accents:** variants appear over the neighbouring keys, inside the keyboard's
   own area; slide onto one and release.
 - **Telling whether a hardware keyboard is attached**, and a USB keyboard to attach. USB host
@@ -54,7 +53,8 @@ in any order, and being here doesn't mean it's decided.
 
 ## Games
 
-- **Lichess**, as one more opponent in Chess beside the screen, the Kindle and another Kindle:
+- **Lichess**, as one more opponent in Chess beside two players at one Dwindle, the Dwindle
+  itself, and another Dwindle:
   an OAuth token, the Board API's stream of a game's events as NDJSON, and moves sent back in
   UCI's notation, as the other opponents' are. `dwindle-api`'s HTTP client limits what a server
   sends in time and size, so a stream that stays open for a whole game needs a way of reading
@@ -70,8 +70,6 @@ What there is, and how it works, is in [docs/architecture.md](docs/architecture.
 
 ### After the foundation
 
-- **The terminal** (below) is where chroots are made and managed on the Kindle itself. Settings
-  doesn't show them.
 - **A process table in Status:** every process, grouped by chroot, dwindle's own and its apps
   in a group of their own, each with its CPU time and memory, and killable, one at a time or a
   chroot at once.
@@ -130,7 +128,7 @@ What there is is in [docs/architecture.md](docs/architecture.md#the-browser). St
   eMMC 322 ms, then Wi-Fi's card and its firmware. `power/async` on the eMMC's devices would
   have them side by side. Not tried: what it could break is the order things suspend in.
 - **Saying that the last boot was a panic**, where it's seen: in recovery, from
-  `/proc/printkbuf`. Recovery is frozen for now.
+  `/proc/printkbuf`. Changing the recovery slot on a device waits for approval.
 - **Addresses without the MAC in them:** the global address is EUI-64, so every server reached
   sees the Wi-Fi MAC, on every network. Kept for now for being simple and predictable. If it's
   done, stable per-network addresses (RFC 7217) made by dwindle, as 3.0 has no

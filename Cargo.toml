@@ -1,13 +1,23 @@
 [package]
 name = "dwindle"
-version = "0.1.0"
-edition = "2024"
 description = "PID 1 for the Kindle Paperwhite 3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
 
 [workspace]
 members = ["crates/api", "crates/apps", "crates/html", "crates/ext3", "crates/term", "crates/ui", "crates/sim", "crates/shim"]
 # The device binary; the UI crates are built and tested on the Mac with -p.
 default-members = ["."]
+
+# One version for all of it, by date: YEAR.MONTH.N, N counting the month's releases from 0.
+# scripts/release.sh sets it and tags the release.
+[workspace.package]
+version = "2026.11.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
 
 [dependencies]
 aes = "0.9"
@@ -61,7 +71,7 @@ kexec = []
 # booted.
 kernel = ["kexec"]
 # Linux userlands to run programs in, each an image in a mount namespace and a cgroup of
-# its own: TODO.md. They need our kernel.
+# its own: docs/architecture.md. They need our kernel.
 chroots = ["apps", "persistence", "dep:dwindle-ext3", "dep:tar"]
 # Suspending, whether asked for or when idle.
 sleep = []

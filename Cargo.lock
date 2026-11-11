@@ -535,7 +535,7 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
 name = "dwindle"
-version = "0.1.0"
+version = "2026.11.0"
 dependencies = [
  "aes",
  "argon2",
@@ -565,7 +565,7 @@ dependencies = [
 
 [[package]]
 name = "dwindle-api"
-version = "0.1.0"
+version = "2026.11.0"
 dependencies = [
  "flate2",
  "http-body-util",
@@ -581,7 +581,7 @@ dependencies = [
 
 [[package]]
 name = "dwindle-apps"
-version = "0.1.0"
+version = "2026.11.0"
 dependencies = [
  "dwindle-api",
  "dwindle-html",
@@ -596,11 +596,11 @@ dependencies = [
 
 [[package]]
 name = "dwindle-ext3"
-version = "0.1.0"
+version = "2026.11.0"
 
 [[package]]
 name = "dwindle-html"
-version = "0.1.0"
+version = "2026.11.0"
 dependencies = [
  "html5ever",
  "markup5ever_rcdom",
@@ -609,14 +609,14 @@ dependencies = [
 
 [[package]]
 name = "dwindle-shim"
-version = "0.1.0"
+version = "2026.11.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "dwindle-sim"
-version = "0.1.0"
+version = "2026.11.0"
 dependencies = [
  "dwindle-ui",
  "minifb",
@@ -624,7 +624,7 @@ dependencies = [
 
 [[package]]
 name = "dwindle-term"
-version = "0.1.0"
+version = "2026.11.0"
 dependencies = [
  "dwindle-ui",
  "vte",
@@ -632,7 +632,7 @@ dependencies = [
 
 [[package]]
 name = "dwindle-ui"
-version = "0.1.0"
+version = "2026.11.0"
 dependencies = [
  "epaint_default_fonts",
  "gif",

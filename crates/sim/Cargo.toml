@@ -1,8 +1,10 @@
 [package]
 name = "dwindle-sim"
-version = "0.1.0"
-edition = "2024"
 description = "A window on the Mac that behaves like the Kindle's panel, for developing the UI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
 
 [dependencies]
 dwindle-ui = { path = "../ui" }

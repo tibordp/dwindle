@@ -58,7 +58,7 @@ Read-only except where marked; *rw* means written inside
 | Path | Use |
 |---|---|
 | `/sbin/init` | the boot shim (`crates/shim` in this repo): boots a slot once if one is armed, else recovery |
-| `/boot/zImage` | our kernel, as earlier builds installed it, on a device that has one; nothing reads the file, and `clean` removes it |
+| `/boot/zImage`, `/boot/zImage.prev` | our kernel, as earlier builds installed it, on a device that has one; nothing reads the files, and `clean` removes them |
 | `/sbin/init.orig` | stock's init script, as it was found, for `scripts/kindle.sh uninstall`, until `clean` |
 | `/sbin/dwindle.main` | the main build; *rw*: `install` writes `.new` beside it and renames it over |
 | `/sbin/dwindle.recovery` | the recovery build; *rw*: the `Replace recovery` tile of a recovery build booted from another slot, or `install recovery` |
@@ -96,7 +96,8 @@ the binary.
   `extra/dwindle_buffer.ko`, the first time an app in a process of its own starts, without
   which those apps don't start, and say why; and `extra/gadgetfs-replies.ko`, GadgetFS patched,
   while the trackpad app has the USB port, without which it says so; and
-  `extra/dwindle_kexec.ko`, for the shell's `kexec`.
+  `extra/dwindle_kexec.ko`, at every boot of main on Amazon's kernel to boot ours, and for the
+  shell's `kexec`.
 - The shell's `insmod PATH` takes any path under it.
 
 ## `/var/local` (p3)
@@ -122,6 +123,7 @@ user of its own (see [ui.md](ui.md)), and has `/var/local/apps/NAME`, mode 0700,
 | `/var/local/eink/waveforms/*.wrf.gz` | never (stock's) | stock's copy of the waveform; nothing reads the copy, and `clean` removes it |
 | `/var/local/apps/notes/<time>.txt` (+ `.new`) | safe save, a moment after typing | the notes app's notes |
 | `/var/local/apps/weather/weather.json` (+ `.new`) | safe save, after each fetch | the weather app's last forecast, to show with no network |
+| `/var/local/apps/{minesweeper,2048,sudoku,chess}/NAME.json` (+ `.new`) | safe save, after each move | the game under way; a chess game between two Dwindles isn't saved |
 
 Anything else there (`screen.pgm`, `after.pgm`) was put there by hand
 through the shell or SFTP.
@@ -136,7 +138,8 @@ command and the stall watcher: USB controller registers, which they read
 and, to clear the NAK bits, write), `/dev/mmcblk0p3` (mounted),
 `/dev/root` (remounted), `/dev/mmcblk0p4` and `/dev/loop0` (the user store),
 `/dev/ttyGS0` (the serial console), `/dev/gadget/fsl-usb2-udc` and its endpoints
-(the trackpad app), `/dev/dwindle-buffer` (an app's pixels), `/dev/dwindle-kexec` (`kexec`),
+(the trackpad app), `/dev/dwindle-buffer` (an app's pixels), `/dev/dwindle-kexec` (booting our
+kernel, and `kexec`), `/dev/mmcblk0`, read-only (the panel's waveform, from before p1),
 `/dev/loop1` to `/dev/loop7` (chroots' images), and `/dev/pts` (devpts, mounted at boot, mode
 620, group 5) with `/dev/ptmx` (made from sysfs as the rest are), bound into chroots.
 
@@ -155,6 +158,8 @@ Not storage, but what dwindle hands to and reads from the kernel:
   (IPv6 addresses, where the kernel has IPv6), `/proc/net/ipv6_route` (IPv6 default routes),
   `/proc/cmdline` (passed on to a kexec'd kernel), `/proc/eink/waveform/{source,human_version}`.
 - `/sys/class/misc/<name>/dev`, for the node of one of our modules' devices once it's loaded.
+- Chroots: `/proc/sys/kernel/osrelease`, written in a chroot's own UTS namespace, and
+  `/sys/block/loopN/loop/backing_file`, which loop device has which image.
 - Touch: `/sys/devices/platform/imx-i2c.1/i2c-1/1-0024/main_ttsp_core.cyttsp4_i2c_adapter/enable_grip_suppression`,
   written 0 once the touchscreen is open, as the controller otherwise reports a moving finger far
   less often.

@@ -2,7 +2,7 @@
 
 A second build of dwindle, for when everything else has gone wrong: a fixed,
 known-good userspace to fall back on. It's the same code built with
-`--no-default-features`, so it needs nothing but its own binary.
+`--no-default-features`, so it needs nothing of dwindle's but its own binary.
 
 ## What boots
 
@@ -33,15 +33,17 @@ as bare as the Kindle's, with a kernel told `panic=0`, so that a dying slot only
 to recovery if the shim did its part.
 
 **Installing the shim is the one risky step**, as a shim that crashes before setting the
-panic timeout would hang at every boot. So it's first run as what the init before it
-boots, where a failure still reboots into stock, and only then installed as `/sbin/init`.
+panic timeout would hang at every boot. So the tests above run it before it's installed,
+and `scripts/kindle.sh install` refuses to replace any `/sbin/init` but stock's, which it
+keeps as `/sbin/init.orig`.
 
 ## Everything is decided at build time
 
 Each thing the main build has beyond recovery is a Cargo feature, named after
 the facility, and recovery is the build without them. Code that takes a facility
-for granted doesn't compile in recovery. `scripts/test.sh` and `scripts/kindle.sh
-build` do both builds, so that shows up at once.
+for granted doesn't compile in recovery. `scripts/test.sh` tests recovery beside the main
+build with our kernel and without it, and `scripts/kindle.sh build` builds main and
+recovery, so that shows up at once.
 
 **Adding a feature, decide whether recovery has it.** If not, put it behind a
 feature, new or existing. If so, it has to manage without whatever's left out.
@@ -55,6 +57,7 @@ feature, new or existing. If so, it has to manage without whatever's left out.
 | `kexec` | No `kexec` in the shell. |
 | `kernel` | No kernel of ours built in, nor modules: recovery stays on Amazon's kernel, with IPv4 only, and its modules come from the root, as stock left them. `scripts/kindle.sh build` fails if the recovery binary mentions `3.0.35-dwindle`. |
 | `chroots` | No chroots, nor the cgroup hierarchy or devpts. |
+| `resolver` | No stub resolver: `/var/run/resolv.conf` names the name servers themselves. |
 
 As a backstop, `scripts/kindle.sh build` fails if the recovery binary mentions
 `/var/local` or `authorized_keys`.

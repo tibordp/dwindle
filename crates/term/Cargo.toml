@@ -1,8 +1,10 @@
 [package]
 name = "dwindle-term"
-version = "0.1.0"
-edition = "2024"
 description = "A terminal: what a program writes, as a grid of cells, and the widget that shows it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
 
 [dependencies]
 dwindle-ui = { path = "../ui" }

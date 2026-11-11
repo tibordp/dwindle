@@ -1,0 +1,17 @@
+# Third-party software in dwindle
+
+dwindle is under the GNU General Public License, version 3 or later, in `LICENSE`. These crates
+are built into its binaries, each under the licence named, whose text follows.
+
+{{#each licenses}}
+## {{{name}}}
+
+Used by:
+{{#each used_by}}
+- {{{crate.name}}} {{{crate.version}}}
+{{/each}}
+
+```
+{{{text}}}
+```
+{{/each}}

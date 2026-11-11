@@ -77,7 +77,8 @@ scripts/kindle.sh update
 ```
 
 Nothing from `kernel/out` goes on the root, and `clean` removes what earlier builds put there:
-`/boot/zImage`, `/lib/modules/3.0.35-dwindle`, and ours in `/lib/modules/3.0.35-lab126/extra`.
+`/boot/zImage` and `/boot/zImage.prev`, `/lib/modules/3.0.35-dwindle`, and ours in
+`/lib/modules/3.0.35-lab126/extra`.
 Built with `--no-default-features --features full` instead, for the tests or to try something
 with no kernel built, dwindle stays on the kernel it was booted on, with modules from
 `/lib/modules/<release>`, as recovery does.

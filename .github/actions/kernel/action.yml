@@ -1,0 +1,30 @@
+name: Our kernel
+description: >
+  Amazon's source for the Kindle, kept in the cache, and our kernel and modules built from it
+  into kernel/out, kept in the cache for as long as modules/ is the same.
+runs:
+  using: composite
+  steps:
+    - name: Amazon's source
+      uses: actions/cache@v4
+      with:
+        path: kernel/Kindle_src_5.16.2.1.1_4097470002.tar.gz
+        key: kindle-src-5.16.2.1.1-4097470002
+    - name: Download Amazon's source if it isn't in the cache
+      shell: sh
+      run: |
+        [ -f kernel/Kindle_src_5.16.2.1.1_4097470002.tar.gz ] ||
+          curl -fsSL --create-dirs -o kernel/Kindle_src_5.16.2.1.1_4097470002.tar.gz \
+            https://s3.amazonaws.com/kindledownloads/Kindle_src_5.16.2.1.1_4097470002.tar.gz
+    - name: The kernel built from modules/ as it is
+      id: built
+      uses: actions/cache@v4
+      with:
+        path: kernel/out
+        key: kernel-out-${{ hashFiles('modules/**') }}
+    - name: Build our kernel and modules
+      if: steps.built.outputs.cache-hit != 'true'
+      shell: sh
+      run: |
+        modules/build-kernel.sh
+        modules/build.sh
