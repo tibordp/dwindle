@@ -37,8 +37,9 @@ if ! diff -r -q "$WANTED" "$APPLIED" > /dev/null 2>&1; then
     cp -r "$WANTED" "$APPLIED"
 fi
 
-# Amazon's config, with ours over it: what's set in both is ours.
-OURS=$(grep -o -E '^(# )?CONFIG_[A-Za-z0-9_]+' /in/kernel.config | sed 's/^# //' | sort -u)
+# Amazon's config, with ours over it: what's set in both is ours. A comment that starts with an
+# option's name doesn't count, only a line setting it or saying it's not set.
+OURS=$(grep -o -E '^(CONFIG_[A-Za-z0-9_]+=|# CONFIG_[A-Za-z0-9_]+ is not set)' /in/kernel.config | grep -o -E 'CONFIG_[A-Za-z0-9_]+' | sort -u)
 grep -v -E "^(# )?($(echo "$OURS" | paste -sd '|'))[ =]" /in/config-3.0.35-lab126 > .config.new
 cat /in/kernel.config >> .config.new
 cmp -s .config.new .config.asked || { cp .config.new .config; cp .config.new .config.asked; }
