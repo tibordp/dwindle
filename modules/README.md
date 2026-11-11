@@ -210,6 +210,7 @@ applied to it, so a series that's changed is taken off again first.
 | `0001-gadgetfs-replies` | GadgetFS answers control requests from a table; see [below](#the-gadgetfs-patch) |
 | `0002-mntns-setns` | `setns()` for the mount namespace, from 3.8 |
 | `0003-uts-release` | a UTS namespace's own kernel release |
+| `0010-fat-fallocate-no-hide-stale` | `fallocate()` on FAT that gives an empty file its clusters without zeroing them |
 | `0004-meminfo` | `/proc/meminfo` without Amazon's additions, and with `MemAvailable`, from 3.14 |
 | `0005-getrandom` | the `getrandom()` syscall, from 3.17 |
 | `0006-entropy-no-debit` | an entropy estimate that reading doesn't spend, as from 5.18 |
@@ -228,6 +229,15 @@ image by itself and leaving it clean; the frozen state of a cgroup held across a
 where writing it is refused, so that a chroot can report another release to software that
 checks it: Debian's `libc6` package refuses to install on anything before 3.2, though its
 glibc runs on 3.0. Nothing upstream has this.
+
+`0010` lets a chroot's image on the store be made in a second rather than minutes. FAT has no
+holes in files, so making one big writes every byte of it, which wears the eMMC for zeros
+ext3 never reads. With the patch, `fallocate(fd, FALLOC_FL_NO_HIDE_STALE, 0, len)` on an empty
+file on FAT gives the file its clusters and its size, and the file reads as whatever the
+clusters last held. `FALLOC_FL_NO_HIDE_STALE` is mainline's reserved value 0x04, kept for
+out-of-tree patches that do this on other filesystems; it never went upstream, as anyone could
+read deleted files with it. Here the flag takes `CAP_SYS_ADMIN`, works only on an empty file, and
+only alone. Amazon's kernel says `EOPNOTSUPP`, and dwindle then writes every block.
 
 **To look like the kernels software expects.**
 

@@ -116,6 +116,9 @@ pub struct New {
     pub size: u64,
     /// A user to make in it, and whom its shells are: empty for none, and root.
     pub user: String,
+    /// Only what ext3 reads is written to the image, leaving what was on the store under the
+    /// rest. Otherwise every block of the image is written, which takes minutes for gigabytes.
+    pub quick: bool,
 }
 
 /// What goes in a new chroot.

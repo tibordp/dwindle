@@ -761,10 +761,22 @@ empty and the image let go of. Every chroot is stopped so before a reboot or pow
 
 **Making one, and moving its files,** is `chroot create`, `import` and `export`:
 
-- **`create NAME SIZE [IMAGE]`** writes an empty ext3 image with `crates/ext3`, in `Chroots/`
-  on the store unless given a path, and adds the chroot. Every block is written, as FAT has no
-  holes in files, so a gigabyte is about a minute, shown as it goes; on the store it's under
+- **`create [--full] NAME SIZE [IMAGE]`** writes an empty ext3 image with `crates/ext3`, in
+  `Chroots/` on the store unless given a path, and adds the chroot. On the store it's under
   4 GiB, and there has to be room for it. It's in PID 1, and finishes if the client goes.
+  - FAT has no holes in files. By default the image is quick-formatted: our kernel's FAT gives
+    it its clusters without zeroing them (`fallocate` with `FALLOC_FL_NO_HIDE_STALE`, from
+    `modules/patches`), and only what ext3 and e2fsck read is written, the inode tables in
+    full, about a hundredth of the image. A gigabyte takes about a second. The rest of the
+    image holds what the clusters last held, deleted files included, until ext3 writes over
+    it; the journal starts at a random sequence, so that an old image's journal left
+    underneath never passes for the next transaction.
+  - `--full`, or another kernel, which refuses the `fallocate`, writes every block, at about
+    7 MiB/s: two and a half minutes a gigabyte, shown as it goes.
+  - Anywhere but FAT the image has holes, which read as zeros, and only what isn't zeros is
+    written either way.
+  - The Terminal app's form for a new chroot has the same choice, as a Quick format checkbox
+    that starts ticked.
 - **`import NAME FROM`** unpacks a tar archive, gzipped or not, into the image: from a file, an
   `https://` URL (`dwindle-api`'s `download`, which streams it, however big, as long as the
   server keeps sending), or `-`, SSH's stdin. Owners, modes, times, links, device nodes and

@@ -122,13 +122,15 @@ struct Form {
     other_chosen: bool,
     other: String,
     user: String,
+    /// Only what ext3 reads is written to the image.
+    quick: bool,
     error: Option<String>,
     making: bool,
 }
 
 impl Default for Form {
     fn default() -> Form {
-        Form { from: From::Alpine, archive: None, name: From::Alpine.name().to_owned(), size: SIZES[1], other: String::new(), other_chosen: false, user: String::new(), error: None, making: false }
+        Form { from: From::Alpine, archive: None, name: From::Alpine.name().to_owned(), size: SIZES[1], other: String::new(), other_chosen: false, user: String::new(), quick: true, error: None, making: false }
     }
 }
 
@@ -210,6 +212,7 @@ enum Msg {
     NewCustomSize,
     NewOtherSize(String),
     NewUser(String),
+    NewQuick(bool),
     Create,
     Created(Result<(), String>),
 }
@@ -486,6 +489,7 @@ impl Component for Terminal {
             Msg::NewCustomSize => state.form.other_chosen = true,
             Msg::NewOtherSize(text) => state.form.other = text,
             Msg::NewUser(user) => state.form.user = user,
+            Msg::NewQuick(quick) => state.form.quick = quick,
             Msg::Create => {
                 let form = &mut state.form;
                 let from = match form.from {
@@ -506,7 +510,7 @@ impl Component for Terminal {
                 };
                 form.error = None;
                 form.making = true;
-                let new = New { name: form.name.trim().to_owned(), from, size, user: form.user.trim().to_owned() };
+                let new = New { name: form.name.trim().to_owned(), from, size, user: form.user.trim().to_owned(), quick: form.quick };
                 return Update::task(Task::future(async move { Msg::Created(chroot::create(new).await.map_err(|e| e.to_string())) }));
             }
             Msg::Created(result) => {
@@ -851,6 +855,8 @@ fn new_page(state: &State) -> Element<Msg> {
         items.push(text_input(&form.other).on_change(Msg::NewOtherSize).autofocus());
     }
     items.push(small(free));
+    items.push(checkbox("Quick format", form.quick).on_toggle(Msg::NewQuick).into());
+    items.push(small("Writes only what the filesystem needs, and leaves what was on the store under the rest of the image, deleted files included. Without quick format, all of the image is written over, which takes much longer."));
     items.push(heading("User"));
     items.push(text_input(&form.user).placeholder("root").on_change(Msg::NewUser).into());
     items.push(row([button(if form.making { "Creating…" } else { "Create" }).primary().enabled(!form.making).on_press(Msg::Create).into()]).into());

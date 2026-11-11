@@ -144,9 +144,9 @@ fn undo(name: &str) {
 
 async fn make(new: &New) -> io::Result<()> {
     let name = new.name.clone();
-    let size = new.size;
+    let (size, quick) = (new.size, new.quick);
     let tell = name.clone();
-    tokio::task::spawn_blocking(move || super::create(&name, size, None, |done, total| progress(&tell, Doing::Writing, done, Some(total))))
+    tokio::task::spawn_blocking(move || super::create(&name, size, None, quick, |done, total| progress(&tell, Doing::Writing, done, Some(total))))
         .await
         .map_err(io::Error::other)??;
     let name = &new.name;

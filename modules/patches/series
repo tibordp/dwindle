@@ -9,6 +9,7 @@
 0001-gadgetfs-replies.patch
 0002-mntns-setns.patch
 0003-uts-release.patch
+0010-fat-fallocate-no-hide-stale.patch
 
 # To look like the kernels software expects.
 0004-meminfo.patch

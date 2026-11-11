@@ -150,7 +150,7 @@ pub enum Takeover {
     Chroot { name: String, who: Who, command: Vec<String> },
     /// `chroot create`: an image of so many bytes, where given or on the store.
     #[cfg(feature = "chroots")]
-    ChrootCreate { name: String, bytes: u64, image: Option<String> },
+    ChrootCreate { name: String, bytes: u64, image: Option<String>, quick: bool },
     /// `chroot import`: a tar archive from a file, an `https://` URL, or `-`, stdin.
     #[cfg(feature = "chroots")]
     ChrootImport { name: String, from: String },
@@ -193,7 +193,7 @@ pub async fn take_over(term: &mut impl Terminal, what: Takeover, typed: Vec<u8>,
                     let feed = if stdin { program::Feed::Client } else { program::Feed::Nothing };
                     program::on_pipes(term, name, who, program::Job::Run(command), feed, program::Out::Client).await
                 }
-                Takeover::ChrootCreate { name, bytes, image } => program::create(term, name, bytes, image).await,
+                Takeover::ChrootCreate { name, bytes, image, quick } => program::create(term, name, bytes, image, quick).await,
                 Takeover::ChrootImport { name, from } => program::import(term, name, from, stdin).await,
                 Takeover::ChrootExport { name, to } => program::export(term, name, to).await,
                 Takeover::Follow | Takeover::Typed(_) => unreachable!(),
@@ -607,10 +607,10 @@ mod program {
 
     /// `chroot create`: the image written with what's done shown as it goes, on a terminal as a
     /// line that changes, else every quarter.
-    pub(super) async fn create(term: &mut impl Terminal, name: String, bytes: u64, image: Option<String>) -> io::Result<Ended> {
+    pub(super) async fn create(term: &mut impl Terminal, name: String, bytes: u64, image: Option<String>, quick: bool) -> io::Result<Ended> {
         let _awake = crate::power::hold("chroot create").awake();
         let (said, mut hear) = tokio::sync::mpsc::unbounded_channel::<(u64, u64)>();
-        let mut making = tokio::task::spawn_blocking(move || chroots::create(&name, bytes, image.as_deref(), |done, total| { let _ = said.send((done, total)); }));
+        let mut making = tokio::task::spawn_blocking(move || chroots::create(&name, bytes, image.as_deref(), quick, |done, total| { let _ = said.send((done, total)); }));
         let mut last = 0;
         let made = loop {
             tokio::select! {

@@ -489,8 +489,16 @@ fn takes_over(w: &[&str]) -> Option<super::terminal::Takeover> {
             Some(Takeover::Chroot { name: name.to_string(), who, command })
         }
         #[cfg(feature = "chroots")]
-        ["chroot", "create", name, size, image @ ..] if image.len() <= 1 => {
-            Some(Takeover::ChrootCreate { name: name.to_string(), bytes: parse_size(size)?, image: image.first().map(|i| i.to_string()) })
+        ["chroot", "create", rest @ ..] => {
+            let (quick, rest) = match rest {
+                ["--full", rest @ ..] => (false, rest),
+                rest => (true, rest),
+            };
+            let [name, size, image @ ..] = rest else { return None };
+            if image.len() > 1 {
+                return None;
+            }
+            Some(Takeover::ChrootCreate { name: name.to_string(), bytes: parse_size(size)?, image: image.first().map(|i| i.to_string()), quick })
         }
         #[cfg(feature = "chroots")]
         ["chroot", "import", name, from] => Some(Takeover::ChrootImport { name: name.to_string(), from: from.to_string() }),
@@ -853,10 +861,10 @@ async fn chroot_command(args: &[&str]) -> Output {
             let name = name.to_string();
             blocking(move || chroots::stop(&name)).await.map(|n| Output::ok(format!("stopped {n} {}\n", if n == 1 { "process" } else { "processes" })))
         }
-        ["create", ..] => return Output::err("usage: chroot create NAME SIZE [IMAGE] (SIZE as 512M or 2G)\n".into()),
+        ["create", ..] => return Output::err("usage: chroot create [--full] NAME SIZE [IMAGE] (SIZE as 512M or 2G; --full writes every block of the image)\n".into()),
         ["import", ..] => return Output::err("usage: chroot import NAME PATH|URL|-\n".into()),
         ["export", ..] => return Output::err("usage: chroot export NAME [PATH]\n".into()),
-        _ => return Output::err("usage: chroot [add NAME IMAGE | create NAME SIZE [IMAGE] | import NAME PATH|URL|- | export NAME [PATH] | run NAME [-u USER | --root] [--] [CMD..] | stop NAME | remove NAME]\n".into()),
+        _ => return Output::err("usage: chroot [add NAME IMAGE | create [--full] NAME SIZE [IMAGE] | import NAME PATH|URL|- | export NAME [PATH] | run NAME [-u USER | --root] [--] [CMD..] | stop NAME | remove NAME]\n".into()),
     };
     result.unwrap_or_else(|e| Output::err(format!("chroot: {e}\n")))
 }

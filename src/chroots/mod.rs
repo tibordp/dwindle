@@ -643,9 +643,15 @@ fn usual_image(name: &str) -> io::Result<std::path::PathBuf> {
 }
 
 /// Makes an empty ext3 image of `bytes` at `image`, or in `Chroots/` on the store, telling
-/// `progress` how many bytes are written as it goes, and adds a chroot for it. Every block is
-/// written, for FAT, which has no holes in files. A half-made image is removed.
-pub fn create(name: &str, bytes: u64, image: Option<&str>, mut progress: impl FnMut(u64, u64)) -> io::Result<String> {
+/// `progress` how many bytes of how many are written as it goes, and adds a chroot for it. A
+/// half-made image is removed.
+///
+/// FAT has no holes in files. With `quick`, our kernel gives the image its clusters as they
+/// are, and only what ext3 reads is written, a hundredth of the image or so: the rest holds
+/// what the clusters last held, deleted files included, until ext3 writes over it. Without
+/// `quick`, or on another kernel, every block is written. Elsewhere the image has holes,
+/// which read as zeros, and only what isn't zeros is written either way.
+pub fn create(name: &str, bytes: u64, image: Option<&str>, quick: bool, mut progress: impl FnMut(u64, u64)) -> io::Result<String> {
     if !valid_name(name) {
         return Err(io::Error::other(format!("{name:?} isn't a valid name: use letters, digits, -, _ and .")));
     }
@@ -669,7 +675,11 @@ pub fn create(name: &str, bytes: u64, image: Option<&str>, mut progress: impl Fn
     uuid[6] = (uuid[6] & 0x0f) | 0x40;
     uuid[8] = (uuid[8] & 0x3f) | 0x80;
     let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as u32);
-    let layout = dwindle_ext3::Layout::new(bytes, &dwindle_ext3::Options { label, uuid, hash_seed, time }).map_err(io::Error::other)?;
+    let mut journal_sequence = [0u8; 4];
+    sys::rng::read_urandom(&mut journal_sequence)?;
+    let journal_sequence = u32::from_le_bytes(journal_sequence);
+    let options = dwindle_ext3::Options { label, uuid, hash_seed, time, journal_sequence };
+    let layout = dwindle_ext3::Layout::new(bytes, &options).map_err(io::Error::other)?;
     let parent = path.parent().ok_or_else(|| io::Error::other("not a file path"))?;
     fs::create_dir_all(parent)?;
     let free = free_bytes(parent)?;
@@ -679,14 +689,51 @@ pub fn create(name: &str, bytes: u64, image: Option<&str>, mut progress: impl Fn
     let shown = path.to_string_lossy().into_owned();
     let mut file = File::create_new(&path).map_err(|e| io::Error::new(e.kind(), format!("{shown}: {e}")))?;
     let total = layout.bytes();
-    let written = layout.write(&mut file, |done| progress(done, total)).and_then(|()| file.sync_all());
-    if let Err(e) = written.and_then(|()| add(name, &shown)) {
+    let written = write_image(&layout, &mut file, quick, &mut progress);
+    if let Err(e) = written.and_then(|how| {
+        log!("chroots: {name}'s image {how}");
+        add(name, &shown)
+    }) {
         drop(file);
         let _ = fs::remove_file(&path);
         return Err(e);
     }
     log!("chroots: {name} created, {} MiB at {shown}", total >> 20);
     Ok(shown)
+}
+
+/// `FALLOC_FL_NO_HIDE_STALE`, which our kernel's FAT takes from root to give an empty file
+/// its clusters without zeroing them (`modules/patches`). Every other kernel refuses the flag.
+const NO_HIDE_STALE: libc::c_int = 0x04;
+/// `MSDOS_SUPER_MAGIC`, which `statfs` says of FAT.
+const FAT_MAGIC: libc::c_long = 0x4d44;
+
+/// Writes `layout` into the new, empty `file`, quickly if asked and FAT allows, and says how.
+fn write_image(layout: &dwindle_ext3::Layout, file: &mut File, quick: bool, progress: &mut impl FnMut(u64, u64)) -> io::Result<&'static str> {
+    let total = layout.bytes();
+    let mut stats: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatfs(file.as_raw_fd(), &mut stats) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if stats.f_type as libc::c_long != FAT_MAGIC {
+        layout.write_sparse(file)?;
+        progress(total, total);
+        return Ok("has holes for what's zeros");
+    }
+    if quick {
+        if unsafe { libc::fallocate(file.as_raw_fd(), NO_HIDE_STALE, 0, total as libc::off_t) } == 0 {
+            layout.write_over(file, progress)?;
+            return Ok("is quick-formatted: what ext3 reads is written, and the rest holds what was there");
+        }
+        let e = io::Error::last_os_error();
+        if e.raw_os_error() != Some(libc::EOPNOTSUPP) {
+            return Err(e);
+        }
+        log!("chroots: this kernel can't quick-format on FAT, so every block is written");
+    }
+    layout.write(file, |done| progress(done, total))?;
+    file.sync_all()?;
+    Ok("has every block written")
 }
 
 /// What's free for an unprivileged user on the filesystem `path` is on.

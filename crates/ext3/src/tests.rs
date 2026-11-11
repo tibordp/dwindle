@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::io::Write as _;
 use std::process::Command;
 
 use super::*;
@@ -6,7 +7,7 @@ use super::*;
 const MIB: u64 = 1 << 20;
 
 fn options() -> Options {
-    Options { label: "test".into(), uuid: *b"dwindle-ext3-uid", hash_seed: *b"dwindle-ext3-sed", time: 1_800_000_000 }
+    Options { label: "test".into(), uuid: *b"dwindle-ext3-uid", hash_seed: *b"dwindle-ext3-sed", time: 1_800_000_000, journal_sequence: 0x5eed_0001 }
 }
 
 fn temp(name: &str) -> PathBuf {
@@ -90,6 +91,56 @@ fn e2fsck_finds_nothing_wrong() {
         assert!(ok, "{name}: {out}");
         std::fs::remove_file(image).unwrap();
     }
+}
+
+/// Fills a new file of `bytes` with what xorshift makes of `seed`.
+fn junk(name: &str, bytes: u64, seed: u64) -> PathBuf {
+    let path = temp(name);
+    let _ = std::fs::remove_file(&path);
+    let mut out = std::io::BufWriter::new(std::fs::File::create_new(&path).unwrap());
+    let mut x = seed | 1;
+    for _ in 0..bytes.div_ceil(8) {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        out.write_all(&x.to_le_bytes()).unwrap();
+    }
+    out.into_inner().unwrap().set_len(bytes).unwrap();
+    path
+}
+
+/// Over random bytes, and over another image with its own journal, which is what FAT gives
+/// back when a chroot's image is removed and another made the same size: e2fsck finds
+/// nothing wrong, and the journal starts where it's told.
+#[test]
+fn writing_over_what_was_there_makes_an_image_e2fsck_finds_nothing_wrong_with() {
+    let (Some(e2fsck), Some(dumpe2fs)) = (tool("e2fsck"), tool("dumpe2fs")) else {
+        eprintln!("no e2fsck here; scripts/test.sh has it");
+        return;
+    };
+    for (name, bytes) in [("over-small", 16 * MIB), ("over-odd", 100 * MIB + 12345), ("over-groups", 1300 * MIB)] {
+        let image = junk(name, Layout::new(bytes, &options()).unwrap().bytes(), bytes);
+        let file = std::fs::OpenOptions::new().write(true).open(&image).unwrap();
+        let mut said = Vec::new();
+        Layout::new(bytes, &options()).unwrap().write_over(&file, |done, total| said.push((done, total))).unwrap();
+        let (ok, out) = run(&e2fsck, &["-fn"], &image);
+        assert!(ok, "{name}: {out}");
+        let &(done, total) = said.last().unwrap();
+        assert_eq!(done, total);
+        // The inode tables, 128 bytes for every 16 KiB, are most of it.
+        assert!(total < bytes / 64, "{name}: {total} written");
+        std::fs::remove_file(image).unwrap();
+    }
+    let image = make("over-image", 64 * MIB);
+    let old = Options { uuid: *b"an-older-image-x", journal_sequence: 1, ..options() };
+    let file = std::fs::OpenOptions::new().write(true).open(&image).unwrap();
+    Layout::new(64 * MIB, &old).unwrap().write_over(&file, |_, _| {}).unwrap();
+    Layout::new(64 * MIB, &options()).unwrap().write_over(&file, |_, _| {}).unwrap();
+    let (ok, out) = run(&e2fsck, &["-fn"], &image);
+    assert!(ok, "over an image: {out}");
+    let (_, header) = run(&dumpe2fs, &["-h"], &image);
+    assert!(header.contains("0x5eed0001"), "the journal's sequence isn't in:\n{header}");
+    std::fs::remove_file(image).unwrap();
 }
 
 #[test]

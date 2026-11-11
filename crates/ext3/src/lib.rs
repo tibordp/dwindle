@@ -9,12 +9,16 @@
 //! journal in inode 8, sized as `mke2fs` sizes it, clean.
 //!
 //! [`Layout::new`] works out every block that isn't zeros; writing it is then
-//! [`Layout::write`], every block in order, or [`Layout::write_sparse`] into a new file that
-//! reads as zeros already.
+//! [`Layout::write`], every block in order, [`Layout::write_sparse`] into a new file that
+//! reads as zeros already, or [`Layout::write_over`] into a file that holds anything. ext3
+//! and e2fsck read only the blocks that the last of these writes, and the journal starts at
+//! [`Options::journal_sequence`], so what's left in the rest is never looked at.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Seek, SeekFrom, Write};
+use std::ops::Range;
+use std::os::unix::fs::FileExt;
 
 pub const BLOCK: usize = 4096;
 const BLOCKS_PER_GROUP: u32 = (BLOCK * 8) as u32;
@@ -52,6 +56,10 @@ pub struct Options {
     pub hash_seed: [u8; 16],
     /// Seconds since 1970, for the inodes and the superblock.
     pub time: u32,
+    /// The number of the journal's first transaction. A random one means an old journal's
+    /// blocks, left in an image written over another, never pass for the next transaction
+    /// when the journal is recovered.
+    pub journal_sequence: u32,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -79,6 +87,8 @@ impl std::error::Error for Error {}
 pub struct Layout {
     blocks: u32,
     written: BTreeMap<u32, Box<[u8]>>,
+    /// The inode tables, which are mostly zeros, but e2fsck reads every inode in them.
+    tables: Vec<Range<u32>>,
 }
 
 /// How the filesystem is divided up.
@@ -329,7 +339,7 @@ impl Layout {
 
         // The journal's superblock: JBD's, big-endian, empty and clean.
         let mut journal = zeros();
-        for (at, v) in [(0, 0xC03B_3998u32), (4, 4), (8, 0), (12, BLOCK as u32), (16, journal_blocks), (20, 1), (24, 1), (28, 0), (64, 1)] {
+        for (at, v) in [(0, 0xC03B_3998u32), (4, 4), (8, 0), (12, BLOCK as u32), (16, journal_blocks), (20, 1), (24, options.journal_sequence), (28, 0), (64, 1)] {
             journal[at..at + 4].copy_from_slice(&v.to_be_bytes());
         }
         journal[48..64].copy_from_slice(&options.uuid);
@@ -430,7 +440,8 @@ impl Layout {
                 written.insert(start + 1 + i as u32, chunk.into());
             }
         }
-        Ok(Layout { blocks: g.blocks, written })
+        let tables = (0..g.groups).map(|group| g.inode_table(group)..g.inode_table(group) + g.inode_table_blocks).collect();
+        Ok(Layout { blocks: g.blocks, written, tables })
     }
 
     /// The size of the filesystem, in bytes.
@@ -454,6 +465,34 @@ impl Layout {
             progress(u64::from(first + n) * BLOCK as u64);
         }
         to.flush()
+    }
+
+    /// Writes what ext3 and e2fsck read, into a file of the right size that holds anything:
+    /// the blocks that aren't zeros, and the inode tables in full. Says how many bytes of how
+    /// many are written, every 4 MiB or so.
+    pub fn write_over(&self, to: &std::fs::File, mut progress: impl FnMut(u64, u64)) -> io::Result<()> {
+        const CHUNK: usize = 1024;
+        let mut blocks: Vec<u32> = self.written.keys().copied().chain(self.tables.iter().flat_map(|t| t.clone())).collect();
+        blocks.sort_unstable();
+        blocks.dedup();
+        let total = blocks.len() as u64 * BLOCK as u64;
+        let mut buf = vec![0u8; CHUNK * BLOCK];
+        let mut done = 0;
+        // Runs of blocks one after the other, up to a chunk at a time.
+        let mut rest = blocks.as_slice();
+        while let Some(&first) = rest.first() {
+            let n = rest.iter().enumerate().take(CHUNK).take_while(|&(i, &b)| b == first + i as u32).count();
+            buf[..n * BLOCK].fill(0);
+            for (block, content) in self.written.range(first..first + n as u32) {
+                let at = (block - first) as usize * BLOCK;
+                buf[at..at + BLOCK].copy_from_slice(content);
+            }
+            to.write_all_at(&buf[..n * BLOCK], u64::from(first) * BLOCK as u64)?;
+            done += (n * BLOCK) as u64;
+            progress(done, total);
+            rest = &rest[n..];
+        }
+        to.sync_all()
     }
 
     /// Writes only what isn't zeros, into a file that reads as zeros already, such as a new

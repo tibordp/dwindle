@@ -1,0 +1,123 @@
+fallocate(FALLOC_FL_NO_HIDE_STALE) on FAT: clusters for an empty file, without zeroing them.
+
+FAT has no holes, so a 4 GiB chroot image is 4 GiB written: minutes, and wear on the eMMC,
+for zeros that ext3 never reads. With this, the file gets its clusters and its size, and reads
+as whatever the clusters last held. dwindle's ext3 formatter writes every block ext3 or e2fsck
+reads (the inode tables in full) and starts the journal at a random sequence, so what's left
+over in the rest is never looked at.
+
+FALLOC_FL_NO_HIDE_STALE is mainline's reserved value 0x04, kept for out-of-tree patches that
+do this on other filesystems; it never went in, as anyone could read deleted files. Here the
+flag needs CAP_SYS_ADMIN, works only on an empty file, and only alone. Any other filesystem with a
+fallocate refuses it or takes it as an ordinary allocation, which reads as zeros. Amazon's
+kernel says EOPNOTSUPP, and dwindle then writes every block as before.
+
+--- a/include/linux/falloc.h
++++ b/include/linux/falloc.h
+@@ -3,6 +3,7 @@
+ 
+ #define FALLOC_FL_KEEP_SIZE	0x01 /* default is extend size */
+ #define FALLOC_FL_PUNCH_HOLE	0x02 /* de-allocates range */
++#define FALLOC_FL_NO_HIDE_STALE	0x04 /* allocates without zeroing: reads what was there */
+ 
+ #ifdef __KERNEL__
+ 
+--- a/fs/open.c
++++ b/fs/open.c
+@@ -223,9 +223,16 @@
+ 		return -EINVAL;
+ 
+ 	/* Return error if mode is not supported */
+-	if (mode & ~(FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE))
++	if (mode & ~(FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE | FALLOC_FL_NO_HIDE_STALE))
+ 		return -EOPNOTSUPP;
+ 
++	/*
++	 * Not hiding what was there goes on its own. A filesystem that doesn't know the flag
++	 * refuses it, or takes it as an ordinary allocation, which hides what was there anyway.
++	 */
++	if ((mode & FALLOC_FL_NO_HIDE_STALE) && mode != FALLOC_FL_NO_HIDE_STALE)
++		return -EOPNOTSUPP;
++
+ 	/* Punch hole must have keep size set */
+ 	if ((mode & FALLOC_FL_PUNCH_HOLE) &&
+ 	    !(mode & FALLOC_FL_KEEP_SIZE))
+--- a/fs/fat/file.c
++++ b/fs/fat/file.c
+@@ -17,6 +17,7 @@
+ #include <linux/blkdev.h>
+ #include <linux/fsnotify.h>
+ #include <linux/security.h>
++#include <linux/falloc.h>
+ #include "fat.h"
+ 
+ static int fat_ioctl_get_attributes(struct inode *inode, u32 __user *user_attr)
+@@ -160,7 +161,60 @@
+ 	return res ? res : err;
+ }
+ 
++/*
++ * Gives an empty file clusters up to offset + len, and that size, without writing to them:
++ * they read as whatever they last held, which can be anyone's deleted files, so only for
++ * CAP_SYS_ADMIN. FAT has no holes, so making a file big otherwise writes every byte of it.
++ * Only FALLOC_FL_NO_HIDE_STALE, which says so, and only for a file with nothing in it yet.
++ */
++static long fat_fallocate(struct file *file, int mode, loff_t offset, loff_t len)
++{
++	struct inode *inode = file->f_path.dentry->d_inode;
++	struct msdos_sb_info *sbi = MSDOS_SB(inode->i_sb);
++	loff_t size = offset + len;
++	int have = 0, want, err = 0;
+ 
++	if (mode != FALLOC_FL_NO_HIDE_STALE || !S_ISREG(inode->i_mode))
++		return -EOPNOTSUPP;
++	if (!capable(CAP_SYS_ADMIN))
++		return -EPERM;
++
++	mutex_lock(&inode->i_mutex);
++	if (inode->i_size || MSDOS_I(inode)->i_start) {
++		err = -EINVAL;
++		goto out;
++	}
++	want = (size + sbi->cluster_size - 1) >> sbi->cluster_bits;
++	while (have < want) {
++		/* As many as fat_alloc_clusters takes at once. */
++		int cluster[MAX_BUF_PER_PAGE / 2];
++		int nr = min_t(int, want - have, ARRAY_SIZE(cluster));
++
++		err = fat_alloc_clusters(inode, cluster, nr);
++		if (err)
++			break;
++		err = fat_chain_add(inode, cluster[0], nr);
++		if (err) {
++			fat_free_clusters(inode, cluster[0]);
++			break;
++		}
++		have += nr;
++		cond_resched();
++	}
++	if (err) {
++		fat_truncate_blocks(inode, 0);
++		goto out;
++	}
++	/* Written up to here, as far as FAT knows, so nothing before the end is zeroed later. */
++	i_size_write(inode, size);
++	MSDOS_I(inode)->mmu_private = size;
++	inode->i_ctime = inode->i_mtime = CURRENT_TIME_SEC;
++	mark_inode_dirty(inode);
++out:
++	mutex_unlock(&inode->i_mutex);
++	return err;
++}
++
+ const struct file_operations fat_file_operations = {
+ 	.llseek		= generic_file_llseek,
+ 	.read		= do_sync_read,
+@@ -175,6 +229,7 @@
+ #endif
+ 	.fsync		= fat_file_fsync,
+ 	.splice_read	= generic_file_splice_read,
++	.fallocate	= fat_fallocate,
+ };
+ 
+ static int fat_cont_expand(struct inode *inode, loff_t size)
