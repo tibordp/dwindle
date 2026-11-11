@@ -15,7 +15,7 @@ mod stopped;
 mod trackpad;
 
 #[cfg(feature = "apps")]
-use dwindle_api::{changes, clock, net, open, power, print, settings as settings_api, store, system};
+use dwindle_api::{changes, clock, net, open, power, print, services, settings as settings_api, store, system};
 #[cfg(feature = "apps")]
 use dwindle_apps::{browser, calculator, calendar, chess, files, minesweeper, notes, paper, qr, sketch, snake, sudoku, twenty48, weather, widgets};
 use dwindle_ui::widgets::Icon;
@@ -73,7 +73,7 @@ pub fn shell() -> Shell {
         #[cfg(feature = "apps")]
         App { name: "sudoku", label: "Sudoku", icon: Icon::Grid3x3, root: Box::new(sudoku::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: true, exports: &[], imports: &[] },
         #[cfg(feature = "apps")]
-        App { name: "chess", label: "Chess", icon: Icon::Chess { piece: ChessPiece::Knight, filled: false }, root: Box::new(chess::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: true, exports: &[], imports: &[] },
+        App { name: "chess", label: "Chess", icon: Icon::Chess { piece: ChessPiece::Knight, filled: false }, root: Box::new(chess::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: true, exports: &[], imports: &[power::NAME, services::NAME, system::NAME] },
         // Anything run in a chroot is as good as root: nothing else imports dwindle:chroot.
         #[cfg(feature = "chroots")]
         App { name: "terminal", label: "Terminal", icon: Icon::Terminal, root: Box::new(dwindle_apps::terminal::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: true, exports: &[], imports: &[dwindle_api::chroot::NAME, dwindle_api::changes::NAME, dwindle_api::settings::NAME] },

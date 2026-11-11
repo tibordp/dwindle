@@ -65,7 +65,8 @@ Three things about this hardware shape everything:
                           ┌─ dwindle app NAME …  (uid 10000+, its own folder) ─┐
                           │   the same tree loop, dwindle-api's client         │
                           │   sketch calculator widgets calendar notes weather │
-                          │   files paper qr snake browser                     │
+                          │   files paper qr browser snake minesweeper 2048    │
+                          │   sudoku chess                                     │
                           └────────────────────────────────────────────────────┘
 ```
 
@@ -481,6 +482,10 @@ Everything on screen is in the table in `apps/mod.rs`:
 | Notes | process | keep | screen | |
 | QR code | process | stop | repaint | system |
 | Snake | process | keep | screen | power |
+| Minesweeper | process | keep | screen | |
+| 2048 | process | keep | screen | |
+| Sudoku | process | keep | screen | |
+| Chess | process | keep | screen | power, services, system |
 | Calendar | process | stop | repaint | changes, clock, power, system |
 | Weather | process | stop | repaint | clock, net, power, settings, system |
 | Files | process | stop | screen | changes, clock, open, power, store |
@@ -595,9 +600,11 @@ per-app imports and exports in a table, and handles the host tracks per connecti
 | `dwindle:settings@0.1` | `GET`, `SET` | only under `/NAME/` |
 | `dwindle:print@0.1` | `ENABLED` | being a printer; what's printed is files on the store |
 | `dwindle:open@0.1` | `FILE` | opening a file with whichever app takes it |
+| `dwindle:services@0.1` | `ADVERTISE` | being found on the local network as `_dwindle-NAME._tcp`, under the device's name, on a port of 1024 or above, while the handle's held |
 
 Not everything in the crate is a call. HTTPS runs in the asking process with its own rustls and
-webpki roots, reading printed pages is reading files, and writing a file safely is just code.
+webpki roots, finding other devices that advertise a kind of service (`services::browse`) is a
+one-shot mDNS question from the asking process's own socket, reading printed pages is reading files, and writing a file safely is just code.
 Those are libraries both sides share.
 
 **Two kinds of call.** `call_now` is answered inline by the host and blocks for the answer, so
@@ -915,7 +922,9 @@ small, because it talks directly to netlink and ioctls.
   a service appears on DNS-SD for exactly as long as it's up. It answers on IPv4 and IPv6 alike,
   with A and AAAA records whichever it's asked on, link-local addresses included, or with an
   NSEC saying there's only the other kind. A new IPv6 address, as SLAAC gives one, starts it
-  again with it.
+  again with it. A one-shot question, from a port other than 5353, is answered to the asker
+  alone as ordinary DNS (RFC 6762 6.7): the question echoed, no cache-flush bit, and kept ten
+  seconds. That's how an app finds others, with `dig -p 5353` as a way to look.
 - **SNTP** sets the clock and the RTC every few hours once there's a default route. Timers don't
   care, being on boot time. The RTC and log stay UTC; only what's shown is local.
 - **Name lookups** are musl's, reading `/etc/resolv.conf`, a symlink on the read-only root to

@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::io::Write as _;
 use std::process::Command;
 
 use super::*;

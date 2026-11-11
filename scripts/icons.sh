@@ -159,9 +159,13 @@ if filled:
     points.update(filled)
 
 # Tabler's glyphs sit flush left in their cells, so an icon centred by its cell
-# wouldn't be: move each to the middle of its cell. Vertically they're fine, and
-# that keeps the Wi-Fi icons' dots in one place.
+# wouldn't be: move each to the middle of its cell. Vertically most are fine, and
+# leaving them keeps the Wi-Fi icons' dots in one place; the chess pieces stand low,
+# and go to the middle of the line, as a board's squares want them.
 glyphs = font.getGlyphSet()
+cmap = font.getBestCmap()
+upright = {cmap[point] for name, point in points.items() if name.startswith("chess")}
+middle = (font["hhea"].ascent + font["hhea"].descent) / 2
 for name in font.getGlyphOrder():
     bounds = BoundsPen(glyphs)
     glyphs[name].draw(bounds)
@@ -169,10 +173,11 @@ for name in font.getGlyphOrder():
         continue
     advance = font["hmtx"][name][0]
     dx = (advance - bounds.bounds[0] - bounds.bounds[2]) / 2
+    dy = middle - (bounds.bounds[1] + bounds.bounds[3]) / 2 if name in upright else 0
     outline = DecomposingRecordingPen(glyphs)
     glyphs[name].draw(outline)
     pen = TTGlyphPen(None)
-    outline.replay(TransformPen(pen, (1, 0, 0, 1, dx, 0)))
+    outline.replay(TransformPen(pen, (1, 0, 0, 1, dx, dy)))
     glyph = pen.glyph()
     glyph.recalcBounds(font["glyf"])
     font["glyf"][name] = glyph

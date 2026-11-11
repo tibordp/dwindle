@@ -155,7 +155,14 @@ waveform.
 - **Fast now, clean later.** Rectangles updated with Feedback or Motion are
   remembered as rough. Once nothing has touched them for a few hundred
   milliseconds, the compositor redraws them at quality. Typing, scrolling
-  and pressing all rely on this one mechanism.
+  and pressing all rely on this one mechanism. Feedback that was all black
+  and white, which DU shows exactly, isn't remembered: there's nothing to
+  clean up.
+- **Black and white on purpose.** Something that changes often can be
+  drawn so that it needs no cleanup: `fill_dots` stands in for a grey with
+  black dots on white, and `threshold` makes what's drawn black and white,
+  smooth edges and all. The games' boards are drawn this way, their dark
+  squares and closed squares dotted, and a move goes out once, fast.
 - **Not under a finger.** The cleanup waits while a finger is down, and for
   the same quiet after the last lifts: a press that's held would be cleaned
   up pressed, for nothing, and its release would wait for that to finish.
@@ -171,7 +178,8 @@ waveform.
   many quality updates, the next content update covering it is promoted to
   a flash, widened to whole tiles so that it clears every one it touched.
   A commit counts once, however many pieces it goes out in. Fast updates
-  don't count; their cleanup does, once. Switching apps flashes the whole
+  don't count; their cleanup does, once, or a black-and-white one does
+  itself, having none. Switching apps flashes the whole
   screen anyway.
 - **Nothing redraws by itself.** No blinking cursors, spinners or
   animations: each costs a refresh and power. Progress is shown in
@@ -225,7 +233,7 @@ what they painted to stay up, through suspend too.
   boot and lists the others; the sheet's home button comes back to it, as one
   refresh of the whole screen once the launcher has painted. Those already open are
   switched between in the sheet too.
-- **Folders in the launcher** hold apps that go together: Games has Snake. Which apps
+- **Folders in the launcher** hold apps that go together: Games has Snake, Minesweeper, 2048, Sudoku and Chess. Which apps
   are in which folder is a list in `src/apps/mod.rs`, with each folder's icon. A
   folder's tile is where the first of its apps would be. It opens as a tray along the bottom of the screen with the folder's name over
   its apps, and a tap anywhere else puts it away; opening an app from it does too.

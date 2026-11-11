@@ -54,35 +54,15 @@ in any order, and being here doesn't mean it's decided.
 
 ## Games
 
-In a Games folder in the launcher, with Snake. Each saves the game in progress to its data
-directory as it goes, as the sheet can close or kill it at any time. No animations: a move goes
-out as a fast update, cleaned up once things settle.
-
-- **Minesweeper:** tap to open a square, hold to flag it; the first tap is never a mine. At the
-  80 px touch minimum a board is about 13 by 17 squares.
-- **2048:** a swipe moves the tiles, with arrow buttons as well; the tiles jump rather than slide.
-- **Sudoku:** puzzles generated with one solution each, rated by the techniques solving them
-  takes. Pencil marks, and a pad of 1 to 9 for entering numbers.
-- **Chess**, in three modes from the start:
-  - two players on one Kindle;
-  - against an engine of our own in Rust: alpha-beta search, with how far ahead it looks as
-    the difficulty. Not Stockfish, which is GPL-3, C++, and a process to manage;
-  - two Kindles on the same network. Each advertises itself with DNS-SD through PID 1's mDNS
-    responder, as `_dwindle-chess._tcp`, and finds the others by browsing, which the responder
-    doesn't do yet: an interface for apps to advertise and browse, rather than each app on its
-    own socket on port 5353. The game goes over TCP between the two apps, starting only once
-    the invited player accepts on screen.
-
-  The pieces are Tabler's chess icons, outline for white and filled for black.
-
-  The rules (moves, check, mate, stalemate, castling, en passant, promotion, repetition and the
-  50-move rule) are one module, and what makes the other side's moves is another: the player
-  at the screen, the engine, or a peer. They're told moves and send them back in UCI notation,
-  with offers of a draw, resigning and the other side going away as messages of their own. That
-  is the shape of Lichess's Board API, so Lichess can be one more such opponent later: an OAuth
-  token, a stream of a game's events as NDJSON, and moves sent back. `dwindle-api`'s HTTP
-  client limits what a server sends in time and size, so a stream that stays open for a whole
-  game needs a way of reading the body as it comes.
+- **Lichess**, as one more opponent in Chess beside the screen, the Kindle and another Kindle:
+  an OAuth token, the Board API's stream of a game's events as NDJSON, and moves sent back in
+  UCI's notation, as the other opponents' are. `dwindle-api`'s HTTP client limits what a server
+  sends in time and size, so a stream that stays open for a whole game needs a way of reading
+  the body as it comes.
+- **For the toolkit, from writing them:** `PaintCx` can mark a change as feedback but not as
+  motion, so a board drawn from its props gets DU rather than A2; the long press's delay isn't
+  exported, so Minesweeper has a copy; and a button's label can't be made bigger for a pad of
+  keys.
 
 ## Chroots
 
