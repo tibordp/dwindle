@@ -11,6 +11,17 @@ use crate::widget::{Constraints, Event, EventCx, LayoutCx, PaintCx, Size, Status
 use crate::widgets::controls::{Press, colours};
 use crate::widgets::icon_glyphs as glyphs;
 
+/// A chess piece, as [`Icon::Chess`] draws it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChessPiece {
+    King,
+    Queen,
+    Rook,
+    Bishop,
+    Knight,
+    Pawn,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
     Home,
@@ -60,6 +71,16 @@ pub enum Icon {
     QrCode,
     Gamepad,
     Snail,
+    Bomb,
+    Flag,
+    Grid3x3,
+    SquareTwo,
+    Undo,
+    Users,
+    Robot,
+    Network,
+    /// A chess piece, filled for black.
+    Chess { piece: ChessPiece, filled: bool },
     Divide,
     Times,
     Minus,
@@ -132,6 +153,30 @@ impl Icon {
             Icon::QrCode => glyphs::QRCODE,
             Icon::Gamepad => glyphs::DEVICE_GAMEPAD_2,
             Icon::Snail => glyphs::SNAIL,
+            Icon::Bomb => glyphs::BOMB,
+            Icon::Flag => glyphs::FLAG,
+            Icon::Grid3x3 => glyphs::GRID_3X3,
+            Icon::SquareTwo => glyphs::SQUARE_NUMBER_2,
+            Icon::Undo => glyphs::ARROW_BACK_UP,
+            Icon::Users => glyphs::USERS,
+            Icon::Robot => glyphs::ROBOT,
+            Icon::Network => glyphs::NETWORK,
+            Icon::Chess { piece, filled: false } => match piece {
+                ChessPiece::King => glyphs::CHESS_KING,
+                ChessPiece::Queen => glyphs::CHESS_QUEEN,
+                ChessPiece::Rook => glyphs::CHESS_ROOK,
+                ChessPiece::Bishop => glyphs::CHESS_BISHOP,
+                ChessPiece::Knight => glyphs::CHESS_KNIGHT,
+                ChessPiece::Pawn => glyphs::CHESS,
+            },
+            Icon::Chess { piece, filled: true } => match piece {
+                ChessPiece::King => glyphs::CHESS_KING_FILLED,
+                ChessPiece::Queen => glyphs::CHESS_QUEEN_FILLED,
+                ChessPiece::Rook => glyphs::CHESS_ROOK_FILLED,
+                ChessPiece::Bishop => glyphs::CHESS_BISHOP_FILLED,
+                ChessPiece::Knight => glyphs::CHESS_KNIGHT_FILLED,
+                ChessPiece::Pawn => glyphs::CHESS_FILLED,
+            },
             Icon::Divide => glyphs::DIVIDE,
             Icon::Times => glyphs::X,
             Icon::Minus => glyphs::MINUS,

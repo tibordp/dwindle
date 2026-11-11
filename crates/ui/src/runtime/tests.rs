@@ -999,7 +999,8 @@ fn every_icon_is_centred_across_its_tile() {
     let icons = [
         Icon::Home, on(true), on(false), Icon::Wifi { on: false, connected: false }, Icon::Gear, Icon::Power, Icon::Back, Icon::Pen(8), Icon::Eraser,
         Icon::Trash, Icon::Pulse, Icon::Squares, Icon::Pencil, Icon::Sun, Icon::Moon, Icon::Clock, Icon::World, Icon::Server, Icon::Tablet, Icon::Tag,
-        Icon::Battery, Icon::Usb, Icon::Info, Icon::Key, Icon::Forward, Icon::Calculator, Icon::Calendar, Icon::Notes, Icon::QrCode, Icon::Gamepad, Icon::Snail, Icon::Divide, Icon::Times, Icon::Minus,
+        Icon::Battery, Icon::Usb, Icon::Info, Icon::Key, Icon::Forward, Icon::Calculator, Icon::Calendar, Icon::Notes, Icon::QrCode, Icon::Gamepad, Icon::Snail, Icon::Bomb, Icon::Flag, Icon::Grid3x3, Icon::SquareTwo, Icon::Undo, Icon::Users,
+        Icon::Robot, Icon::Network, Icon::Chess { piece: crate::widgets::ChessPiece::King, filled: false }, Icon::Chess { piece: crate::widgets::ChessPiece::Pawn, filled: true }, Icon::Divide, Icon::Times, Icon::Minus,
         Icon::Plus, Icon::Equals, Icon::Backspace,
     ];
     for icon in icons {

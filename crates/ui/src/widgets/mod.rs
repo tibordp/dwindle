@@ -25,7 +25,7 @@ pub use self::controls::{
 };
 pub use self::dialog::{Dialog, Modal, dialog, modal};
 pub use self::facts::{Facts, facts};
-pub use self::icon::{AppTile, Icon, IconButton, IconView, app_tile, icon, icon_button};
+pub use self::icon::{AppTile, Icon, IconButton, ChessPiece, IconView, app_tile, icon, icon_button};
 pub use self::image::{ImageView, image_view};
 pub use self::layout::{
     Align, Card, Corner, Expand, Flex, Grid, Page, Panel, Rule, SLOP, Scroll, Space, Track, card, column, corner, expand, grid, page, panel, reveal, row, rule, scroll, space,

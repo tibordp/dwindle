@@ -3,16 +3,31 @@
 # the full set never enters the repo or the binary. It writes
 # crates/ui/assets/icons.ttf, its licence, and crates/ui/src/widgets/icon_glyphs.rs.
 # Add an icon by adding its name (tabler.io/icons) and running this again; the build
-# needs none of it.
+# needs none of it. A name ending in -filled is the icon's filled style, which Tabler
+# keeps in a font of its own, and is copied in from there.
 set -e
 VERSION=3.50.0
 ICONS="
 activity
+arrow-back-up
 backspace
 battery-2
+bomb
 calculator
 calendar
 check
+chess
+chess-bishop
+chess-bishop-filled
+chess-filled
+chess-king
+chess-king-filled
+chess-knight
+chess-knight-filled
+chess-queen
+chess-queen-filled
+chess-rook
+chess-rook-filled
 chevron-left
 chevron-right
 clipboard
@@ -31,8 +46,10 @@ equal
 eraser
 eye
 file
+flag
 folder
 folder-plus
+grid-3x3
 haze
 haze-moon
 home
@@ -42,6 +59,7 @@ layout-grid
 minus
 moon
 mouse
+network
 notes
 pencil
 player-play
@@ -50,11 +68,13 @@ power
 printer
 qrcode
 refresh
+robot
 screen-share
 search
 server
 settings
 snail
+square-number-2
 sun
 sunrise
 sunset
@@ -62,10 +82,11 @@ tag
 terminal-2
 trash
 usb
-wind
+users
 wifi
 wifi-1
 wifi-off
+wind
 world
 x
 "
@@ -75,6 +96,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 curl -fsSL -o "$work/full.ttf" "$BASE/dist/fonts/tabler-icons.ttf"
 curl -fsSL -o "$work/full.css" "$BASE/dist/tabler-icons.css"
+curl -fsSL -o "$work/filled.ttf" "$BASE/dist/fonts/tabler-icons-filled.ttf"
+curl -fsSL -o "$work/filled.css" "$BASE/dist/tabler-icons-filled.css"
 curl -fsSL -o crates/ui/assets/icons.LICENSE "$BASE/LICENSE"
 uv run --with fonttools python -I - "$work" "$VERSION" $ICONS <<'EOF'
 import re
@@ -88,13 +111,21 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont
 
 work, version, names = sys.argv[1], sys.argv[2], sys.argv[3:]
-css = open(f"{work}/full.css").read()
-points = {}
-for name in names:
-    found = re.search(r"\.ti-%s:before\s*\{\s*content:\s*\"\\([0-9a-fA-F]+)\"" % re.escape(name), css)
-    if not found:
-        sys.exit(f"no icon called {name}")
-    points[name] = int(found.group(1), 16)
+
+
+def codepoints(css, wanted):
+    found = {}
+    for name, look_for in wanted:
+        point = re.search(r"\.ti-%s:before\s*\{\s*content:\s*\"\\([0-9a-fA-F]+)\"" % re.escape(look_for), css)
+        if not point:
+            sys.exit(f"no icon called {name}")
+        found[name] = int(point.group(1), 16)
+    return found
+
+
+# A filled icon is under its plain name in the filled font's stylesheet.
+points = codepoints(open(f"{work}/full.css").read(), [(n, n) for n in names if not n.endswith("-filled")])
+filled = codepoints(open(f"{work}/filled.css").read(), [(n, n.removesuffix("-filled")) for n in names if n.endswith("-filled")])
 
 options = subset.Options()
 options.hinting = False
@@ -106,6 +137,26 @@ font = TTFont(f"{work}/full.ttf")
 subsetter = subset.Subsetter(options)
 subsetter.populate(unicodes=points.values())
 subsetter.subset(font)
+
+# The filled icons, copied in from a subset of their own font under their own codepoints,
+# which the outline font doesn't use.
+if filled:
+    other = TTFont(f"{work}/filled.ttf")
+    subsetter = subset.Subsetter(options)
+    subsetter.populate(unicodes=filled.values())
+    subsetter.subset(other)
+    assert other["head"].unitsPerEm == font["head"].unitsPerEm
+    source = other.getBestCmap()
+    for name, point in filled.items():
+        glyph = f"filled-{name}"
+        font["glyf"][glyph] = other["glyf"][source[point]]
+        font["hmtx"][glyph] = other["hmtx"][source[point]]
+        for table in font["cmap"].tables:
+            if table.isUnicode():
+                table.cmap[point] = glyph
+    # The glyph table puts what's added to it in its own order, which the font takes.
+    font.setGlyphOrder(list(font["glyf"].glyphOrder))
+    points.update(filled)
 
 # Tabler's glyphs sit flush left in their cells, so an icon centred by its cell
 # wouldn't be: move each to the middle of its cell. Vertically they're fine, and

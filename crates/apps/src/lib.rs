@@ -4,13 +4,17 @@
 pub mod browser;
 pub mod calculator;
 pub mod calendar;
+pub mod chess;
 pub mod files;
+pub mod minesweeper;
 pub mod notes;
 pub mod paper;
 pub mod qr;
 pub mod sketch;
 pub mod snake;
+pub mod sudoku;
 pub mod terminal;
+pub mod twenty48;
 pub mod weather;
 pub mod widgets;
 

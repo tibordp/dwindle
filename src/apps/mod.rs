@@ -17,8 +17,10 @@ mod trackpad;
 #[cfg(feature = "apps")]
 use dwindle_api::{changes, clock, net, open, power, print, settings as settings_api, store, system};
 #[cfg(feature = "apps")]
-use dwindle_apps::{browser, calculator, calendar, files, notes, paper, qr, sketch, snake, weather, widgets};
+use dwindle_apps::{browser, calculator, calendar, chess, files, minesweeper, notes, paper, qr, sketch, snake, sudoku, twenty48, weather, widgets};
 use dwindle_ui::widgets::Icon;
+#[cfg(feature = "apps")]
+use dwindle_ui::widgets::ChessPiece;
 
 use crate::ui::{App, Asleep, Chooser, Hidden, Place, Shell, SystemLayer};
 #[cfg(feature = "apps")]
@@ -29,7 +31,7 @@ const SETTINGS: &str = dwindle_api::system::SETTINGS_APP;
 
 /// The launcher's folders, and the apps in each, by name.
 #[cfg(feature = "apps")]
-const FOLDERS: &[launcher::Folder] = &[("Games", Icon::Gamepad, &["snake"])];
+const FOLDERS: &[launcher::Folder] = &[("Games", Icon::Gamepad, &["snake", "minesweeper", "2048", "sudoku", "chess"])];
 
 pub(crate) use dwindle_api::files::size_text;
 
@@ -64,6 +66,14 @@ pub fn shell() -> Shell {
         App { name: "qr", label: "QR code", icon: Icon::QrCode, root: Box::new(qr::root), asleep: Asleep::Repaint, hidden: Hidden::Stop, landscape: false, process: true, exports: &[], imports: &[system::NAME] },
         #[cfg(feature = "apps")]
         App { name: "snake", label: "Snake", icon: Icon::Snail, root: Box::new(snake::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: true, exports: &[], imports: &[power::NAME] },
+        #[cfg(feature = "apps")]
+        App { name: "minesweeper", label: "Minesweeper", icon: Icon::Bomb, root: Box::new(minesweeper::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: true, exports: &[], imports: &[] },
+        #[cfg(feature = "apps")]
+        App { name: "2048", label: "2048", icon: Icon::SquareTwo, root: Box::new(twenty48::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: true, exports: &[], imports: &[] },
+        #[cfg(feature = "apps")]
+        App { name: "sudoku", label: "Sudoku", icon: Icon::Grid3x3, root: Box::new(sudoku::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: true, exports: &[], imports: &[] },
+        #[cfg(feature = "apps")]
+        App { name: "chess", label: "Chess", icon: Icon::Chess { piece: ChessPiece::Knight, filled: false }, root: Box::new(chess::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: true, exports: &[], imports: &[] },
         // Anything run in a chroot is as good as root: nothing else imports dwindle:chroot.
         #[cfg(feature = "chroots")]
         App { name: "terminal", label: "Terminal", icon: Icon::Terminal, root: Box::new(dwindle_apps::terminal::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: true, exports: &[], imports: &[dwindle_api::chroot::NAME, dwindle_api::changes::NAME, dwindle_api::settings::NAME] },
