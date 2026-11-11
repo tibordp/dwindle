@@ -131,9 +131,25 @@ pub enum Place {
 
 /// A layer of the system's over the apps.
 pub struct SystemLayer {
-    /// What it shows the given time it's opened: a new count can start it afresh.
-    pub root: fn(u64) -> Element<Request>,
+    /// What it shows the given time it's opened, with the apps that are open then: a new
+    /// count can start it afresh, and the same count with other apps changes only those.
+    pub root: fn(u64, &[OpenApp]) -> Element<Request>,
     pub place: Place,
+}
+
+/// An app that's running, as the system sheet shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenApp {
+    pub name: &'static str,
+    pub label: &'static str,
+    pub icon: Icon,
+    pub front: bool,
+    /// When it was last in front, in Unix time.
+    pub used: i64,
+    /// The app can be closed: every app but the first, which [`Request::Home`] goes to.
+    pub closes: bool,
+    /// The app is in a process of its own, which can be killed.
+    pub kills: bool,
 }
 
 /// Everything on screen but the compositor.
@@ -683,6 +699,8 @@ struct Slot {
     layer: Option<Layer>,
     /// It stopped by itself: its layer is showing that, and not the app.
     stopped: bool,
+    /// When it was last in front, in Unix time.
+    used: i64,
 }
 
 /// An app, as the shell lists it.
@@ -716,7 +734,7 @@ struct Keyboard {
 struct Overlay {
     id: LayerId,
     input: tmpsc::UnboundedSender<Input<Request>>,
-    root: fn(u64) -> Element<Request>,
+    root: fn(u64, &[OpenApp]) -> Element<Request>,
     /// How many times it has opened.
     opened: u64,
 }
@@ -730,13 +748,13 @@ impl Overlay {
         };
         let (id, surface) = c.add_layer(area, 60);
         let (input, rx) = tmpsc::unbounded_channel();
-        run_here(runtime, who, (layer.root)(0), surface, rx, false, tx.clone(), |r| Some(Msg::System(r)));
+        run_here(runtime, who, (layer.root)(0, &[]), surface, rx, false, tx.clone(), |r| Some(Msg::System(r)));
         Overlay { id, input, root: layer.root, opened: 0 }
     }
 
-    fn open(&mut self, c: &mut Compositor<Epdc>, now: Duration) {
+    fn open(&mut self, c: &mut Compositor<Epdc>, apps: &[OpenApp], now: Duration) {
         self.opened += 1;
-        let _ = self.input.send(Input::Root((self.root)(self.opened)));
+        let _ = self.input.send(Input::Root((self.root)(self.opened, apps)));
         let _ = self.input.send(Input::Phase(Phase::Shown));
         c.set_visible(self.id, true, Kind::Full);
         c.wait_for(&[self.id], now);
@@ -745,6 +763,13 @@ impl Overlay {
     fn close(&self, c: &mut Compositor<Epdc>) {
         let _ = self.input.send(Input::Phase(Phase::Hidden));
         c.set_visible(self.id, false, Kind::Full);
+    }
+
+    /// While the layer is open, shows these apps instead.
+    fn apps_changed(&self, c: &Compositor<Epdc>, apps: &[OpenApp]) {
+        if c.is_visible(self.id) {
+            let _ = self.input.send(Input::Root((self.root)(self.opened, apps)));
+        }
     }
 }
 
@@ -810,7 +835,7 @@ pub fn run(fb_path: &str, touch_path: &'static str, shell: Shell, runtime: tokio
     let screen = c.screen();
     let sleep_screen = c.add_layer(screen, 100);
     let edge = TopEdge::default();
-    let apps = shell.apps.into_iter().map(|app| Slot { app, layer: None, stopped: false }).collect();
+    let apps = shell.apps.into_iter().map(|app| Slot { app, layer: None, stopped: false, used: 0 }).collect();
     let mut host = Host { c, runtime, tx, apps, front: 0, sleep_screen, keyboard, sheet, power, edge, stopped: shell.stopped, chooser: shell.choosing, choosing: None, back: Vec::new(), going_down: None, showing_asleep: None, covered: false, clipboard: String::new(), fingers: Vec::new(), down: Vec::new(), kiosk: None };
     if !host.apps.is_empty() {
         host.bring_to_front(0, clock::since_boot());
@@ -1039,6 +1064,8 @@ impl Host {
                         self.hide_keyboard();
                         self.show_stopped((!started).then_some(why), now);
                     }
+                    let apps = self.open_apps();
+                    self.sheet.apps_changed(&self.c, &apps);
                     if let Some(kiosk) = self.kiosk.as_mut().filter(|k| k.app == i) {
                         if now.saturating_sub(kiosk.since) >= KIOSK_SETTLED {
                             kiosk.failures = 0;
@@ -1119,8 +1146,59 @@ impl Host {
     }
 
     fn open_sheet(&mut self, now: Duration) {
-        self.sheet.open(&mut self.c, now);
+        let apps = self.open_apps();
+        self.sheet.open(&mut self.c, &apps, now);
         self.tell_if_covered();
+    }
+
+    /// The apps running, as the system sheet shows them: the one in front first, then the
+    /// rest by when they were last in front. The first app is there only while it's in
+    /// front, as the sheet has a button of its own for it.
+    fn open_apps(&self) -> Vec<OpenApp> {
+        let mut apps: Vec<OpenApp> = (self.apps.iter().enumerate())
+            .filter(|(i, s)| *i == self.front || (*i != 0 && s.layer.is_some()))
+            .map(|(i, s)| OpenApp {
+                name: s.app.name,
+                label: s.app.label,
+                icon: s.app.icon,
+                front: i == self.front,
+                used: s.used,
+                closes: i != 0,
+                kills: s.layer.as_ref().is_some_and(|l| l.pid.load(Ordering::SeqCst) != 0),
+            })
+            .collect();
+        apps.sort_by_key(|a| (!a.front, std::cmp::Reverse(a.used)));
+        apps
+    }
+
+    /// Ends app `i`, asking first unless `kill`. Afterwards app `i` isn't in front, nor
+    /// anything to go back to.
+    fn end(&mut self, i: usize, kill: bool, now: Duration) {
+        if i == 0 {
+            return;
+        }
+        let name = self.apps[i].app.name;
+        if kill {
+            #[cfg(feature = "apps")]
+            if let Some(pid) = self.apps[i].layer.as_ref().map(|l| l.pid.load(Ordering::SeqCst)).filter(|pid| *pid != 0) {
+                log!("ui: killing {name}, pid {pid}");
+                sys::process::signal(pid, libc::SIGKILL);
+            }
+        } else {
+            log!("ui: closing {name}");
+        }
+        self.back.retain(|b| *b != i);
+        if i == self.front {
+            self.show(0, now);
+            // The sheet that asked is over the app that's in front now.
+            if self.covered {
+                self.tell_front(Input::Phase(Phase::Covered));
+            }
+        }
+        self.stop_showing_stopped(i);
+        self.stop(i);
+        let apps = self.open_apps();
+        self.sheet.apps_changed(&self.c, &apps);
     }
 
     fn close_sheet(&mut self) {
@@ -1130,7 +1208,7 @@ impl Host {
     }
 
     fn open_power(&mut self, now: Duration) {
-        self.power.open(&mut self.c, now);
+        self.power.open(&mut self.c, &[], now);
         self.tell_if_covered();
     }
 
@@ -1203,6 +1281,11 @@ impl Host {
             Request::Reboot => self.leave(Exit::Reboot, true, "reboot from the system sheet"),
             Request::PowerOff => self.leave(Exit::PowerOff, true, "power off from the system sheet"),
             Request::Recovery => self.leave(Exit::Reboot, false, "recovery from the system sheet"),
+            Request::Close(name) | Request::Kill(name) => {
+                if let Some(i) = self.apps.iter().position(|s| s.app.name == name) {
+                    self.end(i, matches!(request, Request::Kill(_)), now);
+                }
+            }
         }
     }
 
@@ -1381,6 +1464,7 @@ impl Host {
     fn send_to_back(&mut self, i: usize) {
         self.stop_showing_stopped(i);
         let slot = &mut self.apps[i];
+        slot.used = clock::now();
         let Some(layer) = &slot.layer else { return };
         let id = layer.id;
         self.c.set_visible(id, false, Kind::Full);
@@ -1397,6 +1481,7 @@ impl Host {
         self.front = i;
         let screen = self.c.screen();
         let slot = &mut self.apps[i];
+        slot.used = clock::now();
         let id = match &slot.layer {
             Some(layer) => {
                 let _ = layer.input.send(Input::Phase(Phase::Shown));

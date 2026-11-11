@@ -37,6 +37,12 @@ pub enum Request {
     Choose(usize),
     /// None of those being offered.
     ChooseNone,
+    /// Ask this app to stop, as going to the back does for an app that doesn't keep
+    /// running there. The app is killed if it hasn't stopped a second later. Only the system
+    /// sheet asks.
+    Close(&'static str),
+    /// Kill the process of this app at once. Only the system sheet asks.
+    Kill(&'static str),
 }
 
 /// Where this app keeps what's its own: nobody else can get at it, and it stays across

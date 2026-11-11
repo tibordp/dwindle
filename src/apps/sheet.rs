@@ -1,25 +1,35 @@
 //! The system sheet, which a swipe down from the top edge opens over any
-//! app: a status bar, the frontlight, and buttons for home, Wi-Fi, settings
-//! and power. Power offers its choices in a dialog of its own, in a layer of
-//! its own, as the sheet is too short to hold one.
+//! app: a status bar, the frontlight, buttons for home, Wi-Fi, settings
+//! and power, and the apps that are open. Power offers its choices in a dialog
+//! of its own, in a layer of its own, as the sheet is too short to hold one.
+//!
+//! The open apps are a row of tiles, five to a page, with arrows either side to turn
+//! the pages. Tapping a tile brings its app to the front; holding one offers to close
+//! the app, or to kill an app in a process of its own.
 //!
 //! These ask for what they can't do themselves, and [`crate::ui`] does it.
 
 use dwindle_ui::component::{Component, Task, Update, component};
 use dwindle_ui::theme;
 use dwindle_ui::widget::Element;
-use dwindle_ui::widgets::{Align, Dialog, Icon, Track, column, dialog, expand, grid, icon_button, meter, row, rule, slider, space, text};
+use dwindle_ui::widgets::{Align, Dialog, Icon, Track, app_tile, column, context_menu, dialog, expand, grid, icon_button, meter, row, rule, slider, space, text};
 
 use super::status::later;
 use crate::net::wifi::{self, Status};
 use crate::power::{self, backlight};
 use crate::settings::{self, keys};
 use crate::sys::clock;
-use crate::ui::Request;
+use crate::ui::{OpenApp, Request};
 use crate::net;
 
 /// How tall the sheet is.
-pub const HEIGHT: i32 = 328;
+pub const HEIGHT: i32 = 564;
+/// How many open apps a page has.
+const PAGE: usize = 5;
+/// How tall a page of open apps is: a small tile with a line under its name.
+const TILE_HEIGHT: i32 = 189;
+/// How wide the arrows either side of the open apps are.
+const ARROW_WIDTH: i32 = 56;
 /// How big the power dialog is.
 pub const POWER_WIDTH: i32 = 860;
 pub const POWER_HEIGHT: i32 = 656;
@@ -38,22 +48,29 @@ pub(super) fn step_of(level: u32, max: u32) -> u32 {
     (0..=LIGHT_STEPS).min_by_key(|&s| level_of(s, max).abs_diff(level)).unwrap_or(0)
 }
 
-struct Sheet;
+/// The open apps are the props: the sheet is shown again with others when they change.
+struct Sheet {
+    apps: Vec<OpenApp>,
+}
 
 #[derive(Default)]
 struct Page {
     hostname: String,
     time: String,
+    now: i64,
     battery: Option<(u32, bool)>,
     light: u32,
     max_light: u32,
     wifi: Option<Status>,
+    /// Which page of open apps is showing.
+    page: usize,
 }
 
 impl Page {
     fn read(&mut self) {
         self.hostname = net::hostname();
-        let now = clock::local(clock::now());
+        self.now = clock::now();
+        let now = clock::local(self.now);
         self.time = format!("{:02}:{:02} {}", now.civil.hour, now.civil.minute, now.zone);
         self.battery = power::battery().ok().map(|b| (b.capacity, b.status == "Charging"));
         self.max_light = backlight::max().unwrap_or(4095);
@@ -67,6 +84,7 @@ enum Msg {
     Look,
     Light(u32),
     Wifi(bool),
+    Page(usize),
     Out(Request),
 }
 
@@ -101,53 +119,118 @@ impl Component for Sheet {
                 wifi::set_enabled(on);
                 Update::none()
             }
+            Msg::Page(to) => {
+                page.page = to;
+                Update::none()
+            }
             Msg::Out(request) => Update::emit(request),
         }
     }
 
     fn view(&self, page: &Page) -> Element<Msg> {
-        let (on, connected) = match &page.wifi {
-            None | Some(Status::Off) | Some(Status::Failed(_)) => (false, false),
-            Some(Status::Connected { .. }) => (true, true),
-            Some(_) => (true, false),
-        };
-        let mut status: Vec<Element<Msg>> = vec![
-            text(&page.hostname).style(theme::body().bold()).into(),
-            expand(space(0, 0)).into(),
-            text(&page.time).into(),
-            expand(space(0, 0)).into(),
-        ];
-        if let Some((percent, charging)) = page.battery {
-            status.push(meter(percent, 88, 36).into());
-            status.push(text(format!("{percent}%{}", if charging { " charging" } else { "" })).into());
-        }
-        let icons = [
-            icon_button(Icon::Home).on_press(Msg::Out(Request::Home)).into(),
-            icon_button(Icon::Wifi { on, connected }).lit(on).on_press(Msg::Wifi(!on)).into(),
-            icon_button(Icon::Gear).on_press(Msg::Out(Request::Open(super::SETTINGS))).into(),
-            icon_button(Icon::Power).on_press(Msg::Out(Request::PowerMenu)).into(),
-        ];
-        column([
-            expand(
-                column([
-                    row(status).spacing(theme::SPACE_M).into(),
-                    slider(page.light, LIGHT_STEPS).on_change(Msg::Light).into(),
-                    grid([Track::Fr(1), Track::Fr(1), Track::Fr(1), Track::Fr(1)], icons).spacing(theme::SPACE_M).into(),
-                ])
-                .spacing(theme::SPACE_M)
-                .padding(theme::SPACE_M)
-                .align(Align::Stretch),
-            )
-            .into(),
-            rule().strong().into(),
-        ])
-        .into()
+        column([expand(content(page, &self.apps)).into(), rule().strong().into()]).into()
     }
 }
 
-/// The sheet, read afresh each time `opened` changes.
-pub fn root(opened: u64) -> Element<Request> {
-    component(Sheet).key(opened)
+/// What the sheet shows, over its bottom edge.
+fn content(page: &Page, apps: &[OpenApp]) -> Element<Msg> {
+    let (on, connected) = match &page.wifi {
+        None | Some(Status::Off) | Some(Status::Failed(_)) => (false, false),
+        Some(Status::Connected { .. }) => (true, true),
+        Some(_) => (true, false),
+    };
+    let mut status: Vec<Element<Msg>> = vec![
+        text(&page.hostname).style(theme::body().bold()).into(),
+        expand(space(0, 0)).into(),
+        text(&page.time).into(),
+        expand(space(0, 0)).into(),
+    ];
+    if let Some((percent, charging)) = page.battery {
+        status.push(meter(percent, 88, 36).into());
+        status.push(text(format!("{percent}%{}", if charging { " charging" } else { "" })).into());
+    }
+    let icons = [
+        icon_button(Icon::Home).on_press(Msg::Out(Request::Home)).into(),
+        icon_button(Icon::Wifi { on, connected }).lit(on).on_press(Msg::Wifi(!on)).into(),
+        icon_button(Icon::Gear).on_press(Msg::Out(Request::Open(super::SETTINGS))).into(),
+        icon_button(Icon::Power).on_press(Msg::Out(Request::PowerMenu)).into(),
+    ];
+    column([
+        row(status).spacing(theme::SPACE_M).into(),
+        slider(page.light, LIGHT_STEPS).on_change(Msg::Light).into(),
+        grid([Track::Fr(1); 4], icons).spacing(theme::SPACE_M).into(),
+        rule().into(),
+        open_apps(page, apps),
+    ])
+    .spacing(theme::SPACE_M)
+    .padding(theme::SPACE_M)
+    .align(Align::Stretch)
+    .into()
+}
+
+/// A page of the open apps, with arrows to the pages before and after while there are
+/// more than fit.
+fn open_apps(page: &Page, apps: &[OpenApp]) -> Element<Msg> {
+    let pages = apps.len().div_ceil(PAGE).max(1);
+    // Closing apps can leave fewer pages than there were.
+    let shown = page.page.min(pages - 1);
+    let first = shown * PAGE;
+    let tiles = (first..first + PAGE).map(|i| match apps.get(i) {
+        Some(app) => tile(app, page.now),
+        // There's always the app in front, which keeps the row as tall as a tile.
+        None => space(0, 0).into(),
+    });
+    let arrow = |icon, to: Option<usize>| -> Element<Msg> {
+        if pages == 1 {
+            return space(ARROW_WIDTH, 0).into();
+        }
+        let arrow = icon_button(icon).bare().wide(ARROW_WIDTH).tall(TILE_HEIGHT).enabled(to.is_some());
+        match to {
+            Some(to) => arrow.on_press(Msg::Page(to)).into(),
+            None => arrow.into(),
+        }
+    };
+    row([
+        arrow(Icon::Back, shown.checked_sub(1)),
+        expand(grid([Track::Fr(1); PAGE], tiles).spacing(theme::SPACE_XS)).into(),
+        arrow(Icon::Forward, (shown + 1 < pages).then_some(shown + 1)),
+    ])
+    .align(Align::Center)
+    .into()
+}
+
+/// An open app's tile, saying when the app was last in front. Holding the tile offers to
+/// close the app, and to kill the app's process if it has one of its own.
+fn tile(app: &OpenApp, now: i64) -> Element<Msg> {
+    let when = if app.front { "in front".to_owned() } else { last_used(app.used, now, clock::zone_at(now).0 as i64) };
+    let tile = app_tile(app.icon, app.label).small().detail(when).on_press(Msg::Out(Request::Open(app.name)));
+    let mut menu = context_menu(tile);
+    if app.closes {
+        menu = menu.item(format!("Close {}", app.label), Msg::Out(Request::Close(app.name)));
+    }
+    if app.kills {
+        menu = menu.item(format!("Kill {}", app.label), Msg::Out(Request::Kill(app.name)));
+    }
+    menu.into()
+}
+
+/// When something was last used, as short as it can be said: the time on the same day,
+/// "yesterday", the day of the week within a week, and otherwise the date. `offset` is
+/// the time zone's, in seconds.
+fn last_used(at: i64, now: i64, offset: i64) -> String {
+    let day = |t: i64| (t + offset).div_euclid(86400);
+    let civil = clock::Civil::from_unix(at + offset);
+    match day(now) - day(at) {
+        ..=0 => format!("{:02}:{:02}", civil.hour, civil.minute),
+        1 => "yesterday".to_owned(),
+        2..=6 => civil.weekday().to_owned(),
+        _ => format!("{} {}", civil.day, &civil.month_name()[..3]),
+    }
+}
+
+/// The sheet, read afresh each time `opened` changes, showing `apps`.
+pub fn root(opened: u64, apps: &[OpenApp]) -> Element<Request> {
+    component(Sheet { apps: apps.to_vec() }).key(opened)
 }
 
 /// The power button's choices.
@@ -182,6 +265,50 @@ mod tests {
         // The box, and the paper margin around it on both sides.
         let wants = inked.last().unwrap() - inked.first().unwrap() + 1 + 2 * theme::SPACE_S;
         assert!((wants..wants + theme::SPACE_S).contains(&POWER_HEIGHT), "it wants {wants}");
+    }
+
+    /// How many rows down `root` inks, laid out with room to spare.
+    fn inked_height<M: 'static>(root: Element<M>) -> i32 {
+        let (w, h) = (1072, 1448);
+        let mut ui: Ui<M> = Ui::new(root, w, h);
+        ui.render();
+        let frame = ui.frame();
+        (0..h).rev().find(|&y| (0..w).any(|x| frame.get(x, y) < 128)).unwrap() + 1
+    }
+
+    fn app(name: &'static str, front: bool) -> OpenApp {
+        OpenApp { name, label: "Terminal", icon: Icon::Terminal, front, used: 0, closes: true, kills: true }
+    }
+
+    #[test]
+    fn the_sheet_with_a_page_of_apps_fits_its_layer() {
+        let apps: Vec<OpenApp> = (0..7).map(|i| app(["a", "b", "c", "d", "e", "f", "g"][i], i == 0)).collect();
+        let page = Page { hostname: "dwindle".into(), time: "14:33 CET".into(), battery: Some((76, true)), ..Page::default() };
+        let wants = inked_height(column([content(&page, &apps), rule().strong().into()]).into());
+        assert!((wants..wants + theme::SPACE_S).contains(&HEIGHT), "it wants {wants}");
+    }
+
+    #[test]
+    fn the_arrows_are_as_tall_as_a_tile() {
+        // Filled in, a tile inks all of itself.
+        let tile: Element<()> = column([app_tile(Icon::Terminal, "Terminal").small().primary().detail("13:58").into()]).into();
+        assert_eq!(inked_height(tile), TILE_HEIGHT);
+    }
+
+    #[test]
+    fn when_an_app_was_last_used_says_as_little_as_it_can() {
+        // Wednesday 11 November 2026, 14:33 UTC, and an hour ahead.
+        let now = 1_794_407_580;
+        let hour = 3600;
+        assert_eq!(last_used(now - 2 * hour, now, 0), "12:33");
+        assert_eq!(last_used(now - 2 * hour, now, hour), "13:33");
+        assert_eq!(last_used(now - 15 * hour, now, 0), "yesterday");
+        // Half past eleven the night before is already today an hour ahead.
+        let late = now - 15 * hour - 3 * 60;
+        assert_eq!(last_used(late, now, 0), "yesterday");
+        assert_eq!(last_used(late, now, hour), "00:30");
+        assert_eq!(last_used(now - 3 * 24 * hour, now, 0), "Sunday");
+        assert_eq!(last_used(now - 7 * 24 * hour, now, 0), "4 Nov");
     }
 
     #[test]

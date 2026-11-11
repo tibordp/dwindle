@@ -222,12 +222,13 @@ pub struct AppTile<M> {
     label: String,
     detail: Option<String>,
     boxed: bool,
+    small: bool,
     primary: bool,
     on_press: Option<M>,
 }
 
 pub fn app_tile<M: Clone + Send + 'static>(icon: Icon, label: impl Into<String>) -> AppTile<M> {
-    AppTile { icon, label: label.into(), detail: None, boxed: false, primary: false, on_press: None }
+    AppTile { icon, label: label.into(), detail: None, boxed: false, small: false, primary: false, on_press: None }
 }
 
 impl<M: Clone + Send + 'static> AppTile<M> {
@@ -249,6 +250,12 @@ impl<M: Clone + Send + 'static> AppTile<M> {
         self
     }
 
+    /// With the icon a boxed tile has: for more tiles in a row.
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+
     /// Filled in: the one to go for.
     pub fn primary(mut self) -> Self {
         self.primary = true;
@@ -256,7 +263,7 @@ impl<M: Clone + Send + 'static> AppTile<M> {
     }
 
     fn icon_size(&self) -> (f32, i32) {
-        if self.boxed { (BOXED_SIZE, BOXED_ICON) } else { (TILE_SIZE, TILE_ICON) }
+        if self.boxed || self.small { (BOXED_SIZE, BOXED_ICON) } else { (TILE_SIZE, TILE_ICON) }
     }
 }
 
@@ -343,11 +350,13 @@ pub struct IconButton<M> {
     small: bool,
     enabled: bool,
     height: Option<i32>,
+    width: Option<i32>,
+    bare: bool,
     instant: bool,
 }
 
 pub fn icon_button<M: Clone + Send + 'static>(icon: Icon) -> IconButton<M> {
-    IconButton { icon, on_press: None, menu: Vec::new(), lit: false, small: false, enabled: true, height: None, instant: false }
+    IconButton { icon, on_press: None, menu: Vec::new(), lit: false, small: false, enabled: true, height: None, width: None, bare: false, instant: false }
 }
 
 impl<M: Clone + Send + 'static> IconButton<M> {
@@ -393,6 +402,18 @@ impl<M: Clone + Send + 'static> IconButton<M> {
         self
     }
 
+    /// This wide.
+    pub fn wide(mut self, width: i32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    /// Without a border: only the icon, until the button's pressed.
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
+        self
+    }
+
     fn live(&self) -> bool {
         self.enabled && (self.on_press.is_some() || !self.menu.is_empty())
     }
@@ -409,16 +430,22 @@ impl<M: Clone + Send + 'static> Widget<M> for IconButton<M> {
 
     fn layout(&self, _: &mut Tree, _: &mut LayoutCx, c: Constraints) -> Size {
         let side = if self.small { theme::TOUCH } else { theme::ROW };
-        c.constrain(Size::new(side, self.height.unwrap_or(side)))
+        c.constrain(Size::new(self.width.unwrap_or(side), self.height.unwrap_or(side)))
     }
 
     fn paint(&self, tree: &Tree, cx: &mut PaintCx, p: &mut Painter) {
         let press: &Press = tree.state();
         let r = Rect::new(0, 0, tree.size.w, tree.size.h);
         let (fill, ink) = colours(press.shown && !self.instant, self.lit && self.live());
-        let (border, ink) = if self.live() { (theme::INK, ink) } else { (theme::MID, theme::MID) };
+        let (border, ink) = match (self.live(), self.bare) {
+            (true, _) => (theme::INK, ink),
+            (false, false) => (theme::MID, theme::MID),
+            (false, true) => (theme::MID, theme::LIGHT),
+        };
         p.fill_rounded(r, theme::RADIUS, fill);
-        p.stroke_rounded(r, theme::RADIUS, if cx.shows_focus(tree.id) { theme::FOCUS } else { theme::BORDER }, border);
+        if !self.bare || cx.shows_focus(tree.id) {
+            p.stroke_rounded(r, theme::RADIUS, if cx.shows_focus(tree.id) { theme::FOCUS } else { theme::BORDER }, border);
+        }
         self.icon.draw(cx.fonts, p, Point::new(r.w / 2, r.h / 2), BUTTON_SIZE, ink);
     }
 
