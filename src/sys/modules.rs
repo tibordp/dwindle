@@ -32,7 +32,10 @@ pub fn amazons() -> &'static str {
 /// The board the kernel built into this binary is for, and ours built for Amazon's kernel.
 #[cfg(feature = "kernel")]
 pub fn bundle_board() -> &'static crate::board::Board {
-    &crate::board::PAPERWHITE_3
+    match bundle::BOARD {
+        "kindle10" => &crate::board::KINDLE_10,
+        _ => &crate::board::PAPERWHITE_3,
+    }
 }
 
 /// Whether the kernel and modules built in are for the board this is running on.
@@ -95,97 +98,81 @@ pub fn which() -> Option<String> {
     Some(kernel.to_owned())
 }
 
-/// A module dwindle loads.
+/// Where a module comes from on each kernel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "kernel"), allow(dead_code))]
+enum Kind {
+    /// Stock's on Amazon's kernel, on the root, and built with our kernel.
+    Stock,
+    /// Only Amazon's kernel's, on the root: ours has it built in, or no use for it.
+    AmazonsOnly,
+    /// Ours, built for both kernels.
+    Ours,
+}
+
+/// A module dwindle loads. With the `kernel` feature, a build of it for a kernel of ours, or of
+/// ours for Amazon's, is the one built into dwindle with its path.
 pub struct Module {
     /// As `/proc/modules` and unloading have it.
     pub name: &'static str,
     /// Where it is under `/lib/modules/<release>`.
     pub path: &'static str,
-    /// Its build for our kernel. `None` for modules our kernel doesn't have.
-    #[cfg(feature = "kernel")]
-    ours: Option<&'static [u8]>,
-    /// Ours, built for Amazon's kernel. `None` for stock's, on the root.
-    #[cfg(feature = "kernel")]
-    amazons: Option<&'static [u8]>,
+    #[cfg_attr(not(feature = "kernel"), allow(dead_code))]
+    kind: Kind,
 }
 
 /// One that's stock's on Amazon's kernel, and built with ours.
 macro_rules! stock {
-    ($name:literal, $path:literal, $built:ident) => {
-        Module {
-            name: $name,
-            path: $path,
-            #[cfg(feature = "kernel")]
-            ours: Some(bundle::ours::$built),
-            #[cfg(feature = "kernel")]
-            amazons: None,
-        }
+    ($name:literal, $path:literal) => {
+        Module { name: $name, path: $path, kind: Kind::Stock }
     };
 }
 
-/// One that only Amazon's kernel has, on the root: our kernel has no use for it, or this
-/// binary has no kernel for its board.
+/// One that only Amazon's kernel has, on the root: our kernel has it built in, or has no use for
+/// it.
 macro_rules! amazons_only {
     ($name:literal, $path:literal) => {
-        Module {
-            name: $name,
-            path: $path,
-            #[cfg(feature = "kernel")]
-            ours: None,
-            #[cfg(feature = "kernel")]
-            amazons: None,
-        }
+        Module { name: $name, path: $path, kind: Kind::AmazonsOnly }
     };
 }
 
 /// One of ours, built for both kernels.
 macro_rules! ours {
-    ($name:literal, $path:literal, $built:ident) => {
-        Module {
-            name: $name,
-            path: $path,
-            #[cfg(feature = "kernel")]
-            ours: Some(bundle::ours::$built),
-            #[cfg(feature = "kernel")]
-            amazons: Some(bundle::amazons::$built),
-        }
+    ($name:literal, $path:literal) => {
+        Module { name: $name, path: $path, kind: Kind::Ours }
     };
 }
 
 // USB: cable detection, the host controller, which the device side needs registered first,
 // the device controller, and the gadgets, one at a time.
-pub const FSL_OTG_ARC: Module = stock!("fsl_otg_arc", "kernel/drivers/usb/otg/fsl_otg_arc.ko", KERNEL_DRIVERS_USB_OTG_FSL_OTG_ARC_KO);
-pub const EHCI_HCD: Module = stock!("ehci_hcd", "kernel/drivers/usb/host/ehci-hcd.ko", KERNEL_DRIVERS_USB_HOST_EHCI_HCD_KO);
-pub const ARCOTG_UDC: Module = stock!("arcotg_udc", "kernel/drivers/usb/gadget/arcotg_udc.ko", KERNEL_DRIVERS_USB_GADGET_ARCOTG_UDC_KO);
-pub const G_ETHER: Module = stock!("g_ether", "kernel/drivers/usb/gadget/g_ether.ko", KERNEL_DRIVERS_USB_GADGET_G_ETHER_KO);
-pub const G_FILE_STORAGE: Module = stock!("g_file_storage", "kernel/drivers/usb/gadget/g_file_storage.ko", KERNEL_DRIVERS_USB_GADGET_G_FILE_STORAGE_KO);
-pub const G_SERIAL: Module = stock!("g_serial", "kernel/drivers/usb/gadget/g_serial.ko", KERNEL_DRIVERS_USB_GADGET_G_SERIAL_KO);
+pub const FSL_OTG_ARC: Module = stock!("fsl_otg_arc", "kernel/drivers/usb/otg/fsl_otg_arc.ko");
+pub const EHCI_HCD: Module = stock!("ehci_hcd", "kernel/drivers/usb/host/ehci-hcd.ko");
+pub const ARCOTG_UDC: Module = stock!("arcotg_udc", "kernel/drivers/usb/gadget/arcotg_udc.ko");
+pub const G_ETHER: Module = stock!("g_ether", "kernel/drivers/usb/gadget/g_ether.ko");
+pub const G_FILE_STORAGE: Module = stock!("g_file_storage", "kernel/drivers/usb/gadget/g_file_storage.ko");
+pub const G_SERIAL: Module = stock!("g_serial", "kernel/drivers/usb/gadget/g_serial.ko");
 /// The HID gadget, patched to take its function's report descriptor as a parameter, for the
 /// trackpad: `modules/README.md`.
-pub const G_HID: Module = ours!("g_hid", "extra/g_hid.ko", EXTRA_G_HID_KO);
+pub const G_HID: Module = ours!("g_hid", "extra/g_hid.ko");
 
 // Wi-Fi.
-pub const CFG80211: Module = stock!("cfg80211", "kernel/compat-wireless/net/wireless/cfg80211.ko", KERNEL_COMPAT_WIRELESS_NET_WIRELESS_CFG80211_KO);
-pub const ATH6KL_SDIO: Module = stock!(
-    "ath6kl_sdio",
-    "kernel/compat-wireless/drivers/net/wireless/ath/ath6kl/ath6kl_sdio.ko",
-    KERNEL_COMPAT_WIRELESS_DRIVERS_NET_WIRELESS_ATH_ATH6KL_ATH6KL_SDIO_KO
-);
+pub const CFG80211: Module = stock!("cfg80211", "kernel/compat-wireless/net/wireless/cfg80211.ko");
+pub const ATH6KL_SDIO: Module = stock!("ath6kl_sdio", "kernel/compat-wireless/drivers/net/wireless/ath/ath6kl/ath6kl_sdio.ko");
 
 // The panel and touch.
 /// Amazon's own module for their gentler waveforms, which their panel driver needs to load. Our
 /// panel driver is built without those waveforms, so this module is only loaded on Amazon's
 /// kernel.
 pub const EINK: Module = amazons_only!("mxc_epdc_eink", "extra/mxc_epdc_eink.ko");
-pub const EPDC: Module = stock!("mxc_epdc_fb", "kernel/drivers/video/mxc/mxc_epdc_fb.ko", KERNEL_DRIVERS_VIDEO_MXC_MXC_EPDC_FB_KO);
-pub const CYTTSP4_I2C: Module = stock!("cyttsp4_i2c", "kernel/drivers/input/touchscreen/cyttsp4_i2c.ko", KERNEL_DRIVERS_INPUT_TOUCHSCREEN_CYTTSP4_I2C_KO);
-pub const CYTTSP4_CORE: Module = stock!("cyttsp4_core", "kernel/drivers/input/touchscreen/cyttsp4_core.ko", KERNEL_DRIVERS_INPUT_TOUCHSCREEN_CYTTSP4_CORE_KO);
-pub const CYTTSP4_MT_B: Module = stock!("cyttsp4_mt_b", "kernel/drivers/input/touchscreen/cyttsp4_mt_b.ko", KERNEL_DRIVERS_INPUT_TOUCHSCREEN_CYTTSP4_MT_B_KO);
+pub const EPDC: Module = stock!("mxc_epdc_fb", "kernel/drivers/video/mxc/mxc_epdc_fb.ko");
+pub const CYTTSP4_I2C: Module = stock!("cyttsp4_i2c", "kernel/drivers/input/touchscreen/cyttsp4_i2c.ko");
+pub const CYTTSP4_CORE: Module = stock!("cyttsp4_core", "kernel/drivers/input/touchscreen/cyttsp4_core.ko");
+pub const CYTTSP4_MT_B: Module = stock!("cyttsp4_mt_b", "kernel/drivers/input/touchscreen/cyttsp4_mt_b.ko");
 
-// The Kindle basic 10th generation's touchscreen, on Amazon's kernel. Their initramfs has
-// loaded the panel's driver already, with its waveform.
-pub const CYTTSP5: Module = amazons_only!("cyttsp5", "kernel/drivers/input/touchscreen/cyttsp5.ko");
-pub const CYTTSP5_I2C: Module = amazons_only!("cyttsp5_i2c", "kernel/drivers/input/touchscreen/cyttsp5_i2c.ko");
+// The Kindle basic 10th generation's touchscreen. On Amazon's kernel, their initramfs has
+// loaded the panel's driver already, with its waveform; on ours, it's read from the boot image.
+pub const CYTTSP5: Module = stock!("cyttsp5", "kernel/drivers/input/touchscreen/cyttsp5.ko");
+pub const CYTTSP5_I2C: Module = stock!("cyttsp5_i2c", "kernel/drivers/input/touchscreen/cyttsp5_i2c.ko");
 // Its USB gadget, made through configfs: on Amazon's kernel, configfs, the composite framework
 // and each function are modules; ours has them built in. The ChipIdea controller is built in.
 pub const CONFIGFS: Module = amazons_only!("configfs", "kernel/fs/configfs/configfs.ko");
@@ -195,14 +182,14 @@ pub const USB_F_ECM: Module = amazons_only!("usb_f_ecm", "kernel/drivers/usb/gad
 pub const USB_F_MASS_STORAGE: Module = amazons_only!("usb_f_mass_storage", "kernel/drivers/usb/gadget/function/usb_f_mass_storage.ko");
 pub const U_SERIAL: Module = amazons_only!("u_serial", "kernel/drivers/usb/gadget/function/u_serial.ko");
 pub const USB_F_ACM: Module = amazons_only!("usb_f_acm", "kernel/drivers/usb/gadget/function/usb_f_acm.ko");
-/// Its Wi-Fi, a Broadcom 4343W; cfg80211 is built into the kernel.
-pub const BCMDHD: Module = amazons_only!("bcmdhd", "kernel/drivers/net/wireless/bcmdhd/bcmdhd.ko");
+/// Its Wi-Fi, a Broadcom 4343W; cfg80211 is built into both kernels.
+pub const BCMDHD: Module = stock!("bcmdhd", "kernel/drivers/net/wireless/bcmdhd/bcmdhd.ko");
 
 // Ours.
 /// Memory for an app and PID 1 to share: `modules/README.md`.
-pub const BUFFER: Module = ours!("dwindle_buffer", "extra/dwindle_buffer.ko", EXTRA_DWINDLE_BUFFER_KO);
+pub const BUFFER: Module = ours!("dwindle_buffer", "extra/dwindle_buffer.ko");
 /// kexec, which neither kernel was built with.
-pub const KEXEC: Module = ours!("dwindle_kexec", "extra/dwindle_kexec.ko", EXTRA_DWINDLE_KEXEC_KO);
+pub const KEXEC: Module = ours!("dwindle_kexec", "extra/dwindle_kexec.ko");
 
 enum Source {
     #[cfg_attr(not(feature = "kernel"), allow(dead_code))]
@@ -214,12 +201,25 @@ fn disk(release: &str, module: &Module) -> Source {
     Source::Disk(Path::new("/lib/modules").join(release).join(module.path))
 }
 
+/// `path`'s build in `list`, one of the lists of modules built into dwindle.
+#[cfg(feature = "kernel")]
+fn built(list: &'static [(&'static str, &'static [u8])], path: &str) -> Option<&'static [u8]> {
+    list.iter().find(|(p, _)| *p == path).map(|(_, image)| *image)
+}
+
 /// Where `module` comes from on `kernel`.
 fn source(module: &Module, kernel: &Kernel) -> io::Result<Source> {
     #[cfg(feature = "kernel")]
     return match kernel {
-        Kernel::Bundled => module.ours.map(Source::Built).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{} isn't for our kernel", module.name))),
-        Kernel::Amazons => Ok(module.amazons.filter(|_| bundle_is_for_this_board()).map_or_else(|| disk(amazons(), module), Source::Built)),
+        Kernel::Bundled => (module.kind != Kind::AmazonsOnly)
+            .then(|| built(bundle::OURS, module.path))
+            .flatten()
+            .map(Source::Built)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{} isn't for our kernel", module.name))),
+        Kernel::Amazons => Ok((module.kind == Kind::Ours && bundle_is_for_this_board())
+            .then(|| built(bundle::AMAZONS, module.path))
+            .flatten()
+            .map_or_else(|| disk(amazons(), module), Source::Built)),
         Kernel::Other { version, .. } => Err(io::Error::new(
             io::ErrorKind::NotFound,
             format!("dwindle's modules only load into the kernel built into dwindle ({}), and this is {version}; insmod PATH loads a module from a file", bundle::ID),
@@ -277,27 +277,49 @@ mod tests {
         assert!(matches!(other, Kernel::Other { .. }));
     }
 
+    /// A module stock has, and ours has built for the bundle's board: its Wi-Fi driver.
+    #[cfg(feature = "kernel")]
+    fn stocks() -> &'static Module {
+        bundle_board().wifi.modules[0].0
+    }
+
     #[cfg(feature = "kernel")]
     #[test]
     fn ours_is_known_by_its_build_id_and_gets_only_whats_built_in() {
-        let kernel = Kernel::of("3.0.35-dwindle", &format!("#1 PREEMPT dwindle 0123456789-dirty {}", bundle::ID), "3.0.35-lab126");
+        let kernel = Kernel::of("4.1.15-dwindle", &format!("#1 SMP PREEMPT dwindle 0123456789-dirty {}", bundle::ID), "4.1.15-lab126");
         assert_eq!(kernel, Kernel::Bundled);
-        assert!(matches!(source(&G_ETHER, &kernel), Ok(Source::Built(image)) if image.starts_with(b"\x7fELF")));
-        assert!(source(&EINK, &kernel).is_err());
+        assert!(matches!(source(stocks(), &kernel), Ok(Source::Built(image)) if image.starts_with(b"\x7fELF")));
+        assert!(source(&CONFIGFS, &kernel).is_err(), "only Amazon's kernel has it as a module");
+    }
+
+    #[cfg(feature = "kernel")]
+    #[test]
+    fn every_module_the_bundles_board_loads_is_built_in() {
+        assert!(built(bundle::AMAZONS, KEXEC.path).is_some(), "no kexec for Amazon's kernel, to boot ours");
+        for module in bundle_board().modules() {
+            if module.kind != Kind::AmazonsOnly {
+                assert!(source(module, &Kernel::Bundled).is_ok(), "{} isn't built in for our kernel", module.path);
+            }
+            if module.kind == Kind::Ours {
+                assert!(built(bundle::AMAZONS, module.path).is_some(), "{} isn't built in for Amazon's kernel", module.path);
+            }
+        }
     }
 
     #[cfg(feature = "kernel")]
     #[test]
     fn on_amazons_ours_are_built_in_and_stocks_on_the_root() {
-        assert!(matches!(source(&KEXEC, &Kernel::Amazons), Ok(Source::Built(_))));
-        assert!(matches!(source(&G_ETHER, &Kernel::Amazons), Ok(Source::Disk(path)) if path == Path::new("/lib/modules/3.0.35-lab126/kernel/drivers/usb/gadget/g_ether.ko")));
+        if bundle_is_for_this_board() {
+            assert!(matches!(source(&KEXEC, &Kernel::Amazons), Ok(Source::Built(_))));
+        }
+        assert!(matches!(source(stocks(), &Kernel::Amazons), Ok(Source::Disk(path)) if path.ends_with(stocks().path)));
     }
 
     #[cfg(feature = "kernel")]
     #[test]
     fn another_build_of_ours_gets_nothing() {
-        let kernel = Kernel::of("3.0.35-dwindle", "#1 PREEMPT dwindle 0123456789 00000000", "3.0.35-lab126");
-        assert!(source(&G_ETHER, &kernel).is_err());
+        let kernel = Kernel::of("4.1.15-dwindle", "#1 SMP PREEMPT dwindle 0123456789 00000000", "4.1.15-lab126");
+        assert!(source(stocks(), &kernel).is_err());
     }
 
     #[cfg(not(feature = "kernel"))]

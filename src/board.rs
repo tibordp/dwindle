@@ -303,6 +303,28 @@ pub static KINDLE_10: Board = Board {
 };
 
 /// The board this is running on.
+impl Board {
+    /// Every module dwindle loads on this board, on either kernel.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn modules(&self) -> Vec<&'static Module> {
+        let mut all: Vec<&'static Module> = self.panel.modules.to_vec();
+        all.extend(self.usb.stack);
+        match &self.usb.gadgets {
+            Gadgets::Modules(gadgets) => {
+                all.extend([gadgets.network, gadgets.drive.0]);
+                all.extend(gadgets.serial.map(|(module, _)| module));
+                all.extend(gadgets.hid);
+            }
+            Gadgets::Configfs(configfs) => {
+                all.extend(configfs.framework);
+                all.extend(configfs.functions.iter().flat_map(|(_, modules)| modules.iter().copied()));
+            }
+        }
+        all.extend(self.wifi.modules.iter().map(|(module, _)| *module));
+        all
+    }
+}
+
 pub fn get() -> &'static Board {
     static BOARD: OnceLock<&'static Board> = OnceLock::new();
     BOARD.get_or_init(|| {

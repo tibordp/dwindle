@@ -3,20 +3,25 @@
 //!
 //! With the `apps` feature, THIRD-PARTY.md gzipped, as `$OUT_DIR/third-party.md.gz`.
 //!
-//! With the `kernel` feature, also our kernel and every module dwindle loads, from the files
-//! `modules/build-kernel.sh` and `modules/build.sh` left in `kernel/out`, as
-//! `$OUT_DIR/kernel.rs`: a constant for each, which the code names, so that dwindle doesn't
-//! build without every module its code loads. A file that's missing, or a module built for
-//! another kernel, fails the build, and the error names the file.
+//! With the `kernel` feature, also our kernel and our modules for one board, `DWINDLE_BOARD`
+//! (`paperwhite3`, the default, or `kindle10`), from the files `modules/build-kernel.sh` and
+//! `modules/build.sh` left in the board's directory (`kernel/out`, or `kernel/out-kindle10`), as
+//! `$OUT_DIR/kernel.rs`: the board's name, the kernel, and every module by its path under
+//! `lib/modules/<release>`. A file that's missing, or a module built for another kernel, fails
+//! the build, and the error names the file; that each module dwindle loads is there, a test
+//! checks (`sys::modules`).
 
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Our kernel's release, and Amazon's, as their modules' vermagic starts.
-const OURS: &str = "3.0.35-dwindle";
-const AMAZONS: &str = "3.0.35-lab126";
+/// Each board a kernel can be built into dwindle for: its name, the directory its kernel is
+/// built to, and our kernel's release and Amazon's, as their modules' vermagic starts.
+const BOARDS: &[(&str, &str, &str, &str)] = &[
+    ("paperwhite3", "kernel/out", "3.0.35-dwindle", "3.0.35-lab126"),
+    ("kindle10", "kernel/out-kindle10", "4.1.15-dwindle", "4.1.15-lab126"),
+];
 
 fn git(args: &[&str]) -> Option<String> {
     let out = Command::new("git").args(args).output().ok()?;
@@ -64,10 +69,16 @@ fn third_party() -> Result<(), String> {
 
 /// Writes `$OUT_DIR/kernel.rs`.
 fn kernel() -> Result<(), String> {
+    println!("cargo:rerun-if-env-changed=DWINDLE_BOARD");
     println!("cargo:rerun-if-env-changed=DWINDLE_KERNEL_OUT");
+    let board = std::env::var("DWINDLE_BOARD").unwrap_or_else(|_| "paperwhite3".to_owned());
+    let &(board, default_out, ours, amazons) = BOARDS.iter().find(|(name, ..)| *name == board).ok_or_else(|| {
+        let names: Vec<&str> = BOARDS.iter().map(|(name, ..)| *name).collect();
+        format!("DWINDLE_BOARD is {board:?}, and a kernel can be built in for {}", names.join(" or "))
+    })?;
     let out = match std::env::var_os("DWINDLE_KERNEL_OUT") {
         Some(dir) => PathBuf::from(dir),
-        None => Path::new(&std::env::var("CARGO_MANIFEST_DIR").map_err(|e| e.to_string())?).join("kernel/out"),
+        None => Path::new(&std::env::var("CARGO_MANIFEST_DIR").map_err(|e| e.to_string())?).join(default_out),
     };
     let id_file = out.join("build-id");
     println!("cargo:rerun-if-changed={}", id_file.display());
@@ -86,30 +97,32 @@ fn kernel() -> Result<(), String> {
 
     let mut code = String::new();
     let _ = writeln!(code, "// Made by build.rs from {}.", out.display());
+    let _ = writeln!(code, "/// The board the kernel and modules are for, as `DWINDLE_BOARD` names it.");
+    let _ = writeln!(code, "pub const BOARD: &str = {board:?};");
     let _ = writeln!(code, "/// The kernel build's ID, the last word of its `uname -v`.");
     let _ = writeln!(code, "pub const ID: &str = {id:?};");
     let zimage = out.join("boot/zImage");
     let _ = writeln!(code, "/// Our kernel.");
     let _ = writeln!(code, "pub const ZIMAGE: &[u8] = include_bytes!({:?});", path(&zimage, "modules/build-kernel.sh")?);
-    for (module, release, what, script) in [
-        ("ours", OURS, "Modules for our kernel", "modules/build-kernel.sh"),
-        ("amazons", AMAZONS, "Modules of ours for Amazon's kernel", "modules/build.sh"),
+    for (list, release, what, script) in [
+        ("OURS", ours, "Modules for our kernel", "modules/build-kernel.sh"),
+        ("AMAZONS", amazons, "Modules of ours for Amazon's kernel", "modules/build.sh"),
     ] {
         let root = out.join("lib/modules").join(release);
         let mut files = Vec::new();
         walk(&root, &mut files).map_err(|e| format!("{}: {e}. {script} builds the modules there.", root.display()))?;
         files.sort();
-        let _ = writeln!(code, "/// {what}, by their path under `lib/modules/{release}`.\npub mod {module} {{");
+        let _ = writeln!(code, "/// {what}, by their path under `lib/modules/{release}`.\npub static {list}: &[(&str, &[u8])] = &[");
         for file in files {
             let image = fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
             let vermagic = vermagic(&image).ok_or_else(|| format!("{}: no vermagic", file.display()))?;
             if vermagic.split(' ').next() != Some(release) {
                 return Err(format!("{}: its vermagic is {vermagic:?}, not {release}'s", file.display()));
             }
-            let name = file.strip_prefix(&root).unwrap().to_string_lossy().to_uppercase().replace(|c: char| !c.is_ascii_alphanumeric(), "_");
-            let _ = writeln!(code, "    pub const {name}: &[u8] = include_bytes!({:?});", path(&file, script)?);
+            let name = file.strip_prefix(&root).unwrap().to_string_lossy().into_owned();
+            let _ = writeln!(code, "    ({name:?}, include_bytes!({:?})),", path(&file, script)?);
         }
-        let _ = writeln!(code, "}}");
+        let _ = writeln!(code, "];");
     }
     let dest = Path::new(&std::env::var("OUT_DIR").map_err(|e| e.to_string())?).join("kernel.rs");
     fs::write(&dest, code).map_err(|e| format!("{}: {e}", dest.display()))

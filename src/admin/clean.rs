@@ -58,21 +58,33 @@ const LEFTOVERS: &[&str] = &[
 ];
 
 /// Files earlier builds put on the root, which this binary has built in: our kernel and its
-/// modules, and ours for Amazon's kernel. Amazon's own modules stay.
+/// modules, and ours for Amazon's kernel, on the board the binary's kernel is for. Amazon's own
+/// modules stay.
 #[cfg(feature = "kernel")]
-const BUILT_IN: &[&str] = &[
-    "/boot/zImage",
-    "/boot/zImage.prev",
-    "/lib/modules/3.0.35-dwindle",
-    "/lib/modules/3.0.35-lab126/extra/dwindle_buffer.ko",
-    "/lib/modules/3.0.35-lab126/extra/dwindle_buffer.ko.prev",
-    "/lib/modules/3.0.35-lab126/extra/dwindle_kexec.ko",
-    "/lib/modules/3.0.35-lab126/extra/dwindle_kexec.ko.prev",
-    "/lib/modules/3.0.35-lab126/extra/gadgetfs-replies.ko",
-    "/lib/modules/3.0.35-lab126/extra/gadgetfs-replies.ko.prev",
-];
+fn built_in() -> &'static [&'static str] {
+    match crate::sys::modules::bundle::BOARD {
+        "kindle10" => &[
+            "/lib/modules/4.1.15-dwindle",
+            "/lib/modules/4.1.15-lab126/extra/dwindle_kexec.ko",
+            "/lib/modules/4.1.15-lab126/extra/dwindle_kexec.ko.prev",
+        ],
+        _ => &[
+            "/boot/zImage",
+            "/boot/zImage.prev",
+            "/lib/modules/3.0.35-dwindle",
+            "/lib/modules/3.0.35-lab126/extra/dwindle_buffer.ko",
+            "/lib/modules/3.0.35-lab126/extra/dwindle_buffer.ko.prev",
+            "/lib/modules/3.0.35-lab126/extra/dwindle_kexec.ko",
+            "/lib/modules/3.0.35-lab126/extra/dwindle_kexec.ko.prev",
+            "/lib/modules/3.0.35-lab126/extra/gadgetfs-replies.ko",
+            "/lib/modules/3.0.35-lab126/extra/gadgetfs-replies.ko.prev",
+        ],
+    }
+}
 #[cfg(not(feature = "kernel"))]
-const BUILT_IN: &[&str] = &[];
+fn built_in() -> &'static [&'static str] {
+    &[]
+}
 
 /// `/var/local` is a filesystem of its own, and walked as one.
 const STATE: &str = "/var/local";
@@ -83,7 +95,7 @@ const UNDERNEATH: &str = "/var/run/clean";
 /// Whether `path`, and all that's in it, stays.
 fn stays(path: &str) -> bool {
     let within = |dir: &str| path.strip_prefix(dir).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-    let left_over = LEFTOVERS.iter().chain(BUILT_IN).any(|dir| within(dir));
+    let left_over = LEFTOVERS.iter().chain(built_in()).any(|dir| within(dir));
     MOUNT_POINTS.contains(&path) || (!left_over && (path.starts_with(SLOTS) || KEEP.iter().any(|dir| within(dir))))
 }
 
@@ -311,12 +323,18 @@ mod tests {
 
     #[test]
     fn whats_built_in_is_left_over_and_amazons_modules_stay() {
+        #[cfg(feature = "kernel")]
+        let (ours, amazons) = match crate::sys::modules::bundle::BOARD {
+            "kindle10" => ("4.1.15-dwindle", "4.1.15-lab126"),
+            _ => ("3.0.35-dwindle", "3.0.35-lab126"),
+        };
+        #[cfg(not(feature = "kernel"))]
+        let (ours, amazons) = ("3.0.35-dwindle", "3.0.35-lab126");
         let built_in = cfg!(feature = "kernel");
-        assert_eq!(stays("/lib/modules/3.0.35-dwindle/kernel/drivers/usb/gadget/g_ether.ko"), !built_in);
-        assert_eq!(stays("/boot/zImage"), !built_in);
-        assert_eq!(stays("/lib/modules/3.0.35-lab126/extra/dwindle_kexec.ko"), !built_in);
-        assert!(stays("/lib/modules/3.0.35-lab126/extra/mxc_epdc_eink.ko"));
-        assert!(stays("/lib/modules/3.0.35-lab126/kernel/drivers/usb/gadget/g_ether.ko"));
+        assert_eq!(stays(&format!("/lib/modules/{ours}/kernel/drivers/usb/gadget/g_ether.ko")), !built_in);
+        assert_eq!(stays(&format!("/lib/modules/{amazons}/extra/dwindle_kexec.ko")), !built_in);
+        assert!(stays(&format!("/lib/modules/{amazons}/extra/mxc_epdc_eink.ko")));
+        assert!(stays(&format!("/lib/modules/{amazons}/kernel/drivers/usb/gadget/g_ether.ko")));
     }
 
     #[test]

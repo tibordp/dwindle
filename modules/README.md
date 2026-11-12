@@ -66,11 +66,13 @@ modules, and both builds checking the vermagic of all they deliver.
 
 ## Into dwindle
 
-dwindle's main build has all of `kernel/out` built into it, with the `kernel` feature, which
-is on by default: `build.rs` makes a constant of the kernel and of each module, and the code
-names the modules it loads. A module the code needs that the kernel build didn't make fails
-dwindle's build, rather than a boot without the module, and so does a missing `kernel/out` or
-a module built for the wrong kernel. A new kernel is a new build of dwindle:
+dwindle's main build has one board's kernel and modules built into it, with the `kernel`
+feature, which is on by default: the Paperwhite 3's from `kernel/out`, or with
+`DWINDLE_BOARD=kindle10`, the Kindle basic 10th generation's from `kernel/out-kindle10`.
+`build.rs` makes a constant of the kernel and a list of the modules by their path, which the
+code looks the modules it loads up in. A missing kernel or a module built for the wrong kernel
+fails dwindle's build, and a test (`sys::modules`) fails if a module the board loads isn't
+there, rather than a boot without it. A new kernel is a new build of dwindle:
 
 ```sh
 modules/build-kernel.sh
@@ -78,9 +80,11 @@ modules/build.sh
 scripts/kindle.sh update
 ```
 
-Nothing from `kernel/out` goes on the root, and `clean` removes the files earlier builds put there:
-`/boot/zImage` and `/boot/zImage.prev`, `/lib/modules/3.0.35-dwindle`, and ours in
-`/lib/modules/3.0.35-lab126/extra`.
+Nothing from the kernel's directory goes on the root, and `clean` removes the files earlier
+builds put there: on the Paperwhite 3, `/boot/zImage` and `/boot/zImage.prev`,
+`/lib/modules/3.0.35-dwindle`, and ours in `/lib/modules/3.0.35-lab126/extra`; on the Kindle
+basic 10th generation, `/lib/modules/4.1.15-dwindle` and `dwindle_kexec` in
+`/lib/modules/4.1.15-lab126/extra`.
 Built with `--no-default-features --features full` instead, for the tests or to try something
 with no kernel built, dwindle stays on the kernel it was booted on, with modules from
 `/lib/modules/<release>`, as recovery does.
@@ -379,7 +383,11 @@ comes after those with no one device over 20 ms to its name.
 `BOARD=kindle10 modules/build-kernel.sh` builds it, into `kernel/out-kindle10`, from
 `Kindle_src_5.18.1.1.1_4769670023.tar.gz` in `kernel/`: Amazon's 4.1.15 with
 `kernel-kindle10.config` over their config, released as `4.1.15-dwindle`. It adds IPv6, TUN
-and USB gadgets made through configfs (ECM, ACM, mass storage and HID, built in).
+and USB gadgets made through configfs (ECM, ACM, mass storage and HID, built in), and
+`patches-kindle10/0002-fat-fallocate-no-hide-stale.patch`, the Paperwhite 3's FAT
+`fallocate` for 4.1. `BOARD=kindle10 modules/build.sh` builds `dwindle_kexec` for Amazon's
+kernel, and dwindle built with `DWINDLE_BOARD=kindle10` has both in it, and kexecs into ours
+at boot, as on the Paperwhite 3.
 
 Amazon's source leaves out `mxc_epdc_fb_lab126.c`, which their panel driver includes, so the
 driver isn't built here, and dwindle is to load Amazon's own `mxc_epdc_v2_fb.ko` into this
