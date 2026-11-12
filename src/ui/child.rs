@@ -400,9 +400,10 @@ pub fn check_confinement(buffer: &str) -> ! {
     }
     let call = |result: libc::c_long| if result < 0 { Err(io::Error::last_os_error()) } else { Ok(()) };
     println!("uid {} gid {}", unsafe { libc::getuid() }, unsafe { libc::getgid() });
-    say("write to the eMMC", write("/dev/mmcblk0"));
-    say("read the eMMC", std::fs::File::open("/dev/mmcblk0"));
-    say("write to the framebuffer", write("/dev/fb0"));
+    let board = crate::board::get();
+    say("write to the eMMC", write(board.disk.emmc));
+    say("read the eMMC", std::fs::File::open(board.disk.emmc));
+    say("write to the framebuffer", write(board.panel.framebuffer));
     say("read the settings", std::fs::read("/var/local/dwindle/settings"));
     say("read the SSH host key", std::fs::read("/var/local/dwindle/ssh_host_ed25519_key"));
     say("list dwindle's folder", std::fs::read_dir("/var/local/dwindle"));
@@ -412,7 +413,7 @@ pub fn check_confinement(buffer: &str) -> ! {
     say("write to sysfs", write("/sys/power/state"));
     say("signal PID 1", call(libc::c_long::from(unsafe { libc::kill(1, 0) })));
     say("become root", call(libc::c_long::from(unsafe { libc::setuid(0) })));
-    say("remount the root filesystem", crate::sys::mount("/dev/mmcblk0p1", "/", "ext3", libc::MS_REMOUNT, None));
+    say("remount the root filesystem", crate::sys::mount(board.disk.root, "/", "ext3", libc::MS_REMOUNT, None));
     say("listen on a low port", std::net::TcpListener::bind(("0.0.0.0", 79)));
     say("make a buffer of its own", std::fs::OpenOptions::new().read(true).write(true).open(BUFFER_DEVICE));
     say("make SysV shared memory", call(libc::c_long::from(unsafe { libc::shmget(libc::IPC_PRIVATE, 4096, 0o600) })));

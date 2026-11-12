@@ -1,8 +1,11 @@
-//! The E Ink framebuffer: `mxc_epdc_fb` with Lab126's Wario-era ioctls.
+//! The E Ink framebuffer: NXP's EPDC driver with Lab126's ioctls, which differ from one
+//! board's version of the driver to another's ([`Driver`]).
 
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
+
+use dwindle_ui::compositor::Waveform;
 
 const FBIOGET_VSCREENINFO: libc::c_ulong = 0x4600;
 const FBIOGET_FSCREENINFO: libc::c_ulong = 0x4602;
@@ -15,20 +18,30 @@ const FB_BLANK_UNBLANK: libc::c_ulong = 0;
 const MXCFB_SEND_UPDATE: libc::c_ulong = 0x4048_462E;
 const MXCFB_WAIT_FOR_UPDATE_COMPLETE: libc::c_ulong = 0xC008_462F;
 
-// Waveform modes, from Lab126's mxcfb.h for this generation.
-/// Fast, black and white only; for typing and highlights.
-pub const WAVEFORM_MODE_DU: u32 = 1;
-/// 16 grey levels, the high-quality mode.
-pub const WAVEFORM_MODE_GC16: u32 = 2;
-/// Fastest, black and white only, ghosts heavily.
-pub const WAVEFORM_MODE_A2: u32 = 4;
-/// 16 grey levels with less flashing, for content on a white background.
-pub const WAVEFORM_MODE_GL16: u32 = 5;
 /// Only pixels that change are driven.
-pub const UPDATE_MODE_PARTIAL: u32 = 0;
+const UPDATE_MODE_PARTIAL: u32 = 0;
 /// Every pixel in the region is driven, which flashes but clears ghosting.
-pub const UPDATE_MODE_FULL: u32 = 1;
+const UPDATE_MODE_FULL: u32 = 1;
 const TEMP_USE_AMBIENT: i32 = 0x1000;
+
+/// Lab126's version of the panel driver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Driver {
+    /// `mxc_epdc_fb`, on the Paperwhite 3.
+    Wario,
+}
+
+impl Driver {
+    /// The waveform mode's number, from Lab126's `mxcfb.h` for the driver.
+    fn mode(self, waveform: Waveform) -> u32 {
+        match (self, waveform) {
+            (Driver::Wario, Waveform::Du) => 1,
+            (Driver::Wario, Waveform::Gc16) => 2,
+            (Driver::Wario, Waveform::A2) => 4,
+            (Driver::Wario, Waveform::Gl16) => 5,
+        }
+    }
+}
 
 #[repr(C)]
 #[derive(Default)]
@@ -139,16 +152,17 @@ const _: () = assert!(size_of::<UpdateMarkerData>() == 8);
 /// it, from these two: left unsaid they're DU and GC16, so a cleanup that met the press
 /// before it, as most do, went out as GC16 and a stroke as DU. Said, each goes out as it
 /// was asked for: a fast one as itself, a full refresh as GC16, anything else as GL16.
-fn again(waveform_mode: u32, update_mode: u32) -> (u32, u32) {
-    if update_mode == UPDATE_MODE_FULL {
-        return (WAVEFORM_MODE_GC16, WAVEFORM_MODE_GC16);
+fn again(waveform: Waveform, full: bool) -> (Waveform, Waveform) {
+    if full {
+        return (Waveform::Gc16, Waveform::Gc16);
     }
-    let fast = if waveform_mode == WAVEFORM_MODE_A2 { WAVEFORM_MODE_A2 } else { WAVEFORM_MODE_DU };
-    (fast, WAVEFORM_MODE_GL16)
+    let fast = if waveform == Waveform::A2 { Waveform::A2 } else { Waveform::Du };
+    (fast, Waveform::Gl16)
 }
 
 pub struct Framebuffer {
     file: File,
+    driver: Driver,
     pub var: VarScreenInfo,
     pub fix: FixScreenInfo,
     mem: *mut u8,
@@ -167,7 +181,7 @@ fn ioctl<T>(file: &File, request: libc::c_ulong, arg: *mut T) -> io::Result<()> 
 }
 
 impl Framebuffer {
-    pub fn open(path: &str) -> io::Result<Framebuffer> {
+    pub fn open(path: &str, driver: Driver) -> io::Result<Framebuffer> {
         let file = OpenOptions::new().read(true).write(true).open(path)?;
         let mut var = VarScreenInfo::default();
         let mut fix = FixScreenInfo::default();
@@ -189,7 +203,7 @@ impl Framebuffer {
         if mem == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
-        Ok(Framebuffer { file, var, fix, mem: mem.cast(), marker: 0 })
+        Ok(Framebuffer { file, driver, var, fix, mem: mem.cast(), marker: 0 })
     }
 
     pub fn width(&self) -> u32 {
@@ -212,17 +226,18 @@ impl Framebuffer {
         self.fix.line_length as usize
     }
 
-    /// Sends a refresh for `region` and returns its update marker.
-    pub fn update(&mut self, region: Rect, waveform_mode: u32, update_mode: u32) -> io::Result<u32> {
+    /// Sends a refresh for `region` with `waveform`, driving every pixel in it if `full`, and
+    /// returns its update marker.
+    pub fn update(&mut self, region: Rect, waveform: Waveform, full: bool) -> io::Result<u32> {
         self.marker = self.marker.wrapping_add(1).max(1);
-        let (hist_bw_waveform_mode, hist_gray_waveform_mode) = again(waveform_mode, update_mode);
+        let (bw, gray) = again(waveform, full);
         let mut data = UpdateData {
             update_region: region,
-            waveform_mode,
-            update_mode,
+            waveform_mode: self.driver.mode(waveform),
+            update_mode: if full { UPDATE_MODE_FULL } else { UPDATE_MODE_PARTIAL },
             update_marker: self.marker,
-            hist_bw_waveform_mode,
-            hist_gray_waveform_mode,
+            hist_bw_waveform_mode: self.driver.mode(bw),
+            hist_gray_waveform_mode: self.driver.mode(gray),
             temp: TEMP_USE_AMBIENT,
             ..Default::default()
         };
@@ -252,10 +267,10 @@ mod tests {
 
     #[test]
     fn an_update_sent_again_goes_out_as_it_was_asked_for() {
-        assert_eq!(again(WAVEFORM_MODE_DU, UPDATE_MODE_PARTIAL), (WAVEFORM_MODE_DU, WAVEFORM_MODE_GL16));
-        assert_eq!(again(WAVEFORM_MODE_A2, UPDATE_MODE_PARTIAL), (WAVEFORM_MODE_A2, WAVEFORM_MODE_GL16));
+        assert_eq!(again(Waveform::Du, false), (Waveform::Du, Waveform::Gl16));
+        assert_eq!(again(Waveform::A2, false), (Waveform::A2, Waveform::Gl16));
         // A cleanup, which was going out as GC16.
-        assert_eq!(again(WAVEFORM_MODE_GL16, UPDATE_MODE_PARTIAL), (WAVEFORM_MODE_DU, WAVEFORM_MODE_GL16));
-        assert_eq!(again(WAVEFORM_MODE_GC16, UPDATE_MODE_FULL), (WAVEFORM_MODE_GC16, WAVEFORM_MODE_GC16));
+        assert_eq!(again(Waveform::Gl16, false), (Waveform::Du, Waveform::Gl16));
+        assert_eq!(again(Waveform::Gc16, true), (Waveform::Gc16, Waveform::Gc16));
     }
 }

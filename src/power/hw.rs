@@ -1,5 +1,5 @@
-//! The hardware side: battery and charger state from the MAX77696 PMIC,
-//! CPU frequency scaling, and suspend to RAM.
+//! The hardware side: battery and charger state from the PMIC, as the board has it
+//! ([`crate::board::Power`]), CPU frequency scaling, and suspend to RAM.
 
 use std::fs;
 use std::io;
@@ -7,12 +7,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use super::core::Led;
-
-const BATTERY: &str = "/sys/class/power_supply/max77696-battery";
-const CHARGER: &str = "/sys/class/power_supply/max77696-charger";
-const GAUGE: &str = "/sys/devices/system/wario_battery/wario_battery0";
-const HALL: &str = "/sys/devices/system/wario_hall/wario_hall0/hall_detect";
-const LEDS: &str = "/sys/devices/platform/imx-i2c.0/i2c-0/0-003c";
+use crate::board::{self, Leds};
 const CPUFREQ: &str = "/sys/devices/system/cpu/cpu0/cpufreq";
 const WAKEALARM: &str = "/sys/class/rtc/rtc0/wakealarm";
 
@@ -40,13 +35,14 @@ pub struct Battery {
 }
 
 pub fn battery() -> io::Result<Battery> {
+    let battery = board::get().power.battery;
     Ok(Battery {
-        capacity: number(format!("{BATTERY}/capacity"))?,
-        status: read(format!("{BATTERY}/status"))?,
-        voltage_mv: number(format!("{BATTERY}/voltage_now"))?,
-        current_ma: number(format!("{BATTERY}/current_now"))?,
-        temperature: number(format!("{BATTERY}/temp"))?,
-        cycle_count: number(format!("{BATTERY}/cycle_count"))?,
+        capacity: number(format!("{battery}/capacity"))?,
+        status: read(format!("{battery}/status"))?,
+        voltage_mv: number(format!("{battery}/voltage_now"))?,
+        current_ma: number(format!("{battery}/current_now"))?,
+        temperature: number(format!("{battery}/temp"))?,
+        cycle_count: number(format!("{battery}/cycle_count"))?,
     })
 }
 
@@ -65,12 +61,18 @@ pub struct Gauge {
 }
 
 pub fn gauge() -> io::Result<Gauge> {
-    Ok(Gauge { charge_mah: number(format!("{GAUGE}/battery_mAH"))?, full_mah: number(format!("{GAUGE}/battery_lmd_mAH"))? })
+    let gauge = board::get().power.gauge.ok_or_else(|| missing("fuel gauge"))?;
+    Ok(Gauge { charge_mah: number(format!("{gauge}/battery_mAH"))?, full_mah: number(format!("{gauge}/battery_lmd_mAH"))? })
+}
+
+/// The error for a part this board doesn't have.
+fn missing(part: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, format!("no {part} on the {}", board::get().name))
 }
 
 /// Whether the magnet in a cover is over the hall sensor in the bezel.
 pub fn lid_closed() -> io::Result<bool> {
-    Ok(read(HALL.into())? == "1")
+    Ok(read(board::get().power.hall.ok_or_else(|| missing("hall sensor"))?.into())? == "1")
 }
 
 #[derive(Clone, Debug)]
@@ -84,14 +86,14 @@ pub struct Charger {
 pub fn charger() -> io::Result<Charger> {
     Ok(Charger {
         online: usb_power()?,
-        kind: read(format!("{CHARGER}/type"))?,
+        kind: read(format!("{}/type", board::get().power.charger))?,
     })
 }
 
 /// Whether USB is supplying power. The charger itself goes offline once
 /// the battery is full, so this asks the PMIC's USB detection instead.
 pub fn usb_power() -> io::Result<bool> {
-    Ok(read("/sys/class/power_supply/max77696-uic/present".into())? == "1")
+    Ok(read(board::get().power.usb_present.into())? == "1")
 }
 
 /// The power light: one LED with two channels, which mix.
@@ -108,8 +110,9 @@ pub(super) fn set_led(led: Led) -> io::Result<()> {
         Led::Charging => (0, LED_LEVEL),
         Led::Charged => (LED_LEVEL, 0),
     };
+    let Leds::Max77696 { device } = board::get().power.leds;
     for (channel, level) in [(LED_GREEN, green), (LED_AMBER, amber)] {
-        fs::write(format!("{LEDS}/max77696-leds.{channel}/manual_mode"), "1")?;
+        fs::write(format!("{device}/max77696-leds.{channel}/manual_mode"), "1")?;
         fs::write(format!("/sys/class/leds/max77696-leds.{channel}/brightness"), level.to_string())?;
     }
     Ok(())

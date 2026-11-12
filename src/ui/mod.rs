@@ -340,15 +340,6 @@ impl Panel for Epdc {
     }
 }
 
-fn waveform(w: Waveform) -> u32 {
-    match w {
-        Waveform::Du => display::WAVEFORM_MODE_DU,
-        Waveform::A2 => display::WAVEFORM_MODE_A2,
-        Waveform::Gl16 => display::WAVEFORM_MODE_GL16,
-        Waveform::Gc16 => display::WAVEFORM_MODE_GC16,
-    }
-}
-
 /// Waits for everything sent to finish on the panel; they may finish in any order.
 fn wait_for_panel(fb: &mut Framebuffer, sent: &mut Vec<u32>) {
     // One that has finished already is unknown to the driver by now, which it
@@ -404,12 +395,11 @@ fn panel_thread(mut fb: Framebuffer, outbox: SharedOutbox) {
             if full {
                 wait_for_panel(&mut fb, &mut sent);
             }
-            let mode = if full { display::UPDATE_MODE_FULL } else { display::UPDATE_MODE_PARTIAL };
             // Strokes stay as they are: their box would be in the way of the next stroke.
             let rects = if full || w == Waveform::A2 { merge(rects) } else { merge_at_most(rects, CROWDED) };
             for r in rects {
                 let region = display::Rect { top: r.y as u32, left: r.x as u32, width: r.w as u32, height: r.h as u32 };
-                match fb.update(region, waveform(w), mode) {
+                match fb.update(region, w, full) {
                     Ok(marker) => {
                         // Long finished by the time this many more were sent.
                         if sent.len() >= 64 {
@@ -821,8 +811,10 @@ struct Host {
 /// Runs the screen on the calling thread: opens the panel and the
 /// touchscreen, starts the apps, the first in front. Returns only if the
 /// panel can't be opened.
-pub fn run(fb_path: &str, touch_path: &'static str, shell: Shell, runtime: tokio::runtime::Handle) -> io::Result<()> {
-    let fb = Framebuffer::open(fb_path).map_err(|e| io::Error::other(format!("cannot open {fb_path}: {e}")))?;
+pub fn run(shell: Shell, runtime: tokio::runtime::Handle) -> io::Result<()> {
+    let board = crate::board::get();
+    let (fb_path, touch_path) = (board.panel.framebuffer, board.touch.device);
+    let fb = Framebuffer::open(fb_path, board.panel.driver).map_err(|e| io::Error::other(format!("cannot open {fb_path}: {e}")))?;
     let (w, h) = (fb.width() as i32, fb.height() as i32);
     let names: Vec<&'static str> = shell.apps.iter().map(|a| a.name).collect();
     log!("ui: {w}x{h} (rotate {}), apps: {}", fb.var.rotate, names.join(", "));

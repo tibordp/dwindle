@@ -1,5 +1,5 @@
-//! The touchscreen (cyttsp4, multitouch protocol B) as finger events in
-//! screen coordinates.
+//! The touchscreen (multitouch protocol B; on the Paperwhite 3, a cyttsp4) as finger events
+//! in screen coordinates.
 //!
 //! When one of two fingers lifts, the controller often reports the other
 //! one twice for a few dozen milliseconds: a new contact appears in the
@@ -18,14 +18,15 @@ use crate::sys::input::{self, AbsInfo, Device};
 
 /// The controller tracks up to ten fingers.
 const SLOTS: usize = 10;
-/// The setting its firmware calls grip suppression, which is on whenever it starts and which
-/// Amazon's driver leaves alone. With it on, a moving finger is reported far less often, so a
-/// line drawn with it comes out in long straight pieces.
-const GRIP_SUPPRESSION: &str = "/sys/devices/platform/imx-i2c.1/i2c-1/1-0024/main_ttsp_core.cyttsp4_i2c_adapter/enable_grip_suppression";
-
-/// Turns grip suppression off until the controller next starts.
+/// Turns grip suppression off until the controller next starts, on a board whose controller
+/// has it. It's the cyttsp4 firmware's, on whenever it starts and left alone by Amazon's driver.
+/// With it on, a moving finger is reported far less often, so a line drawn with it comes out in
+/// long straight pieces.
 pub fn stop_grip_suppression() -> io::Result<()> {
-    std::fs::write(GRIP_SUPPRESSION, "0")
+    match crate::board::get().touch.grip_suppression {
+        Some(path) => std::fs::write(path, "0"),
+        None => Ok(()),
+    }
 }
 /// A new contact this close (in screen pixels) to a finger already down is
 /// that finger: two real fingertips are never this close.

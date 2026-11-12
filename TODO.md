@@ -164,9 +164,9 @@ our own kernel comes by kexec, as on the PW3. p3 `keys`, p6 `miscdata` and p7 `s
 
 **The differences:**
 
-- **The board, in code.** The paths and numbers below differ per device. The plan is one
-  description per board, picked by the device tree's `compatible` at boot, so that one source
-  tree and its tests cover both; only the kernel built into main differs between builds.
+- **The board, in code:** a second entry in `src/board.rs`, recognised by the device tree's
+  `compatible` (`amzn,imx6sll-rex`), with the paths and numbers below. Only the kernel built
+  into main would differ between the two builds.
 - **The panel:** `mxc_epdc_v2_fb`, 600 by 800 at 167 ppi (stride 608). `mxcfb_update_data`
   is 80 bytes (`dither_mode` and `quant_bit` added, the `hist_*` fields moved to the end), so
   `MXCFB_SEND_UPDATE` is `0x4050462E`, and the waveform modes are DU 1, GC16 2, GL16 3, A2 6.
@@ -187,9 +187,8 @@ our own kernel comes by kexec, as on the PW3. p3 `keys`, p6 `miscdata` and p7 `s
 
 **In order:**
 
-1. The board description, with the PW3 as the first board and nothing else changed.
-2. The KT4 board: panel, waveform, touch, power, store. Main without our kernel (`full`), on
-   Amazon's, tried for one boot through the shim, which falls back to Amazon's system until recovery is
-   ported.
-3. Wi-Fi and USB.
-4. Our kernel by kexec, then recovery and its slot.
+1. The KT4 board: panel, waveform, touch, power, store. Main without our kernel (`full`), on
+   Amazon's, tried for one boot through the shim, which falls back to Amazon's system until
+   recovery is ported.
+2. Wi-Fi and USB.
+3. Our kernel by kexec, then recovery and its slot.

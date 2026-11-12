@@ -32,19 +32,25 @@ use crate::settings::{self, keys};
 use crate::sys::modules::{self, Module};
 use crate::{log, net, store};
 
-/// Modules in load order, as stock loads them, under whichever gadget. `fsl_otg_arc`
-/// handles cable detection; without `ehci_hcd` registered first the UDC binds but never
-/// connects to the bus.
-const STACK: &[&Module] = &[&modules::FSL_OTG_ARC, &modules::EHCI_HCD, &modules::ARCOTG_UDC];
+/// The modules under the gadgets, in load order: see [`crate::board::Usb::stack`].
+fn stack() -> &'static [&'static Module] {
+    crate::board::get().usb.stack
+}
 
 /// The partition a computer gets as a drive.
-const DRIVE: &str = store::DEVICE;
+fn drive() -> &'static str {
+    store::device()
+}
+
+/// The drive's backing file, in sysfs. Empty once the computer has ejected it, and missing
+/// while the modules are unloaded.
+fn drive_backing() -> &'static str {
+    crate::board::get().usb.drive_backing
+}
+
 /// As stock loads it. A Mac's eject doesn't reach the driver without these ids.
 const DRIVE_PARAMS: &str = "removable=1 vendor=0x1949 product=0x0004 release=0x0100";
 const SERIAL_PARAMS: &str = "use_acm=1 iProduct=dwindle";
-/// The drive's backing file, in sysfs. Empty once the computer has ejected it, and missing
-/// while the modules are unloaded.
-const DRIVE_BACKING: &str = "/sys/devices/platform/fsl-usb2-udc/gadget/gadget-lun0/file";
 const BLKFLSBUF: libc::c_ulong = 0x1261;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,7 +84,7 @@ impl Mode {
             Mode::Network => Some((&modules::G_ETHER, net::gadget_params())),
             // With the store mounted here, it's a drive with nothing in it: an ejected one.
             Mode::Drive if store::path().is_some() => Some((&modules::G_FILE_STORAGE, DRIVE_PARAMS.to_owned())),
-            Mode::Drive => Some((&modules::G_FILE_STORAGE, format!("file={DRIVE} {DRIVE_PARAMS}"))),
+            Mode::Drive => Some((&modules::G_FILE_STORAGE, format!("file={} {DRIVE_PARAMS}", drive()))),
             Mode::Serial => Some((&modules::G_SERIAL, SERIAL_PARAMS.to_owned())),
             Mode::Charge => None,
             #[cfg(feature = "apps")]
@@ -146,7 +152,7 @@ fn port() -> std::sync::MutexGuard<'static, Port> {
 /// stack is logged and carried on from, as only the gadget can tell whether it's
 /// working.
 fn load(mode: Mode) -> io::Result<()> {
-    let stack = if mode.gadget().is_some() { STACK } else { &STACK[..1] };
+    let stack = if mode.gadget().is_some() { stack() } else { &stack()[..1] };
     for module in stack {
         match modules::load(module, "") {
             Ok(()) => log!("module {}: loaded", module.name),
@@ -195,10 +201,10 @@ fn unload(mode: Mode) -> io::Result<()> {
     }
     if mode == Mode::Drive {
         if let Err(e) = flush() {
-            log!("usb: flushing {DRIVE}: {e}");
+            log!("usb: flushing {}: {e}", drive());
         }
     }
-    for module in STACK[1..].iter().rev() {
+    for module in stack()[1..].iter().rev() {
         if let Err(e) = modules::unload(module) {
             log!("module {}: unload: {e}", module.name);
         }
@@ -210,7 +216,7 @@ fn unload(mode: Mode) -> io::Result<()> {
 /// Puts the computer's writes on the eMMC and forgets the partition's cached blocks, so
 /// that the next reader sees them.
 fn flush() -> io::Result<()> {
-    let drive = File::options().read(true).write(true).open(DRIVE)?;
+    let drive = File::options().read(true).write(true).open(drive())?;
     drive.sync_all()?;
     if unsafe { libc::ioctl(drive.as_raw_fd(), BLKFLSBUF as _) } != 0 {
         return Err(io::Error::last_os_error());
@@ -225,8 +231,8 @@ fn mounted(mounts: &str, device: &str) -> bool {
 
 /// Both the kernel and the computer writing to a filesystem would wreck it.
 fn check(want: Mode) -> io::Result<()> {
-    if want == Mode::Drive && (store::path().is_some() || mounted(&fs::read_to_string("/proc/mounts")?, DRIVE)) {
-        return Err(io::Error::other(format!("{DRIVE} is mounted")));
+    if want == Mode::Drive && (store::path().is_some() || mounted(&fs::read_to_string("/proc/mounts")?, drive())) {
+        return Err(io::Error::other(format!("{} is mounted", drive())));
     }
     Ok(())
 }
@@ -348,7 +354,7 @@ impl Drop for Hid {
 
 /// Whether the computer has ejected the drive.
 pub fn ejected() -> bool {
-    loaded() == Mode::Drive && fs::read_to_string(DRIVE_BACKING).is_ok_and(|file| file.trim().is_empty())
+    loaded() == Mode::Drive && fs::read_to_string(drive_backing()).is_ok_and(|file| file.trim().is_empty())
 }
 
 /// Whether taking away the drive could hurt: it's plugged into something that may be
@@ -378,7 +384,7 @@ fn after_eject() {
     let _port = port();
     if ejected() {
         if let Err(e) = flush() {
-            log!("usb: flushing {DRIVE}: {e}");
+            log!("usb: flushing {}: {e}", drive());
         }
         mount_store();
     }
@@ -492,7 +498,7 @@ pub fn let_go_for_kexec() {
     if let Err(e) = unload(loaded()) {
         log!("usb: {e}");
     }
-    let otg = STACK[0];
+    let otg = stack()[0];
     if let Err(e) = modules::unload(otg) {
         log!("module {}: unload: {e}", otg.name);
     }
@@ -540,7 +546,7 @@ mod tests {
     fn a_mounted_partition_is_noticed_only_as_a_device() {
         let mounts = "/dev/mmcblk0p1 / ext3 ro 0 0\n/dev/mmcblk0p3 /var/local ext3 rw 0 0\n";
         assert!(mounted(mounts, "/dev/mmcblk0p3"));
-        assert!(!mounted(mounts, DRIVE));
-        assert!(!mounted("tmpfs /dev/mmcblk0p4 tmpfs rw 0 0\n", DRIVE));
+        assert!(!mounted(mounts, drive()));
+        assert!(!mounted("tmpfs /dev/mmcblk0p4 tmpfs rw 0 0\n", drive()));
     }
 }

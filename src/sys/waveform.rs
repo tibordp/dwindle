@@ -1,6 +1,6 @@
-//! The panel's waveform, from where Amazon keeps it: a FAT32 filesystem with no partition of
-//! its own, in the raw area before p1, which their initramfs mounts at `/mnt/wfm` and feeds to
-//! the panel driver at every boot. Our kernel has no initramfs, so after a kexec the driver asks
+//! The panel's waveform, from where Amazon keeps it ([`crate::board::WaveformArea`]): on the
+//! Paperwhite 3 a FAT32 filesystem with no partition of its own, in the raw area before p1,
+//! which their initramfs mounts at `/mnt/wfm` and feeds to the panel driver at every boot. Our kernel has no initramfs, so after a kexec the driver asks
 //! for the waveform as firmware, and this module answers.
 //!
 //! Each panel has its own: two Paperwhites of the same model have had different ones. So the
@@ -15,18 +15,15 @@ use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
 
-const DEVICE: &str = "/dev/mmcblk0";
-/// Where the filesystem starts on the eMMC, and where p1 starts, which is where it ends.
-const START: u64 = 0x1c4_1000;
-const END: u64 = 0x200_0000;
 const FOLDER: &str = "waveform_to_use";
 const SUFFIX: &str = ".wrf.gz";
 
 /// The waveform's name in `waveform_to_use`, and its contents.
 pub fn read() -> io::Result<(String, Vec<u8>)> {
-    let mut area = vec![0; (END - START) as usize];
-    File::open(DEVICE)?.read_exact_at(&mut area, START)?;
-    find(&area).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{DEVICE} at {START:#x}: {e}")))
+    let crate::board::WaveformArea { device, start, end } = crate::board::get().waveform;
+    let mut area = vec![0; (end - start) as usize];
+    File::open(device)?.read_exact_at(&mut area, start)?;
+    find(&area).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{device} at {start:#x}: {e}")))
 }
 
 /// The first `waveform_to_use/*.wrf.gz` by name in `area`, a FAT32 filesystem. There's only
@@ -386,8 +383,9 @@ mod tests {
             ("dwindle.img", "320_R171_AE4741_ED060KD1C3_TC.wrf.gz", 111_142),
         ] {
             let path = format!("{}/backup_full/{image}", env!("CARGO_MANIFEST_DIR"));
-            let mut area = vec![0; (END - START) as usize];
-            File::open(&path).unwrap().read_exact_at(&mut area, START).unwrap();
+            let crate::board::WaveformArea { start, end, .. } = crate::board::PAPERWHITE_3.waveform;
+            let mut area = vec![0; (end - start) as usize];
+            File::open(&path).unwrap().read_exact_at(&mut area, start).unwrap();
             let (name, contents) = find(&area).unwrap();
             assert_eq!((name.as_str(), contents.len()), (expected, len), "{image}");
             assert_eq!(contents[..2], [0x1f, 0x8b], "{image}: not gzip");

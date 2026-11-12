@@ -38,12 +38,6 @@ pub const IFNAME: &str = "wlan0";
 const NETWORKS: &str = "/wifi/networks";
 const ETH_P_PAE: u16 = 0x888e;
 
-/// Driver modules in load order, with the parameters stock passes; the
-/// calibration file is the one for Wi-Fi-only boards.
-const MODULES: &[(&modules::Module, &str)] = &[
-    (&modules::CFG80211, ""),
-    (&modules::ATH6KL_SDIO, "recovery_enable=1 suspend_mode=1 board_data_file=/opt/ar6k/target/AR6003/hw2.1.1/bin/AR6003_wfo_calfile.bin"),
-];
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 const MIN_BACKOFF: Duration = Duration::from_secs(2);
@@ -512,7 +506,7 @@ fn ifmac(name: &str) -> io::Result<[u8; 6]> {
 
 impl Radio {
     fn start() -> io::Result<Radio> {
-        for (module, params) in MODULES {
+        for (module, params) in crate::board::get().wifi.modules {
             modules::load(module, params).map_err(|e| io::Error::other(format!("module {e}")))?;
         }
         let dev = format!("/sys/class/net/{IFNAME}");

@@ -12,21 +12,14 @@ use dwindle::service::{self, Service};
 use dwindle::sys::control;
 #[cfg(feature = "persistence")]
 use dwindle::settings;
-use dwindle::{admin::{console, ssh}, apps, log, net::{self, dhcp, mdns, resolver, sntp, wifi}, power, sys::{self, clock, devices, modules, rng, uevent}, ui, usb};
+use dwindle::{admin::{console, ssh}, apps, board, log, net::{self, dhcp, mdns, resolver, sntp, wifi}, power, sys::{self, clock, devices, modules, rng, uevent}, ui, usb};
 
-const POWER_BUTTON: &str = "/dev/input/event0";
-const TOUCHSCREEN: &str = "/dev/input/event1";
-const FRAMEBUFFER: &str = "/dev/fb0";
 const POWER_HOLD: Duration = Duration::from_secs(1);
 #[cfg(feature = "persistence")]
 const LOG_DIR: &str = "/var/local/dwindle";
 #[cfg(feature = "persistence")]
 const SETTINGS: &str = "/var/local/dwindle/settings";
 const SSH_PORT: u16 = 22;
-
-/// Display and touch modules, in load order. Amazon's eink module only on their kernel, as
-/// ours has no use for it.
-const MODULES: &[&modules::Module] = &[&modules::EINK, &modules::EPDC, &modules::CYTTSP4_I2C, &modules::CYTTSP4_CORE, &modules::CYTTSP4_MT_B];
 
 struct Args {
     /// Off unless asked for: a hung boot is recovered with the power button.
@@ -123,10 +116,10 @@ fn services(runtime: tokio::runtime::Handle) -> Vec<Service> {
         // A short press sleeps (and wakes from a quiet wake), a long one offers
         // the power menu. Very long, the hardware resets the device, however
         // stuck it is.
-        Service::thread("powerbutton", || control::watch_power_button(POWER_BUTTON, POWER_HOLD, power::button, ui::power_menu)),
+        Service::thread("powerbutton", || control::watch_power_button(board::get().power_button, POWER_HOLD, power::button, ui::power_menu)),
         // The display is not needed to get a shell, so a failure here only
         // gets logged.
-        Service::thread("ui", move || ui::run(FRAMEBUFFER, TOUCHSCREEN, apps::shell(), runtime.clone()))
+        Service::thread("ui", move || ui::run(apps::shell(), runtime.clone()))
             .after("panel")
             .no_retry()
             .on_sleep(ui::Screen)
@@ -137,7 +130,8 @@ fn services(runtime: tokio::runtime::Handle) -> Vec<Service> {
 /// Loads the display and touch drivers, and waits for the panel to show up.
 fn bring_up_panel() -> io::Result<()> {
     let amazons = modules::Kernel::running() == modules::Kernel::Amazons;
-    for module in MODULES {
+    let panel = &board::get().panel;
+    for module in panel.modules {
         if module.name == modules::EINK.name && !amazons {
             continue;
         }
@@ -154,7 +148,7 @@ fn bring_up_panel() -> io::Result<()> {
     }
 
     for _ in 0..300 {
-        if Path::new(FRAMEBUFFER).exists() {
+        if Path::new(panel.framebuffer).exists() {
             let read = |p: &str| std::fs::read_to_string(p).map(|s| s.trim().to_owned()).unwrap_or_else(|e| e.to_string());
             log!(
                 "waveform: source {}, version {}",
@@ -165,7 +159,7 @@ fn bring_up_panel() -> io::Result<()> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Err(io::Error::other(format!("{FRAMEBUFFER} did not appear within 30s")))
+    Err(io::Error::other(format!("{} did not appear within 30s", panel.framebuffer)))
 }
 
 /// The mounts, kernel settings and device nodes everything else takes for granted.
@@ -205,7 +199,7 @@ fn boot() {
     #[cfg(feature = "persistence")]
     // Ordered, which our kernel defaults to and Amazon's doesn't: with theirs, writeback, a
     // file written just before a reset can hold its blocks' old data.
-    match sys::mount("/dev/mmcblk0p3", "/var/local", "ext3", libc::MS_NOATIME, Some("data=ordered")) {
+    match sys::mount(board::get().disk.data, "/var/local", "ext3", libc::MS_NOATIME, Some("data=ordered")) {
         Ok(()) => {
             let _ = std::fs::create_dir_all(LOG_DIR);
             // Keys and settings are in there, and an app has no business in any of it.
@@ -222,7 +216,7 @@ fn boot() {
     }
     #[cfg(not(feature = "persistence"))]
     rng::seed_without_disk();
-    log!("kernel {}, clock {}", sys::uname_release(), clock::format(clock::now()));
+    log!("{}, kernel {}, clock {}", board::get().name, sys::uname_release(), clock::format(clock::now()));
     net::keep_kernel_hostname();
     resolver::start();
     #[cfg(feature = "chroots")]

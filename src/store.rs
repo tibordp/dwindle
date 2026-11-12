@@ -16,7 +16,6 @@ use crate::changes::{self, Change};
 use crate::sys::looped;
 use crate::{log, sys};
 
-pub const DEVICE: &str = "/dev/mmcblk0p4";
 /// How it's reached here. The partition is a disk with a partition of its own, for a
 /// computer's sake, so that's where the filesystem is, and mounting takes a device that
 /// starts there.
@@ -34,6 +33,11 @@ pub const GROUP: u32 = 1000;
 
 static MOUNTED: AtomicBool = AtomicBool::new(false);
 
+/// The partition.
+pub fn device() -> &'static str {
+    crate::board::get().disk.store
+}
+
 /// Where the filesystem is in the disk starting with `sector`, as an offset and a size in
 /// bytes: in its first partition, if that's a FAT one. A computer may have formatted it as
 /// having no partitions, in which case it's all of it.
@@ -48,13 +52,12 @@ fn filesystem_in(sector: &[u8]) -> (u64, u64) {
 
 /// Points the loop device at the filesystem.
 fn attach() -> io::Result<()> {
-    let device = File::open(DEVICE)?;
     let mut sector = [0u8; 512];
-    device.read_exact_at(&mut sector, 0)?;
+    File::open(device())?.read_exact_at(&mut sector, 0)?;
     let (offset, size_limit) = filesystem_in(&sector);
     // Writable, or the filesystem would be read-only.
-    let device = File::options().read(true).write(true).open(DEVICE)?;
-    looped::attach(LOOP, &device, offset, size_limit, 0, "").map(drop)
+    let partition = File::options().read(true).write(true).open(device())?;
+    looped::attach(LOOP, &partition, offset, size_limit, 0, "").map(drop)
 }
 
 /// Lets go of the partition.
@@ -77,7 +80,7 @@ pub(crate) fn mount() -> io::Result<()> {
     attach().map_err(|e| io::Error::new(e.kind(), format!("setting up {LOOP}: {e}")))?;
     if let Err(e) = sys::mount(LOOP, MOUNT, "vfat", flags, Some(OPTIONS)) {
         let _ = detach();
-        return Err(io::Error::new(e.kind(), format!("mounting {DEVICE}: {e}")));
+        return Err(io::Error::new(e.kind(), format!("mounting {}: {e}", device())));
     }
     MOUNTED.store(true, Ordering::SeqCst);
     log!("store: mounted at {MOUNT}");

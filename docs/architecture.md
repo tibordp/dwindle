@@ -204,6 +204,7 @@ empty in another process.
 | In `src/` | |
 |---|---|
 | `main.rs` | this process's role, `boot()`, the service table |
+| `board.rs` | the device: one description per board of its partitions, panel driver, input devices, PMIC paths and modules, recognised at boot |
 | `service.rs` | running the table: retries, dependencies, stopping, the way down |
 | `sys/` | syscall wrappers, device nodes, uevents and firmware, entropy, the log, the clock, input devices, processes, the ways out |
 | `power/` | `core` decides, `controller` carries it out, `hw` is the hardware, `history` the battery's past |

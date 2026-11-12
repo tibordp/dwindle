@@ -20,8 +20,6 @@ use std::time::Duration;
 use crate::sys;
 
 const MOUNT: &str = "/dev/gadget";
-/// The controller's file, named as its driver calls itself.
-const CONTROLLER: &str = "/dev/gadget/fsl-usb2-udc";
 
 /// `struct usb_gadgetfs_event`: 8 bytes of union, then the type.
 const EVENT: usize = 12;
@@ -123,7 +121,7 @@ impl Control {
     /// Shows the computer a device with this configuration, as it's put at full speed and
     /// at high speed, these descriptors, and these answers to the reads it may ask for.
     pub fn open(full_speed: &[u8], high_speed: &[u8], device: &[u8], replies: &[Reply]) -> io::Result<Control> {
-        let mut file = File::options().read(true).write(true).custom_flags_nonblocking().open(CONTROLLER)?;
+        let mut file = File::options().read(true).write(true).custom_flags_nonblocking().open(crate::board::get().usb.gadgetfs_controller)?;
         file.write_all(&message(TAG_DEVICE_WITH_REPLIES, &[&encode_replies(replies), full_speed, high_speed, device]))?;
         Ok(Control { file, events: VecDeque::new() })
     }

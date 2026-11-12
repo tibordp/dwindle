@@ -30,6 +30,7 @@ pub const BUILD: &str = env!("DWINDLE_BUILD");
 pub mod admin;
 #[cfg(feature = "apps")]
 pub mod api;
+pub mod board;
 pub mod apps;
 pub mod changes;
 #[cfg(feature = "chroots")]
