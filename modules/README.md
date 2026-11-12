@@ -18,6 +18,8 @@ Every difference from stock is in this directory, and nowhere else:
 | `build.sh` | builds our three modules for Amazon's kernel; `in-container.sh` is its inside |
 | `firmware/` | the only firmware built into our kernel, with where it's from and its licence in `firmware/WHENCE` |
 | `Dockerfile` | the toolchain: Ubuntu 16.04's GCC 4.9, as stock used 4.9.1 |
+| `config-4.1.15-lab126`, `kernel-kindle10.config`, `patches-kindle10/` | the same three for the Kindle basic 10th generation (`BOARD=kindle10`) |
+| `mxc_epdc_v2_fb.imports`, `mxc_epdc_v2_fb.networking`, `kindle10-amazons-symtypes/`, `check-panel-imports.sh` | how that kernel's build checks Amazon's panel module would see the same kernel it was built for |
 
 Amazon's source isn't in this repository: it's 331 MB. `kernel/` is ignored by git, and
 holds it and the build output.
@@ -350,6 +352,25 @@ networking, a chroot started and joined, a full refresh of the panel in 668 ms a
 two sleeps of 15 s woken by the alarm. Waking takes 0.92 to 0.95 s in the kernel's device
 resume, as on stock: 322 ms of it is the eMMC, 85 ms the Wi-Fi card, and most of the rest
 comes after those with no one device over 20 ms to its name.
+
+## The Kindle basic 10th generation's kernel
+
+`BOARD=kindle10 modules/build-kernel.sh` builds it, into `kernel/out-kindle10`, from
+`Kindle_src_5.18.1.1.1_4769670023.tar.gz` in `kernel/`: Amazon's 4.1.15 with
+`kernel-kindle10.config` over their config, released as `4.1.15-dwindle`. It adds IPv6, TUN
+and USB gadgets made through configfs (ECM, ACM, mass storage and HID, built in).
+
+Amazon's source leaves out `mxc_epdc_fb_lab126.c`, which their panel driver includes, so the
+driver isn't built here, and dwindle is to load Amazon's own `mxc_epdc_v2_fb.ko` into this
+kernel with its version checks waived (`CONFIG_MODULE_FORCE_LOAD`). The build checks in their
+place that the module would see the kernel it was built for: `check-panel-imports.sh` takes
+each of the 155 symbols it imports (`mxc_epdc_v2_fb.imports`, read from the module), and for
+any whose CRC differs from Amazon's, compares the types its CRC covers with Amazon's own,
+kept in `kindle10-amazons-symtypes/`. Only networking types, which IPv6 reshapes and a panel
+driver never touches, may differ (`mxc_epdc_v2_fb.networking`). That's why the cgroup freezer
+and cpuacct, which the Paperwhite 3's kernel has, aren't in this one: each controller changes
+`struct cgroup`, which the slab, `struct page` and `struct module` reach, and the module
+couldn't be loaded safely.
 
 ## The GadgetFS patch
 

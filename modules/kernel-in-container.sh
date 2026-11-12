@@ -1,15 +1,26 @@
 # The inside of modules/build-kernel.sh: dwindle's kernel and every module for it. A tree of
 # its own, so that the one modules for Amazon's kernel are built in isn't touched.
 set -e
-RELEASE=3.0.35-dwindle
-VERMAGIC="$RELEASE preempt mod_unload ARMv7 p2v8"
-TREE=/k/dwindle
+BOARD=${BOARD:-paperwhite3}
+case "$BOARD" in
+    paperwhite3)
+        LINUX=linux-3.0.35 RELEASE=3.0.35-dwindle TREE=/k/dwindle
+        VERMAGIC="$RELEASE preempt mod_unload ARMv7 p2v8"
+        AMAZONS=/in/config-3.0.35-lab126 FRAGMENT=/in/kernel.config PATCHES=/in/patches
+        ;;
+    kindle10)
+        LINUX=linux-4.1.15 RELEASE=4.1.15-dwindle TREE=/k/dwindle-kindle10
+        VERMAGIC="$RELEASE SMP preempt mod_unload modversions ARMv7 p2v8"
+        AMAZONS=/in/config-4.1.15-lab126 FRAGMENT=/in/kernel-kindle10.config PATCHES=/in/patches-kindle10
+        ;;
+    *) echo "no board $BOARD" >&2; exit 2 ;;
+esac
 JOBS=$(nproc)
 
 if [ ! -d "$TREE" ]; then
     echo "unpacking..."
     mkdir "$TREE.new"
-    tar xzOf /archive.tar.gz gplrelease/linux-3.0.35.tar.gz | tar xz -C "$TREE.new"
+    tar xzOf /archive.tar.gz "gplrelease/$LINUX.tar.gz" | tar xz -C "$TREE.new"
     mv "$TREE.new" "$TREE"
 fi
 cd "$TREE"
@@ -21,8 +32,8 @@ APPLIED="$TREE/.dwindle-patches"
 WANTED=/tmp/wanted
 rm -rf "$WANTED"
 mkdir "$WANTED"
-grep -v '^#' /in/patches/series | grep . > "$WANTED/series"
-while read -r patch; do cp "/in/patches/$patch" "$WANTED/"; done < "$WANTED/series"
+grep -v '^#' "$PATCHES/series" | grep . > "$WANTED/series" || true
+while read -r patch; do cp "$PATCHES/$patch" "$WANTED/"; done < "$WANTED/series"
 if ! diff -r -q "$WANTED" "$APPLIED" > /dev/null 2>&1; then
     if [ -d "$APPLIED" ]; then
         tac "$APPLIED/series" | while read -r patch; do
@@ -39,20 +50,20 @@ fi
 
 # Amazon's config, with ours over it: an option set in both is ours. A comment that starts with an
 # option's name doesn't count, only a line setting it or saying it's not set.
-OURS=$(grep -o -E '^(CONFIG_[A-Za-z0-9_]+=|# CONFIG_[A-Za-z0-9_]+ is not set)' /in/kernel.config | grep -o -E 'CONFIG_[A-Za-z0-9_]+' | sort -u)
-grep -v -E "^(# )?($(echo "$OURS" | paste -sd '|'))[ =]" /in/config-3.0.35-lab126 > .config.new
-cat /in/kernel.config >> .config.new
+OURS=$(grep -o -E '^(CONFIG_[A-Za-z0-9_]+=|# CONFIG_[A-Za-z0-9_]+ is not set)' "$FRAGMENT" | grep -o -E 'CONFIG_[A-Za-z0-9_]+' | sort -u)
+grep -v -E "^(# )?($(echo "$OURS" | paste -sd '|'))[ =]" "$AMAZONS" > .config.new
+cat "$FRAGMENT" >> .config.new
 cmp -s .config.new .config.asked || { cp .config.new .config; cp .config.new .config.asked; }
 yes "" | make oldconfig > /tmp/oldconfig.log 2>&1 || { tail -20 /tmp/oldconfig.log; exit 1; }
-for option in $(grep -o -E '^CONFIG_[A-Za-z0-9_]+=.*' /in/kernel.config | tr ' ' '?'); do
+for option in $(grep -o -E '^CONFIG_[A-Za-z0-9_]+=.*' "$FRAGMENT" | tr ' ' '?'); do
     grep -q -x "$(echo "$option" | tr '?' ' ')" .config || { echo "$option didn't stay set" >&2; exit 1; }
 done
-for option in $(grep -o -E '^# CONFIG_[A-Za-z0-9_]+ is not set' /in/kernel.config | cut -d' ' -f2); do
+for option in $(grep -o -E '^# CONFIG_[A-Za-z0-9_]+ is not set' "$FRAGMENT" | cut -d' ' -f2); do
     ! grep -q "^$option=" .config || { echo "$option is set, and shouldn't be" >&2; exit 1; }
 done
 
 # Every option that isn't as Amazon has it, to read beside the build: the value
-# modules/kernel.config asked for, and the value oldconfig gave it.
+# the board's fragment asked for, and the value oldconfig gave it.
 {
     echo "# Every option of this kernel that isn't as in Amazon's config, as"
     echo "# \"option: Amazon's -> ours\", with n for an option not set or not there."
@@ -68,7 +79,7 @@ done
                 ours = ((2, name) in value) ? value[2, name] : "n"
                 if (theirs != ours) print name ": " theirs " -> " ours
             }
-        }' /in/config-3.0.35-lab126 .config | sort
+        }' "$AMAZONS" .config | sort
 } > /out/kernel.config.diff
 
 # How uname -v tells it's ours, and which build: "#1 PREEMPT dwindle <commit> <id>". The ID is
@@ -83,6 +94,10 @@ rm -f include/generated/compile.h
 for try in 1 2 3; do make -j"$JOBS" zImage modules > /tmp/kernel.log 2>&1 && break; done || { grep -B2 -A12 -E 'error|Error' /tmp/kernel.log | tail -60; exit 1; }
 [ "$(cat include/config/kernel.release)" = "$RELEASE" ] || { echo "the release is $(cat include/config/kernel.release), not $RELEASE" >&2; exit 1; }
 
+# The Kindle basic 10th generation's panel driver is Amazon's module, loaded with its version
+# checks waived: the types it sees have to be the same here, or it'd get them wrong.
+[ "$BOARD" != kindle10 ] || bash /in/check-panel-imports.sh
+
 # Ours that aren't a change to anything, built for this kernel too.
 extra() {
     dir="/k/extra-$RELEASE/$1"
@@ -93,13 +108,17 @@ extra() {
     make M="$dir" modules > "/tmp/$(basename "$dir").log" 2>&1 || { tail -30 "/tmp/$(basename "$dir").log"; exit 1; }
 }
 buffer() { cp /in/dwindle_buffer.c "$dir/"; echo 'obj-m := dwindle_buffer.o' > "$dir/Kbuild"; }
+# The Paperwhite 3's: the Kindle basic 10th generation's kernel has memfd, so no buffer module,
+# and its kexec is still to come.
 kexec() {
     cp /in/dwindle_kexec.c "$dir/kexec.c"
     cp arch/arm/kernel/relocate_kernel.S "$dir/"
     printf 'obj-m := dwindle_kexec.o\ndwindle_kexec-y := kexec.o relocate_kernel.o\n' > "$dir/Kbuild"
 }
-extra dwindle_buffer buffer
-extra dwindle_kexec kexec
+if [ "$BOARD" != kindle10 ]; then
+    extra dwindle_buffer buffer
+    extra dwindle_kexec kexec
+fi
 
 # All of it laid out as on the Kindle's root, each module checked to be this kernel's.
 STAGE=/tmp/stage
@@ -108,11 +127,13 @@ rm -rf "$STAGE"
 make modules_install INSTALL_MOD_PATH="$STAGE" INSTALL_MOD_STRIP=1 DEPMOD=true > /tmp/install.log 2>&1 || { tail -20 /tmp/install.log; exit 1; }
 find "$MODULES" -maxdepth 1 ! -type d -delete
 mkdir -p "$MODULES/extra" "$STAGE/boot"
-# The trackpad's, under the name it has for Amazon's kernel: here it's the tree's own.
-mv "$MODULES/kernel/drivers/usb/gadget/gadgetfs.ko" "$MODULES/extra/gadgetfs-replies.ko"
-for module in "/k/extra-$RELEASE/dwindle_buffer/dwindle_buffer.ko" "/k/extra-$RELEASE/dwindle_kexec/dwindle_kexec.ko"; do
-    arm-linux-gnueabi-strip --strip-debug -o "$MODULES/extra/$(basename "$module")" "$module"
-done
+if [ "$BOARD" != kindle10 ]; then
+    # The trackpad's, under the name it has for Amazon's kernel: here it's the tree's own.
+    mv "$MODULES/kernel/drivers/usb/gadget/gadgetfs.ko" "$MODULES/extra/gadgetfs-replies.ko"
+    for module in "/k/extra-$RELEASE/dwindle_buffer/dwindle_buffer.ko" "/k/extra-$RELEASE/dwindle_kexec/dwindle_kexec.ko"; do
+        arm-linux-gnueabi-strip --strip-debug -o "$MODULES/extra/$(basename "$module")" "$module"
+    done
+fi
 find "$MODULES" -name '*.ko' | while read -r module; do
     arm-linux-gnueabi-readelf -p .modinfo "$module" | grep -q "vermagic=$VERMAGIC" || { echo "$module doesn't have this kernel's vermagic" >&2; exit 1; }
 done

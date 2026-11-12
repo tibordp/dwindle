@@ -171,22 +171,23 @@ our own kernel comes by kexec, as on the PW3. p3 `keys`, p6 `miscdata` and p7 `s
 - **The screen's size:** scaled in the toolkit (`docs/ui.md`, "Panels of other sizes"). Still to
   look at on the panel itself: the games' pixel-exact boards, the dots of `fill_dots`, and
   whether text wants hinting at 167 ppi.
-- **USB:** network and drive mode work. Serial needs another way: the kernel has no
-  `g_serial`, only `usb_f_acm` and `usb_f_serial` for a gadget made through configfs, or a
-  `g_serial.ko` built against Amazon's kernel. Trackpad's HID needs GadgetFS on the ChipIdea
-  controller tried (Amazon's `legacy/gadgetfs.ko`; our patch was for arcotg's ep0), and
-  `src/sys/udc.rs` reads arcotg's registers.
-- **Our kernel:** a full build of 4.1.15 for its `Module.symvers` (MODVERSIONS), IPv6, TUN,
-  the gadget changes. Amazon's source leaves out `mxc_epdc_fb_lab126.c`, which the panel
-  driver includes under `CONFIG_LAB126`, so the panel driver doesn't build from it: our kernel
-  needs Amazon's module to load into it, or that file written again. kexec has to pass a
-  device tree rather than ATAGs, cope with an SMP kernel on one core, and keep clear of the
-  memory `falcon` reserves at 0x9ffc0000.
+- **USB:** network and drive mode work on Amazon's kernel. Serial and Trackpad's HID wait for
+  our kernel, where configfs gadgets give both (`f_acm`, `f_hid`), with the same one mode at a
+  time, switched by rebinding the controller rather than loading modules.
 
-**In order:**
+**Our kernel, in order:**
 
-1. Main on Amazon's kernel, tried for one boot through the shim, with
-   `/sbin/dwindle.recovery` a link to Amazon's own init script (kept as `/sbin/init.orig`) so
-   that any boot that isn't armed goes back to Amazon's system until recovery is ported.
-2. USB's serial and HID modes.
-3. Our kernel by kexec, then recovery and its slot.
+1. **Build it:** Amazon's 4.1.15 config plus IPv6, TUN, the cgroup freezer and cpuacct,
+   `MODULE_FORCE_LOAD` and configfs gadgets, released as `4.1.15-dwindle`, from
+   `modules/build-kernel.sh` with a board to build for. Amazon's source leaves out
+   `mxc_epdc_fb_lab126.c`, so the panel driver isn't built: the build checks that the CRCs of
+   the symbols Amazon's `mxc_epdc_v2_fb.ko` imports are the same in ours.
+2. **The panel driver:** read from p1's boot image, out of its initramfs (newc cpio), never
+   copied anywhere, and loaded with `MODULE_INIT_IGNORE_MODVERSIONS | IGNORE_VERMAGIC`, which
+   `MODULE_FORCE_LOAD` allows, after p2 is mounted read-only at `/mnt/wfm` for its waveform.
+3. **kexec:** `dwindle_kexec` built for Amazon's 4.1 (no ATAGs: a device tree, written from
+   `/proc/device-tree` with our command line in `/chosen/bootargs`), placed clear of the
+   memory `falcon`, the EPDC and `bcmdhd` reserve. Tried by hand first, with `kexec PATH`.
+4. **Bring-up on it:** panel, touch, Wi-Fi, USB through configfs.
+5. **In main:** the kernel bundled per board, booted into at boot.
+6. Then recovery on the KT4, its slot, and stock removed, which frees the root's space.

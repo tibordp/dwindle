@@ -1,0 +1,24 @@
+# Types that may differ between Amazon's kernel and ours for the symbols Amazon's
+# mxc_epdc_v2_fb.ko imports, with their CRCs differing for that alone: networking, which our
+# IPv6 (and the XFRM it brings) reshapes, and which a panel driver never touches. dev_err and
+# the like reach them through pointers, so their CRCs change, but struct device doesn't.
+# See modules/check-panel-imports.sh.
+dst_entry
+dst_ops
+fib6_table
+flow_cache
+flow_cache_percpu
+icmpv6_mib
+icmpv6msg_mib
+ipv6_devconf
+net
+netns_ipv6
+netns_mib
+netns_sysctl_ipv6
+netns_xfrm
+rt6_info
+rt6_statistics
+sec_path
+sk_buff
+xfrm_policy_hash
+xfrm_policy_hthresh
