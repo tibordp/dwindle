@@ -5,7 +5,7 @@
 //! Straight edges land on the pixel grid and need no antialiasing; only
 //! rounded corners, circles, diagonal lines and glyphs are antialiased.
 
-use crate::geom::{Point, Rect};
+use crate::geom::{Point, Rect, Scale};
 
 /// A grey level: 0 is black, 255 is white.
 pub type Grey = u8;
@@ -41,10 +41,16 @@ impl Surface {
         self.pixels[(y * self.width + x) as usize]
     }
 
-    /// A painter over the whole surface.
+    /// A painter over the whole surface, its coordinates the surface's pixels.
     pub fn painter(&mut self) -> Painter<'_> {
+        self.painter_scaled(Scale::ONE)
+    }
+
+    /// A painter over the whole surface, its coordinates as laid out, taken to the surface's
+    /// pixels by `scale`.
+    pub fn painter_scaled(&mut self, scale: Scale) -> Painter<'_> {
         let clip = self.bounds();
-        Painter { surface: self, clip, origin: Point::default() }
+        Painter { surface: self, clip, origin: Point::default(), scale }
     }
 
     /// Copies `rect` of `src` to the same place here.
@@ -191,42 +197,60 @@ fn rounded_box(px: f32, py: f32, cx: f32, cy: f32, hw: f32, hh: f32, r: f32) -> 
     (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
 }
 
-/// Draws into a surface, in coordinates relative to `origin`, never outside
-/// `clip`.
+/// Draws into a surface, in coordinates relative to `origin`, never outside `clip`. Coordinates
+/// are as laid out, and `scale` takes them to the surface's pixels: see [`Scale`]. Thicknesses
+/// and radii are scaled too, but not the spacing of [`Self::fill_dots`], which is a texture.
 pub struct Painter<'a> {
     surface: &'a mut Surface,
-    /// In surface coordinates.
+    /// In the surface's pixels.
     clip: Rect,
+    /// As laid out.
     origin: Point,
+    scale: Scale,
 }
 
 impl Painter<'_> {
-    /// `rect`, in this painter's coordinates, in the surface's.
+    pub fn scale(&self) -> Scale {
+        self.scale
+    }
+
+    /// `rect`, in this painter's coordinates, in the surface's pixels.
     pub fn to_surface(&self, rect: Rect) -> Rect {
-        rect.offset(self.origin.x, self.origin.y)
+        self.scale.rect(rect.offset(self.origin.x, self.origin.y))
+    }
+
+    /// A point in this painter's coordinates, in the surface's pixels, to a fraction of one.
+    pub fn to_surface_f(&self, x: f32, y: f32) -> (f32, f32) {
+        (self.scale.to_device_f(self.origin.x as f32 + x), self.scale.to_device_f(self.origin.y as f32 + y))
     }
 
     /// A painter for a part of this one: coordinates start at `area`'s
     /// corner, and nothing outside it (or this one's clip) is touched.
     pub fn child(&mut self, area: Rect) -> Painter<'_> {
         let at = area.offset(self.origin.x, self.origin.y);
-        Painter { clip: self.clip.intersect(&at), origin: Point::new(at.x, at.y), surface: self.surface }
+        Painter { clip: self.clip.intersect(&self.scale.rect(at)), origin: Point::new(at.x, at.y), scale: self.scale, surface: self.surface }
     }
 
     /// This painter, drawing only inside `rect` (in its coordinates).
     pub fn clipped(&mut self, rect: Rect) -> Painter<'_> {
-        let clip = self.clip.intersect(&rect.offset(self.origin.x, self.origin.y));
-        Painter { clip, origin: self.origin, surface: self.surface }
+        let clip = self.clip.intersect(&self.to_surface(rect));
+        Painter { clip, origin: self.origin, scale: self.scale, surface: self.surface }
     }
 
-    /// The clip, in this painter's coordinates.
+    /// This painter, drawing only inside `rect` of the surface's pixels.
+    pub fn clipped_to_surface(&mut self, rect: Rect) -> Painter<'_> {
+        let clip = self.clip.intersect(&rect);
+        Painter { clip, origin: self.origin, scale: self.scale, surface: self.surface }
+    }
+
+    /// The clip, in this painter's coordinates, out to whole units so that it covers it all.
     pub fn clip(&self) -> Rect {
-        self.clip.offset(-self.origin.x, -self.origin.y)
+        self.scale.rect_to_logical(self.clip).offset(-self.origin.x, -self.origin.y)
     }
 
-    /// `rect` in surface coordinates, clipped.
+    /// `rect` in the surface's pixels, clipped.
     fn place(&self, rect: Rect) -> Rect {
-        rect.offset(self.origin.x, self.origin.y).intersect(&self.clip)
+        self.to_surface(rect).intersect(&self.clip)
     }
 
     fn blend(&mut self, x: i32, y: i32, grey: Grey, a: u8) {
@@ -235,6 +259,14 @@ impl Painter<'_> {
         }
         let p = &mut self.surface.pixels[(y * self.surface.width + x) as usize];
         *p = if a == 255 { grey } else { mix(*p, grey, a) };
+    }
+
+    /// Fills `r`, in the surface's pixels and clipped already.
+    fn fill_placed(&mut self, r: Rect, grey: Grey) {
+        for y in r.y..r.bottom() {
+            let at = (y * self.surface.width + r.x) as usize;
+            self.surface.pixels[at..at + r.w as usize].fill(grey);
+        }
     }
 
     /// Turns black to white and white to black, for a selection.
@@ -249,21 +281,18 @@ impl Painter<'_> {
     }
 
     pub fn fill(&mut self, grey: Grey) {
-        let all = self.clip();
-        self.fill_rect(all, grey);
+        let all = self.clip;
+        self.fill_placed(all, grey);
     }
 
     pub fn fill_rect(&mut self, rect: Rect, grey: Grey) {
         let r = self.place(rect);
-        for y in r.y..r.bottom() {
-            let at = (y * self.surface.width + r.x) as usize;
-            self.surface.pixels[at..at + r.w as usize].fill(grey);
-        }
+        self.fill_placed(r, grey);
     }
 
-    /// Black dots `every` pixels apart each way over white, in `rect`: something that looks
-    /// grey without being grey, which the fast waveforms show as it is. The dots are placed
-    /// by where they are on the surface, so neighbouring rectangles line up.
+    /// Black dots `every` of the surface's pixels apart each way over white, in `rect`:
+    /// something that looks grey without being grey, which the fast waveforms show as it is.
+    /// The dots are placed by where they are on the surface, so neighbouring rectangles line up.
     pub fn fill_dots(&mut self, rect: Rect, every: i32) {
         let r = self.place(rect);
         let every = every.max(1);
@@ -294,11 +323,17 @@ impl Painter<'_> {
 
     /// A border `width` wide just inside `rect`.
     pub fn stroke_rect(&mut self, rect: Rect, width: i32, grey: Grey) {
-        let w = width.min(rect.w / 2 + 1).min(rect.h / 2 + 1);
-        self.fill_rect(Rect::new(rect.x, rect.y, rect.w, w), grey);
-        self.fill_rect(Rect::new(rect.x, rect.bottom() - w, rect.w, w), grey);
-        self.fill_rect(Rect::new(rect.x, rect.y + w, w, rect.h - 2 * w), grey);
-        self.fill_rect(Rect::new(rect.right() - w, rect.y + w, w, rect.h - 2 * w), grey);
+        let r = self.to_surface(rect);
+        let w = self.scale.length(width).min(r.w / 2 + 1).min(r.h / 2 + 1);
+        for side in [
+            Rect::new(r.x, r.y, r.w, w),
+            Rect::new(r.x, r.bottom() - w, r.w, w),
+            Rect::new(r.x, r.y + w, w, r.h - 2 * w),
+            Rect::new(r.right() - w, r.y + w, w, r.h - 2 * w),
+        ] {
+            let side = side.intersect(&self.clip);
+            self.fill_placed(side, grey);
+        }
     }
 
     /// A filled rectangle with corners of radius `radius`; a square with a
@@ -312,12 +347,25 @@ impl Painter<'_> {
         self.rounded(rect, radius, Some(width), grey);
     }
 
+    /// Worked out in the surface's pixels, so that the edges are smooth at its size.
     fn rounded(&mut self, rect: Rect, radius: i32, stroke: Option<i32>, grey: Grey) {
-        let r = radius.clamp(0, rect.w.min(rect.h) / 2);
+        let rect = self.to_surface(rect);
+        let stroke = stroke.map(|w| self.scale.length(w));
+        let r = self.scale.length(radius).clamp(0, rect.w.min(rect.h) / 2);
+        let fill = |p: &mut Self, area: Rect| {
+            let area = area.intersect(&p.clip);
+            p.fill_placed(area, grey);
+        };
         if r == 0 {
             return match stroke {
-                Some(w) => self.stroke_rect(rect, w, grey),
-                None => self.fill_rect(rect, grey),
+                Some(w) => {
+                    let w = w.min(rect.w / 2 + 1).min(rect.h / 2 + 1);
+                    fill(self, Rect::new(rect.x, rect.y, rect.w, w));
+                    fill(self, Rect::new(rect.x, rect.bottom() - w, rect.w, w));
+                    fill(self, Rect::new(rect.x, rect.y + w, w, rect.h - 2 * w));
+                    fill(self, Rect::new(rect.right() - w, rect.y + w, w, rect.h - 2 * w));
+                }
+                None => fill(self, rect),
             };
         }
         // Away from the corners the shape is plain rectangles.
@@ -325,14 +373,14 @@ impl Painter<'_> {
         let sides = Rect::new(rect.x, rect.y + r, rect.w, rect.h - 2 * r);
         match stroke {
             None => {
-                self.fill_rect(core, grey);
-                self.fill_rect(sides, grey);
+                fill(self, core);
+                fill(self, sides);
             }
             Some(w) => {
-                self.fill_rect(Rect::new(core.x, rect.y, core.w, w), grey);
-                self.fill_rect(Rect::new(core.x, rect.bottom() - w, core.w, w), grey);
-                self.fill_rect(Rect::new(rect.x, sides.y, w, sides.h), grey);
-                self.fill_rect(Rect::new(rect.right() - w, sides.y, w, sides.h), grey);
+                fill(self, Rect::new(core.x, rect.y, core.w, w));
+                fill(self, Rect::new(core.x, rect.bottom() - w, core.w, w));
+                fill(self, Rect::new(rect.x, sides.y, w, sides.h));
+                fill(self, Rect::new(rect.right() - w, sides.y, w, sides.h));
             }
         }
         let (cx, cy) = (rect.x as f32 + rect.w as f32 / 2.0, rect.y as f32 + rect.h as f32 / 2.0);
@@ -344,10 +392,10 @@ impl Painter<'_> {
             Rect::new(rect.right() - r, rect.bottom() - r, r, r),
         ];
         for corner in corners {
-            let placed = self.place(corner);
+            let placed = corner.intersect(&self.clip);
             for y in placed.y..placed.bottom() {
                 for x in placed.x..placed.right() {
-                    let (px, py) = ((x - self.origin.x) as f32 + 0.5, (y - self.origin.y) as f32 + 0.5);
+                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
                     let outer = coverage(rounded_box(px, py, cx, cy, hw, hh, rf));
                     let a = match stroke {
                         None => outer,
@@ -375,17 +423,24 @@ impl Painter<'_> {
         self.stroke(from, to, thickness, grey, false);
     }
 
+    /// Worked out in the surface's pixels.
     fn stroke(&mut self, from: Point, to: Point, thickness: i32, grey: Grey, smooth: bool) {
-        let half = thickness as f32 / 2.0;
-        let pad = half.ceil() as i32 + 1;
-        let bounds = Rect::from_corners(from.x.min(to.x) - pad, from.y.min(to.y) - pad, from.x.max(to.x) + pad + 1, from.y.max(to.y) + pad + 1);
-        let placed = self.place(bounds);
-        let (ax, ay) = (from.x as f32 + 0.5, from.y as f32 + 0.5);
-        let (dx, dy) = ((to.x - from.x) as f32, (to.y - from.y) as f32);
+        let half = if self.scale.is_one() { thickness as f32 / 2.0 } else { self.scale.to_device_f(thickness as f32).max(1.0) / 2.0 };
+        let (ax, ay) = self.to_surface_f(from.x as f32 + 0.5, from.y as f32 + 0.5);
+        let (bx, by) = self.to_surface_f(to.x as f32 + 0.5, to.y as f32 + 0.5);
+        let pad = half.ceil() + 1.0;
+        let bounds = Rect::from_corners(
+            (ax.min(bx) - pad).floor() as i32,
+            (ay.min(by) - pad).floor() as i32,
+            (ax.max(bx) + pad).ceil() as i32 + 1,
+            (ay.max(by) + pad).ceil() as i32 + 1,
+        );
+        let placed = bounds.intersect(&self.clip);
+        let (dx, dy) = (bx - ax, by - ay);
         let len2 = dx * dx + dy * dy;
         for y in placed.y..placed.bottom() {
             for x in placed.x..placed.right() {
-                let (px, py) = ((x - self.origin.x) as f32 + 0.5 - ax, (y - self.origin.y) as f32 + 0.5 - ay);
+                let (px, py) = (x as f32 + 0.5 - ax, y as f32 + 0.5 - ay);
                 let t = if len2 == 0.0 { 0.0 } else { ((px * dx + py * dy) / len2).clamp(0.0, 1.0) };
                 let (ex, ey) = (px - t * dx, py - t * dy);
                 let d = (ex * ex + ey * ey).sqrt() - half;
@@ -395,28 +450,84 @@ impl Painter<'_> {
         }
     }
 
-    /// Copies `src` here with its top-left corner at `at`.
+    /// Copies `src` here with its top-left corner at `at`, resampled to the surface's pixels
+    /// if they're not the size it was laid out at.
     pub fn image(&mut self, src: &Surface, at: Point) {
-        let placed = self.place(Rect::new(at.x, at.y, src.width, src.height));
-        let (ox, oy) = (at.x + self.origin.x, at.y + self.origin.y);
+        let dest = self.to_surface(Rect::new(at.x, at.y, src.width, src.height));
+        if dest.w == src.width && dest.h == src.height {
+            self.copy_placed(src, dest);
+        } else {
+            self.resample_placed(src, dest);
+        }
+    }
+
+    /// Copies `src` to `dest` in the surface's pixels, each pixel the average of the span of
+    /// `src` it covers. Only the pixels inside the clip are worked out, and each from the same
+    /// span however much is clipped, so that painting part of it again matches the rest.
+    fn resample_placed(&mut self, src: &Surface, dest: Rect) {
+        let placed = dest.intersect(&self.clip);
+        if placed.is_empty() || src.width <= 0 || src.height <= 0 {
+            return;
+        }
+        let span = |at: i32, from: i32, size: i32, whole: i32| -> (usize, usize) {
+            let (rel, size, whole) = (i64::from(at - from), i64::from(size), i64::from(whole));
+            let start = (rel * whole / size).min(whole - 1);
+            (start as usize, ((rel + 1) * whole / size).clamp(start + 1, whole) as usize)
+        };
+        let columns: Vec<(usize, usize)> = (placed.x..placed.right()).map(|x| span(x, dest.x, dest.w, src.width)).collect();
+        let width = src.width as usize;
         for y in placed.y..placed.bottom() {
-            let s = ((y - oy) * src.width + placed.x - ox) as usize;
+            let (top, bottom) = span(y, dest.y, dest.h, src.height);
+            let d = (y * self.surface.width + placed.x) as usize;
+            for (i, &(left, right)) in columns.iter().enumerate() {
+                let mut sum = 0u32;
+                for row in top..bottom {
+                    sum += src.pixels[row * width + left..row * width + right].iter().map(|&p| u32::from(p)).sum::<u32>();
+                }
+                let count = ((bottom - top) * (right - left)) as u32;
+                self.surface.pixels[d + i] = ((sum + count / 2) / count) as Grey;
+            }
+        }
+    }
+
+    /// Copies `src`, which is `dest`'s size, to `dest` in the surface's pixels.
+    fn copy_placed(&mut self, src: &Surface, dest: Rect) {
+        let placed = dest.intersect(&self.clip);
+        for y in placed.y..placed.bottom() {
+            let s = ((y - dest.y) * src.width + placed.x - dest.x) as usize;
             let d = (y * self.surface.width + placed.x) as usize;
             self.surface.pixels[d..d + placed.w as usize].copy_from_slice(&src.pixels[s..s + placed.w as usize]);
         }
     }
 
-    /// A coverage mask (a glyph), `width` wide, with its top-left at `at`.
+    /// A coverage mask, `width` wide, with its top-left at `at`, resampled to the surface's
+    /// pixels if they're not the size it was laid out at. Text draws its glyphs at the
+    /// surface's size, with [`Self::mask_on_surface`].
     pub fn mask(&mut self, at: Point, width: i32, coverage: &[u8], grey: Grey) {
         if width <= 0 {
             return;
         }
         let height = coverage.len() as i32 / width;
-        let placed = self.place(Rect::new(at.x, at.y, width, height));
-        let (ox, oy) = (at.x + self.origin.x, at.y + self.origin.y);
+        let dest = self.to_surface(Rect::new(at.x, at.y, width, height));
+        if dest.w == width && dest.h == height {
+            return self.mask_on_surface(Point::new(dest.x, dest.y), width, coverage, grey);
+        }
+        let source = Surface { width, height, pixels: coverage.to_vec() };
+        let resampled = source.scaled(source.bounds(), dest.w.max(1), dest.h.max(1));
+        self.mask_on_surface(Point::new(dest.x, dest.y), resampled.width, &resampled.pixels, grey);
+    }
+
+    /// A coverage mask (a glyph), `width` wide, with its top-left at `at` in the surface's
+    /// pixels.
+    pub fn mask_on_surface(&mut self, at: Point, width: i32, coverage: &[u8], grey: Grey) {
+        if width <= 0 {
+            return;
+        }
+        let height = coverage.len() as i32 / width;
+        let placed = Rect::new(at.x, at.y, width, height).intersect(&self.clip);
         for y in placed.y..placed.bottom() {
             for x in placed.x..placed.right() {
-                let a = coverage[((y - oy) * width + (x - ox)) as usize];
+                let a = coverage[((y - at.y) * width + (x - at.x)) as usize];
                 self.blend(x, y, grey, a);
             }
         }
@@ -426,6 +537,31 @@ impl Painter<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scaled_painter_draws_in_the_surfaces_pixels() {
+        let scale = Scale::for_width(600);
+        let mut s = Surface::new(600, 800, 255);
+        let mut p = s.painter_scaled(scale);
+        // Two boxes that meet as laid out meet on the surface, with no gap.
+        p.fill_rect(Rect::new(0, 0, 100, 10), 0);
+        p.fill_rect(Rect::new(100, 0, 100, 10), 0);
+        assert!((0..scale.to_device(200)).all(|x| s.get(x, 2) == 0));
+        assert_eq!(s.get(scale.to_device(200), 2), 255);
+        // A picture laid out at 200 wide comes out at the surface's size, the same whether
+        // painted whole or a part at a time.
+        let mut picture = Surface::new(200, 200, 255);
+        picture.painter().fill_rect(Rect::new(0, 0, 100, 200), 0);
+        let mut whole = Surface::new(600, 800, 255);
+        whole.painter_scaled(scale).image(&picture, Point::new(10, 10));
+        let mut parts = Surface::new(600, 800, 255);
+        for x in (0..600).step_by(7) {
+            parts.painter_scaled(scale).clipped_to_surface(Rect::new(x, 0, 7, 800)).image(&picture, Point::new(10, 10));
+        }
+        assert_eq!(whole.pixels, parts.pixels);
+        assert_eq!(whole.get(scale.to_device(10) + 2, 20), 0);
+        assert_eq!(whole.get(scale.to_device(160), 20), 255);
+    }
 
     #[test]
     fn dots_are_black_and_white_and_line_up_across_rectangles() {

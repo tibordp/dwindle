@@ -168,8 +168,9 @@ our own kernel comes by kexec, as on the PW3. p3 `keys`, p6 `miscdata` and p7 `s
   (protocol A on Amazon's kernel), power, the disk and the waveform's FAT12 partition. USB and
   Wi-Fi aren't in it yet.
 - **The panel's timings** need measuring again on its driver, `mxc_epdc_v2_fb`.
-- **The screen's size:** 600 by 800 at 167 ppi, where the toolkit, its theme and the apps are
-  laid out in pixels for 1072 by 1448 at 300.
+- **The screen's size:** scaled in the toolkit (`docs/ui.md`, "Panels of other sizes"). Still to
+  look at on the panel itself: the games' pixel-exact boards, the dots of `fill_dots`, and
+  whether text wants hinting at 167 ppi.
 - **Wi-Fi:** a Broadcom 4343W on `bcmdhd`, with cfg80211. Whether it hands EAPOL to our own
   supplicant and takes keys over nl80211 is the biggest unknown. Its firmware and NVRAM stay
   on the device, in `/opt/brcm_4343w`.
@@ -184,7 +185,7 @@ our own kernel comes by kexec, as on the PW3. p3 `keys`, p6 `miscdata` and p7 `s
 
 **In order:**
 
-1. The screen's size. Then main on Amazon's kernel, tried for one boot through the shim, with
+1. Main on Amazon's kernel, tried for one boot through the shim, with
    `/sbin/dwindle.recovery` a link to Amazon's own init script (kept as `/sbin/init.orig`) so
    that any boot that isn't armed goes back to Amazon's system until recovery is ported.
 2. Wi-Fi and USB.

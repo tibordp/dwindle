@@ -591,7 +591,12 @@ fn run_here<O: Send + 'static>(runtime: &tokio::runtime::Handle, who: Who, root:
 /// Everything between it and the host is a plain message but the pixels, and
 /// [`Input::Root`], which only the system's own layers get.
 async fn ui_task<O: Send + 'static>(root: Element<O>, mut link: impl Link<O>, width: i32, height: i32, mut input: tmpsc::UnboundedReceiver<Input<O>>, mut shown: bool) {
-    let mut ui = Ui::new(root, width, height);
+    // Laid out at the 300-ppi size, and painted at the surface's, `width` by `height`.
+    let (laid_w, laid_h) = scale().logical_size(width, height);
+    let mut ui = Ui::new(root, laid_w, laid_h);
+    if !scale().is_one() {
+        ui.set_scale(scale(), width, height);
+    }
     let woken = Arc::new(Woken(Notify::new()));
     ui.set_waker(Waker::from(woken.clone()));
     let mut announce = false;
@@ -815,9 +820,14 @@ pub fn run(shell: Shell, runtime: tokio::runtime::Handle) -> io::Result<()> {
     let board = crate::board::get();
     let (fb_path, touch_path) = (board.panel.framebuffer, board.touch.device);
     let fb = Framebuffer::open(fb_path, board.panel.driver).map_err(|e| io::Error::other(format!("cannot open {fb_path}: {e}")))?;
-    let (w, h) = (fb.width() as i32, fb.height() as i32);
+    let (panel_w, panel_h) = (fb.width() as i32, fb.height() as i32);
+    if panel_w != board.panel.width {
+        log!("ui: the panel is {panel_w} wide, not {} as the {} has it", board.panel.width, board.name);
+    }
+    // Everything's laid out at 300 ppi, and the compositor scales it to the panel.
+    let (w, h) = scale().logical_size(panel_w, panel_h);
     let names: Vec<&'static str> = shell.apps.iter().map(|a| a.name).collect();
-    log!("ui: {w}x{h} (rotate {}), apps: {}", fb.var.rotate, names.join(", "));
+    log!("ui: {panel_w}x{panel_h} (rotate {}), laid out at {w}x{h}, apps: {}", fb.var.rotate, names.join(", "));
     let _ = NAMES.set(names);
     let (tx, rx) = mpsc::channel();
     spawn_touch(touch_path, w as u32, h as u32, tx.clone());
@@ -826,7 +836,7 @@ pub fn run(shell: Shell, runtime: tokio::runtime::Handle) -> io::Result<()> {
     let outbox = SharedOutbox::default();
     let panel = outbox.clone();
     std::thread::Builder::new().name("panel".into()).spawn(move || panel_thread(fb, panel)).expect("spawn panel");
-    let mut c = Compositor::new(Epdc { screen: Surface::new(w, h, 255), outbox, mirror: Weak::new() });
+    let mut c = Compositor::with_scale(Epdc { screen: Surface::new(panel_w, panel_h, 255), outbox, mirror: Weak::new() }, scale());
     let area = Rect::new(0, h - keyboard::HEIGHT, w, keyboard::HEIGHT);
     let (id, surface) = c.add_layer(area, 50);
     let (input, keys) = tmpsc::unbounded_channel();
@@ -1611,12 +1621,18 @@ impl Host {
     }
 }
 
+/// From the size things are laid out at to the panel's pixels, for this board's panel.
+pub fn scale() -> dwindle_ui::geom::Scale {
+    dwindle_ui::geom::Scale::for_width(crate::board::get().panel.width)
+}
+
 /// `message`, alone in the middle of the screen.
 fn paint_message(s: &mut Surface, message: &str) {
     let mut fonts = Fonts::new();
     let text = fonts.layout(&[Span::new(message, dwindle_ui::theme::title())], None, Some(1));
-    let at = Point::new((s.width - text.width()) / 2, (s.height - text.height()) / 2);
-    let mut p = s.painter();
+    let (width, height) = scale().logical_size(s.width, s.height);
+    let at = Point::new((width - text.width()) / 2, (height - text.height()) / 2);
+    let mut p = s.painter_scaled(scale());
     p.fill(dwindle_ui::theme::PAPER);
     fonts.draw(&mut p, &text, at);
 }
@@ -1624,10 +1640,11 @@ fn paint_message(s: &mut Surface, message: &str) {
 /// An empty battery in the middle of the screen, which stays there while it's off: why it is,
 /// in any language.
 fn paint_empty_battery(s: &mut Surface) {
-    let width = s.width.min(s.height) * 2 / 5;
+    let (screen_w, screen_h) = scale().logical_size(s.width, s.height);
+    let width = screen_w.min(screen_h) * 2 / 5;
     let (height, line) = (width / 2, width / 18);
-    let at = Point::new((s.width - width) / 2, (s.height - height) / 2);
-    let mut p = s.painter();
+    let at = Point::new((screen_w - width) / 2, (screen_h - height) / 2);
+    let mut p = s.painter_scaled(scale());
     p.fill(dwindle_ui::theme::PAPER);
     p.fill_rect(Rect::new(at.x, at.y, width, height), dwindle_ui::theme::INK);
     p.fill_rect(Rect::new(at.x + line, at.y + line, width - 2 * line, height - 2 * line), dwindle_ui::theme::PAPER);
@@ -1638,8 +1655,9 @@ fn paint_empty_battery(s: &mut Surface) {
 /// The panel's picture while the system sleeps: nothing that could go out of date.
 fn paint_sleep_screen(s: &mut Surface, name: &str) {
     let mut fonts = Fonts::new();
-    let middle = Point::new(s.width / 2, s.height / 2);
-    let mut p = s.painter();
+    let (width, height) = scale().logical_size(s.width, s.height);
+    let middle = Point::new(width / 2, height / 2);
+    let mut p = s.painter_scaled(scale());
     p.fill(dwindle_ui::theme::PAPER);
     Icon::Moon.draw(&mut fonts, &mut p, Point::new(middle.x, middle.y - 200), 240.0, dwindle_ui::theme::INK);
     let lines = [(name, dwindle_ui::theme::title(), 0), ("Press the power button to wake", dwindle_ui::theme::small(), 100)];
@@ -1763,9 +1781,10 @@ pub async fn mirror() -> io::Result<Arc<Mirror>> {
 /// from elsewhere. It's a number the touchscreen's own won't reach.
 const REMOTE_FINGER: usize = 0x7fff_fff0;
 
-/// A touch from elsewhere, as if on the screen.
+/// A touch from elsewhere, as if on the screen, at `x` and `y` in the panel's pixels.
 pub fn remote_touch(phase: touch::Phase, x: i32, y: i32) {
     power::activity();
+    let (x, y) = (scale().to_logical(x), scale().to_logical(y));
     if let Err(e) = send(Msg::Touch(vec![touch::Touch { phase, finger: REMOTE_FINGER, x, y }])) {
         log!("ui: remote touch: {e}");
     }

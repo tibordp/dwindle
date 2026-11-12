@@ -593,6 +593,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_line_that_takes_the_terminal_over_stops_there() {
+        // It types a line on a terminal, which goes into the history.
+        let _one_at_a_time = HISTORY_TESTS.lock().await;
         // From a pipe, the lines after it wait for it to be done.
         let mut s = Session::new(false);
         let reply = s.feed(b"log -f\nhelp\n").await;

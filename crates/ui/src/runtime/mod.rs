@@ -16,7 +16,7 @@ use std::task::{Context, Waker};
 use std::time::Duration;
 
 use crate::compositor::Kind;
-use crate::geom::{Point, Rect};
+use crate::geom::{Point, Rect, Scale};
 use crate::input::{Finger, Key, KeyEvent, KeyState, Purpose, Touch, TouchPhase};
 use crate::surface::Surface;
 use crate::text::Fonts;
@@ -72,6 +72,8 @@ pub struct Ui<O: 'static = ()> {
     shown: Surface,
     /// The one before, painted over for the next.
     spare: Surface,
+    /// From the size laid out at to the frames' pixels.
+    scale: Scale,
     waker: Waker,
 }
 
@@ -107,8 +109,34 @@ impl<O: 'static> Ui<O> {
             // Nothing shown yet: the first frame is all damage.
             shown: Surface::new(width, height, 0x01),
             spare: Surface::new(width, height, theme::PAPER),
+            scale: Scale::ONE,
             waker: Waker::noop().clone(),
         }
+    }
+
+    /// Frames in pixels `scale` from the size laid out at, which stays as it was: for a panel
+    /// that isn't 1072 pixels wide. Damage is in the frames' pixels; everything else, touch
+    /// included, is as laid out.
+    /// The frames are `width` by `height`, which is about the size laid out at, scaled.
+    pub fn set_scale(&mut self, scale: Scale, width: i32, height: i32) {
+        self.scale = scale;
+        self.shown = Surface::new(width, height, 0x01);
+        self.spare = Surface::new(width, height, theme::PAPER);
+        self.dirty = true;
+        self.whole = true;
+    }
+
+    /// The frame, in its pixels.
+    fn frame_bounds(&self) -> Rect {
+        self.shown.bounds()
+    }
+
+    /// A rectangle laid out, in the frame's pixels, with a pixel more each way for edges that
+    /// fall between them.
+    fn in_frame(&self, r: Rect) -> Rect {
+        let pad = if self.scale.is_one() { 0 } else { 1 };
+        let d = self.scale.rect(r);
+        Rect::new(d.x - pad, d.y - pad, d.w + 2 * pad, d.h + 2 * pad)
     }
 
     /// A new root: its props changed. State is kept where the tree still
@@ -442,7 +470,7 @@ impl<O: 'static> Ui<O> {
         {
             self.whole = true;
         }
-        let mut hints = std::mem::take(&mut self.hints);
+        let mut hints: Vec<(Rect, Kind)> = std::mem::take(&mut self.hints).into_iter().map(|(r, k)| (self.in_frame(r), k)).collect();
         let dialog = self.tree.dialog().map(|r| r.offset(0, -self.shift));
         let refresh = if dialog == self.dialog { None } else { dialog.into_iter().chain(self.dialog).reduce(|a, b| a.union(&b)) };
         self.dialog = dialog;
@@ -450,17 +478,19 @@ impl<O: 'static> Ui<O> {
         let turned = page != self.page && self.page.is_some();
         self.page = page;
         let refresh = if turned { Some(Rect::new(0, 0, self.size.w, self.size.h)) } else { refresh };
+        let refresh = refresh.map(|r| self.in_frame(r));
         if refresh.is_none() && !std::mem::take(&mut self.whole) && !hints.is_empty() {
             let damage = self.repaint(&hints);
             return damage;
         }
         // The frame before last becomes the next one.
         let mut frame = std::mem::replace(&mut self.spare, Surface::new(0, 0, 0));
-        if frame.width != self.size.w || frame.height != self.size.h {
-            frame = Surface::new(self.size.w, self.size.h, theme::PAPER);
+        let bounds = self.frame_bounds();
+        if frame.width != bounds.w || frame.height != bounds.h {
+            frame = Surface::new(bounds.w, bounds.h, theme::PAPER);
         }
         {
-            let mut p = frame.painter();
+            let mut p = frame.painter_scaled(self.scale);
             p.fill(theme::PAPER);
             {
                 let mut p = p.child(Rect::new(0, -self.shift, self.size.w, self.size.h));
@@ -542,9 +572,9 @@ impl<O: 'static> Ui<O> {
                 let mut before = Surface::new(area.w, area.h, 0);
                 before.copy_rect(&self.shown, area, Point::default());
                 {
-                    let mut p = self.shown.painter();
-                    let mut p = p.clipped(area);
-                    p.fill_rect(area, theme::PAPER);
+                    let mut p = self.shown.painter_scaled(self.scale);
+                    let mut p = p.clipped_to_surface(area);
+                    p.fill(theme::PAPER);
                     {
                         let mut p = p.child(Rect::new(0, -self.shift, self.size.w, self.size.h));
                         let mut cx = PaintCx { fonts: &mut self.fonts, focus: self.focus, focus_visible: self.focus_visible, marks: Vec::new() };

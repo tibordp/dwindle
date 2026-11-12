@@ -327,6 +327,8 @@ impl Fonts {
             }
         }
         let Fonts { scale, glyphs, curve, .. } = self;
+        // Drawn at the surface's size, for sharp edges there.
+        let size = painter.scale().to_device_f(size);
         let key = GlyphKey { font: face.data.as_ptr() as usize, index: 0, id: u32::from(id), size: size.to_bits(), embolden: bold, skew: 0 };
         let glyph = glyphs.entry(key).or_insert_with(|| {
             let mut scaler = scale.builder(face).size(size).hint(false).build();
@@ -345,11 +347,12 @@ impl Fonts {
                 None => Glyph { left: 0, top: 0, width: 0, coverage: Vec::new() },
             }
         });
-        painter.mask(Point::new(at.x + glyph.left, at.y + cell.baseline - glyph.top), glyph.width, &glyph.coverage, grey);
+        let (x, y) = painter.to_surface_f(at.x as f32, (at.y + cell.baseline) as f32);
+        painter.mask_on_surface(Point::new(x.round() as i32 + glyph.left, y.round() as i32 - glyph.top), glyph.width, &glyph.coverage, grey);
     }
 
-    /// Paints `text` with the top-left of its box at `at`. Baselines and
-    /// glyph positions are rounded to whole pixels.
+    /// Paints `text` with the top-left of its box at `at`. Baselines and glyph positions are
+    /// rounded to the surface's whole pixels.
     pub fn draw(&mut self, painter: &mut Painter, text: &TextLayout, at: Point) {
         let Fonts { scale, glyphs, curve, .. } = self;
         draw_layout(scale, glyphs, curve, painter, &text.layout, at, None);
@@ -394,7 +397,8 @@ fn draw_layout(
                 }
                 let r = run.run();
                 let font = r.font();
-                let size = r.font_size();
+                // Laid out at its size, drawn at the surface's, for sharp edges there.
+                let size = painter.scale().to_device_f(r.font_size());
                 let synthesis = r.synthesis();
                 let data = font.data.data();
                 let Some(face) = FontRef::from_index(data, font.index as usize) else { continue };
@@ -427,9 +431,9 @@ fn draw_layout(
                             None => Glyph { left: 0, top: 0, width: 0, coverage: Vec::new() },
                         }
                     });
-                    let x = at.x + g.x.round() as i32 + glyph.left;
-                    let y = at.y + g.y.round() as i32 - glyph.top;
-                    painter.mask(Point::new(x, y), glyph.width, &glyph.coverage, grey);
+                    let (x, y) = painter.to_surface_f(at.x as f32 + g.x, at.y as f32 + g.y);
+                    let at = Point::new(x.round() as i32 + glyph.left, y.round() as i32 - glyph.top);
+                    painter.mask_on_surface(at, glyph.width, &glyph.coverage, grey);
                 }
             }
         }

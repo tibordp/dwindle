@@ -53,6 +53,8 @@ pub struct WaveformArea {
 /// The E Ink panel.
 pub struct Panel {
     pub framebuffer: &'static str,
+    /// Its width in pixels, upright: things are laid out for 1072 and scaled to this.
+    pub width: i32,
     pub driver: crate::ui::display::Driver,
     /// The panel's and touchscreen's modules, in load order.
     pub modules: &'static [&'static Module],
@@ -134,6 +136,7 @@ pub static PAPERWHITE_3: Board = Board {
     waveform: WaveformArea { device: "/dev/mmcblk0", start: 0x1c4_1000, end: 0x200_0000 },
     panel: Panel {
         framebuffer: "/dev/fb0",
+        width: 1072,
         driver: crate::ui::display::Driver::Wario,
         // Amazon's eink module is loaded only on their kernel, as ours has no use for it.
         modules: &[&modules::EINK, &modules::EPDC, &modules::CYTTSP4_I2C, &modules::CYTTSP4_CORE, &modules::CYTTSP4_MT_B],
@@ -180,6 +183,7 @@ pub static KINDLE_10: Board = Board {
     waveform: WaveformArea { device: "/dev/mmcblk1p2", start: 0, end: 0x40_0000 },
     panel: Panel {
         framebuffer: "/dev/fb0",
+        width: 600,
         driver: crate::ui::display::Driver::Rex,
         // The panel's driver is loaded already, by Amazon's initramfs.
         modules: &[&modules::CYTTSP5, &modules::CYTTSP5_I2C],

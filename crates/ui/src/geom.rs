@@ -112,9 +112,104 @@ impl Rect {
     }
 }
 
+/// From the units things are laid out in to the panel's pixels: layouts and touch are in
+/// pixels of a 300 ppi screen 1072 wide on every panel, and this maps them to the
+/// panel's. A ratio of whole numbers, so that positions land on the same pixels every time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Scale {
+    /// Panel pixels for every `den` laid out.
+    num: i64,
+    den: i64,
+}
+
+impl Scale {
+    pub const ONE: Scale = Scale { num: 1, den: 1 };
+    /// How wide every screen is laid out.
+    pub const LAID_OUT_WIDTH: i32 = 1072;
+
+    /// For a panel `width` pixels wide.
+    pub fn for_width(width: i32) -> Scale {
+        if width == Self::LAID_OUT_WIDTH || width <= 0 {
+            return Scale::ONE;
+        }
+        Scale { num: i64::from(width), den: i64::from(Self::LAID_OUT_WIDTH) }
+    }
+
+    pub const fn is_one(&self) -> bool {
+        self.num == self.den
+    }
+
+    /// A position laid out, on the panel: rounded to the nearest pixel edge.
+    pub fn to_device(&self, v: i32) -> i32 {
+        if self.is_one() {
+            return v;
+        }
+        (i64::from(v) * self.num + self.den / 2).div_euclid(self.den) as i32
+    }
+
+    /// The same, for a fraction of a pixel.
+    pub fn to_device_f(&self, v: f32) -> f32 {
+        v * self.num as f32 / self.den as f32
+    }
+
+    /// A position on the panel, as laid out.
+    pub fn to_logical(&self, v: i32) -> i32 {
+        if self.is_one() {
+            return v;
+        }
+        (i64::from(v) * self.den + self.num / 2).div_euclid(self.num) as i32
+    }
+
+    /// A thickness or a radius: never thinner than a pixel unless it was nothing.
+    pub fn length(&self, v: i32) -> i32 {
+        if self.is_one() || v <= 0 {
+            return v;
+        }
+        self.to_device(v).max(1)
+    }
+
+    /// A rectangle laid out, on the panel, by its edges, so that rectangles that meet laid out
+    /// meet on the panel, with no gap or overlap.
+    pub fn rect(&self, r: Rect) -> Rect {
+        Rect::from_corners(self.to_device(r.x), self.to_device(r.y), self.to_device(r.right()), self.to_device(r.bottom()))
+    }
+
+    /// A rectangle on the panel, as laid out, out to whole pixels so that it covers all of it.
+    pub fn rect_to_logical(&self, r: Rect) -> Rect {
+        if self.is_one() {
+            return r;
+        }
+        let down = |v: i32| (i64::from(v) * self.den).div_euclid(self.num) as i32;
+        let up = |v: i32| (i64::from(v) * self.den + self.num - 1).div_euclid(self.num) as i32;
+        Rect::from_corners(down(r.x), down(r.y), up(r.right()), up(r.bottom()))
+    }
+
+    /// The size laid out for a panel this size: no larger than the panel holds.
+    pub fn logical_size(&self, w: i32, h: i32) -> (i32, i32) {
+        if self.is_one() {
+            return (w, h);
+        }
+        let down = |v: i32| (i64::from(v) * self.den).div_euclid(self.num) as i32;
+        (down(w), down(h))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_smaller_panel_takes_rectangles_that_meet_to_ones_that_meet() {
+        let s = Scale::for_width(600);
+        let (a, b) = (Rect::new(0, 0, 33, 10), Rect::new(33, 0, 41, 10));
+        assert_eq!(s.rect(a).right(), s.rect(b).x);
+        assert_eq!(s.logical_size(600, 800), (1072, 1429));
+        assert_eq!(s.rect(Rect::new(0, 0, 1072, 1429)), Rect::new(0, 0, 600, 800));
+        assert!(s.rect_to_logical(Rect::new(10, 10, 1, 1)).w >= 1);
+        assert!(s.rect(s.rect_to_logical(Rect::new(10, 10, 3, 3))).covers(&Rect::new(10, 10, 3, 3)));
+        assert_eq!((s.length(2), s.length(3), s.length(6), s.length(0)), (1, 2, 3, 0));
+        assert_eq!(Scale::for_width(1072), Scale::ONE);
+    }
 
     #[test]
     fn overlap_and_bounds() {

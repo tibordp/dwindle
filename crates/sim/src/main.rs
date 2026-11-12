@@ -7,6 +7,9 @@
 //! `dwindle-sim --script DIR` runs a fixed sequence of input on a fake
 //! clock instead, saving the panel's picture at a few moments as PGM
 //! files in DIR.
+//!
+//! `DWINDLE_SIM_PANEL=600x800` makes the panel that size, as the Kindle basic 10th generation's
+//! is: everything's laid out as for 1072 wide, and scaled to it.
 
 mod demo;
 mod panel;
@@ -16,7 +19,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use dwindle_ui::compositor::{Compositor, Kind, LayerId, SharedSurface};
-use dwindle_ui::geom::{Point, Rect};
+use dwindle_ui::geom::{Point, Rect, Scale};
 use dwindle_ui::input::{Key as UiKey, KeyEvent, Modifiers, Purpose, Touch, TouchPhase};
 use dwindle_ui::keyboard::{self, Typed};
 use dwindle_ui::runtime::Ui;
@@ -26,6 +29,17 @@ use self::panel::{SimPanel, colour, halved};
 
 const WIDTH: i32 = 1072;
 const HEIGHT: i32 = 1448;
+
+/// The panel's size, from `DWINDLE_SIM_PANEL`, or the Paperwhite 3's.
+fn panel_size() -> (i32, i32) {
+    std::env::var("DWINDLE_SIM_PANEL")
+        .ok()
+        .and_then(|v| {
+            let (w, h) = v.split_once('x')?;
+            Some((w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or((WIDTH, HEIGHT))
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -46,7 +60,15 @@ struct Shown<O: 'static> {
 impl<O: 'static> Shown<O> {
     fn new(c: &mut Compositor<SimPanel>, root: dwindle_ui::widget::Element<O>, area: Rect, z: i32) -> Shown<O> {
         let (layer, surface) = c.add_layer(area, z);
-        Shown { ui: Ui::new(root, area.w, area.h), layer, area, surface }
+        let mut ui = Ui::new(root, area.w, area.h);
+        if !c.scale().is_one() {
+            let (w, h) = {
+                let s = surface.lock().unwrap();
+                (s.width, s.height)
+            };
+            ui.set_scale(c.scale(), w, h);
+        }
+        Shown { ui, layer, area, surface }
     }
 
     /// Renders the changed regions into the layer and presents them.
@@ -81,10 +103,11 @@ struct Screen {
 
 impl Screen {
     fn new() -> Screen {
-        let mut c = Compositor::new(SimPanel::new(WIDTH, HEIGHT));
+        let (w, h) = panel_size();
+        let mut c = Compositor::with_scale(SimPanel::new(w, h), Scale::for_width(w));
         let screen = c.screen();
         let mut app = Shown::new(&mut c, demo::app(), screen, 0);
-        let area = Rect::new(0, HEIGHT - keyboard::HEIGHT, WIDTH, keyboard::HEIGHT);
+        let area = Rect::new(0, screen.h - keyboard::HEIGHT, screen.w, keyboard::HEIGHT);
         let keyboard = Shown::new(&mut c, keyboard::keyboard(Purpose::Text), area, 50);
         app.present(&mut c);
         c.set_visible(app.layer, true, Kind::Full);

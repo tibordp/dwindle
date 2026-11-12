@@ -32,7 +32,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use crate::geom::{Point, Rect};
+use crate::geom::{Point, Rect, Scale};
 use crate::surface::Surface;
 
 /// How long rough regions wait for quiet before their cleanup.
@@ -106,8 +106,10 @@ fn lock(s: &SharedSurface) -> MutexGuard<'_, Surface> {
 struct Layer {
     id: LayerId,
     z: i32,
-    /// On screen.
+    /// On screen, in the panel's pixels.
     area: Rect,
+    /// On screen, as laid out: see [`Compositor::with_scale`].
+    laid_out: Rect,
     surface: SharedSurface,
     visible: bool,
     /// Painted sideways: see [`Compositor::add_landscape_layer`].
@@ -131,7 +133,9 @@ struct Waiting {
 
 pub struct Compositor<P: Panel> {
     panel: P,
+    /// In the panel's pixels.
     screen: Rect,
+    scale: Scale,
     /// Bottom first.
     layers: Vec<Layer>,
     next_id: LayerId,
@@ -195,13 +199,22 @@ fn from_landscape(rect: Rect, height: i32) -> Rect {
 }
 
 impl<P: Panel> Compositor<P> {
-    pub fn new(mut panel: P) -> Compositor<P> {
+    pub fn new(panel: P) -> Compositor<P> {
+        Self::with_scale(panel, Scale::ONE)
+    }
+
+    /// One whose layers are laid out at a size other than the panel's, which `scale` takes
+    /// to the panel's pixels. Everything the compositor's asked to do is as laid out (areas,
+    /// heights, the points touches are at, [`Self::screen`]) but for damage, which is in the
+    /// layers' surfaces' pixels, as the surfaces are the panel's size.
+    pub fn with_scale(mut panel: P, scale: Scale) -> Compositor<P> {
         let screen = panel.framebuffer().bounds();
         let tiles_x = (screen.w + TILE - 1) / TILE;
         let tiles_y = (screen.h + TILE - 1) / TILE;
         Compositor {
             panel,
             screen,
+            scale,
             layers: Vec::new(),
             next_id: 1,
             pending: Vec::new(),
@@ -220,18 +233,25 @@ impl<P: Panel> Compositor<P> {
         &mut self.panel
     }
 
+    /// The screen, as laid out.
     pub fn screen(&self) -> Rect {
-        self.screen
+        let (w, h) = self.scale.logical_size(self.screen.w, self.screen.h);
+        Rect::new(0, 0, w, h)
+    }
+
+    pub fn scale(&self) -> Scale {
+        self.scale
     }
 
     /// A hidden layer covering `area`, stacked by `z` (higher is on top),
-    /// and the surface its owner paints into.
+    /// and the surface its owner paints into, in the panel's pixels.
     pub fn add_layer(&mut self, area: Rect, z: i32) -> (LayerId, SharedSurface) {
         let id = self.next_id;
         self.next_id += 1;
-        let surface = Arc::new(Mutex::new(Surface::new(area.w, area.h, 255)));
+        let on_panel = self.scale.rect(area);
+        let surface = Arc::new(Mutex::new(Surface::new(on_panel.w, on_panel.h, 255)));
         let at = self.layers.partition_point(|l| l.z <= z);
-        self.layers.insert(at, Layer { id, z, area, surface: surface.clone(), visible: false, landscape: false });
+        self.layers.insert(at, Layer { id, z, area: on_panel, laid_out: area, surface: surface.clone(), visible: false, landscape: false });
         (id, surface)
     }
 
@@ -240,7 +260,7 @@ impl<P: Panel> Compositor<P> {
     /// screen is tall, and its painting and touches are turned on the way
     /// through.
     pub fn add_landscape_layer(&mut self, z: i32) -> (LayerId, SharedSurface) {
-        let (id, _) = self.add_layer(self.screen, z);
+        let (id, _) = self.add_layer(self.screen(), z);
         let surface = Arc::new(Mutex::new(Surface::new(self.screen.h, self.screen.w, 255)));
         let layer = self.layers.iter_mut().find(|l| l.id == id).expect("just added");
         layer.surface = surface.clone();
@@ -275,8 +295,10 @@ impl<P: Panel> Compositor<P> {
     /// one whose tree is shorter at some times than others. The area the change uncovers or
     /// covers is refreshed.
     pub fn set_height(&mut self, id: LayerId, height: i32, kind: Kind) {
+        let scale = self.scale;
         let Some(layer) = self.layers.iter_mut().find(|l| l.id == id && !l.landscape) else { return };
-        let height = height.clamp(0, lock(&layer.surface).height);
+        layer.laid_out.h = height.max(0);
+        let height = (scale.to_device(layer.laid_out.bottom()) - layer.area.y).clamp(0, lock(&layer.surface).height);
         if layer.area.h == height {
             return;
         }
@@ -296,9 +318,9 @@ impl<P: Panel> Compositor<P> {
         self.focused
     }
 
-    /// The topmost visible layer under `p`, and `p` in its coordinates.
+    /// The topmost visible layer under `p`, and `p` in its coordinates, as laid out.
     pub fn route(&self, p: Point) -> Option<(LayerId, Point)> {
-        self.layers.iter().rev().find(|l| l.visible && l.area.contains(p)).map(|l| (l.id, self.in_layer(l, p)))
+        self.layers.iter().rev().find(|l| l.visible && l.laid_out.contains(p)).map(|l| (l.id, self.in_layer(l, p)))
     }
 
     /// `p` in a layer's coordinates, if there's such a layer.
@@ -308,14 +330,14 @@ impl<P: Panel> Compositor<P> {
 
     fn in_layer(&self, layer: &Layer, p: Point) -> Point {
         if layer.landscape {
-            Point::new(self.screen.h - 1 - p.y, p.x)
+            Point::new(self.screen().h - 1 - p.y, p.x)
         } else {
-            Point::new(p.x - layer.area.x, p.y - layer.area.y)
+            Point::new(p.x - layer.laid_out.x, p.y - layer.laid_out.y)
         }
     }
 
-    /// A layer painted `damage` (in its own coordinates): the visible part
-    /// goes to the panel at the next commit.
+    /// A layer painted `damage` (in its surface's pixels): the visible part goes to the panel
+    /// at the next commit.
     pub fn present(&mut self, id: LayerId, damage: &[Rect], kind: Kind) {
         let Some(layer) = self.layers.iter().find(|l| l.id == id) else { return };
         let (area, landscape) = (layer.area, layer.landscape);

@@ -623,6 +623,29 @@ touches in the top 80 px are held back a moment in case they're the system sheet
   scrolling that follows the finger: moving the whole view live is a
   stream of fast updates the panel can't keep up with.
 
+## Panels of other sizes
+
+Everything is laid out in pixels of a 300 ppi screen 1072 wide: the theme, the widgets, the
+apps, touch, and the host's layers. A panel with other pixels, like the Kindle basic 10th
+generation's 600×800 at 167 ppi, gets a `Scale` (`dwindle_ui::geom`), the panel's width over
+1072, from the board's panel width:
+
+- **The painter** takes laid-out coordinates and draws in the surface's pixels. Rectangles map
+  by their edges, so ones that meet still meet; thicknesses and radii are scaled, at least a
+  pixel; `fill_dots` keeps its spacing in the surface's pixels, as it's a texture.
+- **Text and icons** are laid out at their size and drawn at the scaled size, so glyphs are
+  rasterised for the panel's pixels rather than shrunk.
+- **Pictures**, like the sketchpad's drawing and the browser's images, are resampled as they're
+  painted, each pixel from the same span of the picture however much is being painted.
+- **The runtime** lays out at the laid-out size and paints frames the size of its layer's
+  surface (`Ui::set_scale`); damage is in the frames' pixels.
+- **The compositor** (`Compositor::with_scale`) takes layer areas, heights and touch points as
+  laid out and keeps each layer's surface in the panel's pixels. `screen()` is laid out.
+- **Touch** is mapped to the laid-out screen; remote touches, from VNC and `screen tap`, are in
+  the panel's pixels and mapped back.
+
+Screenshots and VNC show the panel's pixels.
+
 ## Drawing
 
 - Our own rasterizer.
@@ -743,6 +766,7 @@ system's own layers come sideways over one, as they do on the device held that w
 ## The simulator and tests
 
 - **The simulator** is a Mac window showing the 1072×1448 screen, scaled.
+  `DWINDLE_SIM_PANEL=600x800` gives it the Kindle basic 10th generation's panel instead.
   The mouse is one finger, and a modifier key adds a second. The Mac's
   keyboard types too; Ctrl-K says whether it counts as a hardware keyboard,
   which keeps the on-screen one away.
