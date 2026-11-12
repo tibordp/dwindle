@@ -115,6 +115,18 @@ pub enum Leds {
 pub struct Usb {
     /// Cable detection, the host controller and the device controller, in load order.
     pub stack: &'static [&'static Module],
+    /// Loaded before any gadget, in load order, and left loaded: the composite framework and
+    /// the functions the gadgets are made of, where they're modules of their own.
+    pub gadget_needs: &'static [&'static Module],
+    /// The network gadget, CDC ECM.
+    pub network: &'static Module,
+    /// The drive gadget, and its parameters besides its file: the ids a Mac's eject needs to
+    /// reach the driver.
+    pub drive: (&'static Module, &'static str),
+    /// The serial gadget, with its parameters, where the kernel has one.
+    pub serial: Option<(&'static Module, &'static str)>,
+    /// GadgetFS, for HID, where it's been made to work.
+    pub gadgetfs: Option<&'static Module>,
     /// The drive's backing file, in sysfs, while the drive gadget is loaded.
     pub drive_backing: &'static str,
     /// The controller's file under GadgetFS, named as its driver calls itself.
@@ -164,6 +176,12 @@ pub static PAPERWHITE_3: Board = Board {
         // `fsl_otg_arc` handles cable detection; without `ehci_hcd` registered first the UDC
         // binds but never connects to the bus.
         stack: &[&modules::FSL_OTG_ARC, &modules::EHCI_HCD, &modules::ARCOTG_UDC],
+        gadget_needs: &[],
+        network: &modules::G_ETHER,
+        // As stock loads it.
+        drive: (&modules::G_FILE_STORAGE, "removable=1 vendor=0x1949 product=0x0004 release=0x0100"),
+        serial: Some((&modules::G_SERIAL, "use_acm=1 iProduct=dwindle")),
+        gadgetfs: Some(&modules::GADGETFS),
         drive_backing: "/sys/devices/platform/fsl-usb2-udc/gadget/gadget-lun0/file",
         gadgetfs_controller: "/dev/gadget/fsl-usb2-udc",
     },
@@ -178,7 +196,7 @@ pub static PAPERWHITE_3: Board = Board {
 };
 
 /// The Kindle basic 10th generation (2019), Lab126's "Rex" board, an i.MX6SLL, on Amazon's
-/// firmware 5.18.1.1.1. USB isn't described yet.
+/// firmware 5.18.1.1.1.
 pub static KINDLE_10: Board = Board {
     name: "Kindle basic 10th generation",
     amazons_kernel: "4.1.15-lab126",
@@ -211,7 +229,26 @@ pub static KINDLE_10: Board = Board {
         leds: Leds::Classes { green: "/sys/class/leds/green", amber: "/sys/class/leds/amber", level: 30 },
         backlight: "/sys/class/backlight/bl",
     },
-    usb: Usb { stack: &[], drive_backing: "", gadgetfs_controller: "" },
+    usb: Usb {
+        // The ChipIdea controller is built into the kernel, and so is its cable detection.
+        stack: &[],
+        gadget_needs: &[
+            &modules::CONFIGFS,
+            &modules::LIBCOMPOSITE,
+            &modules::U_ETHER,
+            &modules::USB_F_ECM,
+            &modules::USB_F_RNDIS,
+            &modules::USB_F_MASS_STORAGE,
+        ],
+        network: &modules::G_ETHER_LEGACY,
+        // With the ids Amazon's initramfs gives it.
+        drive: (&modules::G_MASS_STORAGE, "removable=1 idVendor=0x1949 idProduct=0x0004"),
+        // The kernel has no g_serial, and GadgetFS hasn't been tried on this controller.
+        serial: None,
+        gadgetfs: None,
+        drive_backing: "/sys/devices/soc0/soc/2100000.aips-bus/2184000.usb/ci_hdrc.0/gadget/lun0/file",
+        gadgetfs_controller: "",
+    },
     wifi: Wifi {
         // As stock loads it, with the NVRAM for Wi-Fi-only boards. The driver reads both files
         // itself.

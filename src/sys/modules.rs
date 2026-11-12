@@ -185,6 +185,16 @@ pub const CYTTSP4_MT_B: Module = stock!("cyttsp4_mt_b", "kernel/drivers/input/to
 // loaded the panel's driver already, with its waveform.
 pub const CYTTSP5: Module = amazons_only!("cyttsp5", "kernel/drivers/input/touchscreen/cyttsp5.ko");
 pub const CYTTSP5_I2C: Module = amazons_only!("cyttsp5_i2c", "kernel/drivers/input/touchscreen/cyttsp5_i2c.ko");
+// Its USB gadgets: the legacy ones look their functions up through the kernel's module loader,
+// which is switched off, so the functions are loaded first. The ChipIdea controller is built in.
+pub const CONFIGFS: Module = amazons_only!("configfs", "kernel/fs/configfs/configfs.ko");
+pub const LIBCOMPOSITE: Module = amazons_only!("libcomposite", "kernel/drivers/usb/gadget/libcomposite.ko");
+pub const U_ETHER: Module = amazons_only!("u_ether", "kernel/drivers/usb/gadget/function/u_ether.ko");
+pub const USB_F_ECM: Module = amazons_only!("usb_f_ecm", "kernel/drivers/usb/gadget/function/usb_f_ecm.ko");
+pub const USB_F_RNDIS: Module = amazons_only!("usb_f_rndis", "kernel/drivers/usb/gadget/function/usb_f_rndis.ko");
+pub const USB_F_MASS_STORAGE: Module = amazons_only!("usb_f_mass_storage", "kernel/drivers/usb/gadget/function/usb_f_mass_storage.ko");
+pub const G_ETHER_LEGACY: Module = amazons_only!("g_ether", "kernel/drivers/usb/gadget/legacy/g_ether.ko");
+pub const G_MASS_STORAGE: Module = amazons_only!("g_mass_storage", "kernel/drivers/usb/gadget/legacy/g_mass_storage.ko");
 /// Its Wi-Fi, a Broadcom 4343W; cfg80211 is built into the kernel.
 pub const BCMDHD: Module = amazons_only!("bcmdhd", "kernel/drivers/net/wireless/bcmdhd/bcmdhd.ko");
 

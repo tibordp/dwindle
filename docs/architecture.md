@@ -725,10 +725,14 @@ changing means unloading one and loading another:
 | Mode | Is | |
 |---|---|---|
 | Network | `g_ether`: CDC ECM, with its own DHCP server | the Kindle's `192.168.15.244`, the host's `.201` |
-| Drive | `g_file_storage` on p4 | the store is unmounted first; ejecting brings it back |
-| Serial | `g_serial` | the shell on `/dev/ttyGS0`, with no login: getting here takes the screen or a shell |
+| Drive | `g_file_storage` on p4 (`g_mass_storage` on the Kindle basic 10th generation) | the store is unmounted first; ejecting brings it back |
+| Serial | `g_serial` | the shell on `/dev/ttyGS0`, with no login: getting here takes the screen or a shell; not on the Kindle basic 10th generation yet, whose kernel has no `g_serial` |
 | Charge | nothing | |
-| Hid | GadgetFS, with a mouse written in `usb/mouse.rs` | borrowed by Trackpad, never chosen; needs a patched module on `/var/local` |
+| Hid | GadgetFS, with a mouse written in `usb/mouse.rs` | borrowed by Trackpad, never chosen; needs a patched module on `/var/local`; not on the Kindle basic 10th generation yet |
+
+The gadgets are each board's (`board::Usb`): on the Kindle basic 10th generation's 4.1 they look
+their functions up through the kernel's module loader, which dwindle switches off, so the
+composite framework and the functions are loaded first, and stay loaded.
 
 `usb::state` is a key: plugged in or not, the chosen mode, ejected or not. `usb::follow`, as a
 keyed service, brings the port to that state. A chosen mode is the setting `/usb/mode`;

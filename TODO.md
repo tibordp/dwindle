@@ -171,8 +171,11 @@ our own kernel comes by kexec, as on the PW3. p3 `keys`, p6 `miscdata` and p7 `s
 - **The screen's size:** scaled in the toolkit (`docs/ui.md`, "Panels of other sizes"). Still to
   look at on the panel itself: the games' pixel-exact boards, the dots of `fill_dots`, and
   whether text wants hinting at 167 ppi.
-- **USB:** the ChipIdea `ci_hdrc` driver in place of `arcotg_udc`, with configfs and
-  FunctionFS available. `src/sys/udc.rs` and the GadgetFS patch were written for arcotg.
+- **USB:** network and drive mode work. Serial needs another way: the kernel has no
+  `g_serial`, only `usb_f_acm` and `usb_f_serial` for a gadget made through configfs, or a
+  `g_serial.ko` built against Amazon's kernel. Trackpad's HID needs GadgetFS on the ChipIdea
+  controller tried (Amazon's `legacy/gadgetfs.ko`; our patch was for arcotg's ep0), and
+  `src/sys/udc.rs` reads arcotg's registers.
 - **Our kernel:** a full build of 4.1.15 for its `Module.symvers` (MODVERSIONS), IPv6, TUN,
   the gadget changes. Amazon's source leaves out `mxc_epdc_fb_lab126.c`, which the panel
   driver includes under `CONFIG_LAB126`, so the panel driver doesn't build from it: our kernel
@@ -185,6 +188,5 @@ our own kernel comes by kexec, as on the PW3. p3 `keys`, p6 `miscdata` and p7 `s
 1. Main on Amazon's kernel, tried for one boot through the shim, with
    `/sbin/dwindle.recovery` a link to Amazon's own init script (kept as `/sbin/init.orig`) so
    that any boot that isn't armed goes back to Amazon's system until recovery is ported.
-2. USB: the gadget modules sit under `legacy/` with `libcomposite` and `usb_f_*` to load first,
-   and the product id is `0x0324`.
+2. USB's serial and HID modes.
 3. Our kernel by kexec, then recovery and its slot.

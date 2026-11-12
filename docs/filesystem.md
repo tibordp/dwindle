@@ -84,7 +84,12 @@ the binary.
   `kernel/drivers/usb/gadget/g_ether.ko`,
   `kernel/drivers/usb/gadget/g_file_storage.ko` or
   `kernel/drivers/usb/gadget/g_serial.ko`, which makes `/dev/ttyGS0` for the shell
-  (unloaded and reloaded around a sleep on USB power, and to change between them).
+  (unloaded and reloaded around a sleep on USB power, and to change between them). On the
+  Kindle basic 10th generation the controller is built in, and the gadgets are
+  `kernel/drivers/usb/gadget/legacy/g_ether.ko` or `g_mass_storage.ko`, after
+  `kernel/fs/configfs/configfs.ko`, `kernel/drivers/usb/gadget/libcomposite.ko` and the
+  functions they're made of in `kernel/drivers/usb/gadget/function/`: `u_ether`,
+  `usb_f_ecm`, `usb_f_rndis` and `usb_f_mass_storage`, which stay loaded.
 - Display and touch: `extra/mxc_epdc_eink.ko`, on Amazon's kernel only, whose panel driver
   needs it,
   `kernel/drivers/video/mxc/mxc_epdc_fb.ko`,

@@ -48,9 +48,6 @@ fn drive_backing() -> &'static str {
     crate::board::get().usb.drive_backing
 }
 
-/// As stock loads it. A Mac's eject doesn't reach the driver without these ids.
-const DRIVE_PARAMS: &str = "removable=1 vendor=0x1949 product=0x0004 release=0x0100";
-const SERIAL_PARAMS: &str = "use_acm=1 iProduct=dwindle";
 const BLKFLSBUF: libc::c_ulong = 0x1261;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,20 +76,35 @@ impl Mode {
         }
     }
 
+    /// The gadget module, with its parameters, or `None` for none: charging, or a mode this
+    /// board doesn't have ([`Mode::available`]).
     fn gadget(self) -> Option<(&'static Module, String)> {
+        let usb = &crate::board::get().usb;
+        let (drive, drive_params) = usb.drive;
         match self {
-            Mode::Network => Some((&modules::G_ETHER, net::gadget_params())),
+            Mode::Network => Some((usb.network, net::gadget_params())),
             // With the store mounted here, it's a drive with nothing in it: an ejected one.
-            Mode::Drive if store::path().is_some() => Some((&modules::G_FILE_STORAGE, DRIVE_PARAMS.to_owned())),
-            Mode::Drive => Some((&modules::G_FILE_STORAGE, format!("file={} {DRIVE_PARAMS}", drive()))),
-            Mode::Serial => Some((&modules::G_SERIAL, SERIAL_PARAMS.to_owned())),
+            Mode::Drive if store::path().is_some() => Some((drive, drive_params.to_owned())),
+            Mode::Drive => Some((drive, format!("file={} {drive_params}", self::drive()))),
+            Mode::Serial => usb.serial.map(|(module, params)| (module, params.to_owned())),
             Mode::Charge => None,
             #[cfg(feature = "apps")]
-            Mode::Hid => Some((&modules::GADGETFS, String::new())),
+            Mode::Hid => usb.gadgetfs.map(|module| (module, String::new())),
             // Only an app can borrow the port, and recovery has none of those.
             #[cfg(not(feature = "apps"))]
             Mode::Hid => None,
         }
+    }
+
+    /// Why the board doesn't have this mode, if it doesn't.
+    pub fn unavailable(self) -> Option<String> {
+        let usb = &crate::board::get().usb;
+        let missing = match self {
+            Mode::Serial => usb.serial.is_none(),
+            Mode::Hid => usb.gadgetfs.is_none(),
+            Mode::Network | Mode::Drive | Mode::Charge => false,
+        };
+        missing.then(|| format!("{self} isn't available on the {} yet", crate::board::get().name))
     }
 
     /// Whether there's someone on the other end who'd notice it sleeping: that'd pull a
@@ -152,14 +164,19 @@ fn port() -> std::sync::MutexGuard<'static, Port> {
 /// stack is logged and carried on from, as only the gadget can tell whether it's
 /// working.
 fn load(mode: Mode) -> io::Result<()> {
-    let stack = if mode.gadget().is_some() { stack() } else { &stack()[..stack().len().min(1)] };
-    for module in stack {
+    if let Some(why) = mode.unavailable() {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, why));
+    }
+    let gadget = mode.gadget();
+    let stack = if gadget.is_some() { stack() } else { &stack()[..stack().len().min(1)] };
+    let needs = if gadget.is_some() { crate::board::get().usb.gadget_needs } else { &[] };
+    for module in stack.iter().chain(needs) {
         match modules::load(module, "") {
             Ok(()) => log!("module {}: loaded", module.name),
             Err(e) => log!("module {e}"),
         }
     }
-    if let Some((module, params)) = mode.gadget() {
+    if let Some((module, params)) = gadget {
         modules::load(module, &params)?;
         log!("module {}: loaded", module.name);
     }
