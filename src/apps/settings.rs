@@ -180,7 +180,16 @@ enum Page {
 struct Found {
     ssid: String,
     signal: Option<i32>,
-    usable: bool,
+    /// WPA2-PSK with CCMP, joined with a passphrase.
+    wpa2: bool,
+    /// No privacy at all, joined with none.
+    open: bool,
+}
+
+impl Found {
+    fn usable(&self) -> bool {
+        self.wpa2 || self.open
+    }
 }
 
 fn found(bss: Vec<Bss>) -> Vec<Found> {
@@ -190,13 +199,15 @@ fn found(bss: Vec<Bss>) -> Vec<Found> {
         if ssid.is_empty() {
             continue;
         }
-        let usable = b.ie(48).and_then(Rsn::parse).is_some_and(|r| r.supported());
+        let wpa2 = b.ie(48).and_then(Rsn::parse).is_some_and(|r| r.supported());
+        let open = !b.privacy();
         match out.iter_mut().find(|f| f.ssid == ssid) {
             Some(f) => {
-                f.usable |= usable;
+                f.wpa2 |= wpa2;
+                f.open |= open;
                 f.signal = f.signal.max(b.signal_dbm);
             }
-            None => out.push(Found { ssid, signal: b.signal_dbm, usable }),
+            None => out.push(Found { ssid, signal: b.signal_dbm, wpa2, open }),
         }
     }
     out.sort_by_key(|f| std::cmp::Reverse(f.signal));
@@ -256,6 +267,8 @@ enum Msg {
     Input(String),
     ShowPassphrase(bool),
     Join(String),
+    /// An open network, with no passphrase.
+    JoinOpen(String),
     Joined(Result<(), String>),
     AskForget(String),
     Forget(String),
@@ -364,20 +377,8 @@ impl Component for Settings {
             }
             Msg::Input(text) => s.input = text,
             Msg::ShowPassphrase(show) => s.show_passphrase = show,
-            Msg::Join(ssid) => {
-                // Back to the list, which says how joining goes, from its page too.
-                s.stack.retain(|p| !matches!(p, Page::Join(_) | Page::Network(_)));
-                s.joining = true;
-                let passphrase = std::mem::take(&mut s.input);
-                return Update::task(Task::future(async move {
-                    // Deriving the key takes its time.
-                    let joined = tokio::task::spawn_blocking(move || wifi::join(ssid.as_bytes(), passphrase.as_bytes())).await;
-                    Msg::Joined(match joined {
-                        Ok(result) => result.map_err(|e| e.to_string()),
-                        Err(e) => Err(e.to_string()),
-                    })
-                }));
-            }
+            Msg::Join(ssid) => return join(s, ssid, false),
+            Msg::JoinOpen(ssid) => return join(s, ssid, true),
             Msg::Joined(result) => {
                 s.joining = false;
                 if let Err(e) = result {
@@ -932,13 +933,14 @@ fn wifi_page(s: &State) -> Element<Msg> {
         .map(|f| {
             let known = remembered.contains(&f.ssid);
             let signal = wifi::nl80211::signal(f.signal);
-            let detail = match (f.usable, known) {
+            let detail = match (f.usable(), known) {
                 (false, _) => format!("{signal} dBm, not WPA2: can't join"),
                 (true, true) => format!("{signal} dBm, {}", remembered_detail(&f.ssid)),
+                (true, false) if !f.wpa2 => format!("{signal} dBm, open"),
                 (true, false) => format!("{signal} dBm"),
             };
-            let item = list_item(f.ssid.clone()).icon(Icon::Wifi { on: f.usable, connected: true }).detail(detail);
-            let item = match (known, f.usable) {
+            let item = list_item(f.ssid.clone()).icon(Icon::Wifi { on: f.usable(), connected: true }).detail(detail);
+            let item = match (known, f.usable()) {
                 (true, _) => item.on_press(Msg::Open(Page::Network(f.ssid.clone()))),
                 (false, true) => item.on_press(Msg::Open(Page::Join(f.ssid.clone()))),
                 (false, false) => item,
@@ -1008,7 +1010,32 @@ fn network_page(ssid: &str) -> Element<Msg> {
     .into()
 }
 
+/// Joins `ssid`, with the passphrase typed, or none if it's `open`.
+fn join(s: &mut State, ssid: String, open: bool) -> Update<Msg, Request> {
+    // Back to the list, which says how joining goes, from its page too.
+    s.stack.retain(|p| !matches!(p, Page::Join(_) | Page::Network(_)));
+    s.joining = true;
+    let typed = std::mem::take(&mut s.input);
+    let passphrase = if open { String::new() } else { typed };
+    Update::task(Task::future(async move {
+        // Deriving the key takes its time.
+        let joined = tokio::task::spawn_blocking(move || wifi::join(ssid.as_bytes(), passphrase.as_bytes())).await;
+        Msg::Joined(match joined {
+            Ok(result) => result.map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        })
+    }))
+}
+
 fn join_page(s: &State, ssid: &str) -> Element<Msg> {
+    if s.found.iter().any(|f| f.ssid == ssid && f.open && !f.wpa2) {
+        return column([
+            text("An open network: anyone nearby can read the data sent over it. The network is only saved once the Dwindle has joined it.").into(),
+            button("Join").primary().on_press(Msg::JoinOpen(ssid.to_owned())).into(),
+        ])
+        .spacing(theme::SPACE_M)
+        .into();
+    }
     column([
         text("The network is only saved once the Dwindle has joined it.").into(),
         secret_input(s, "Passphrase", Some(Msg::Join(ssid.to_owned()))),
@@ -1158,7 +1185,7 @@ mod tests {
             tx.set_at(&keys::WIFI_PMK, &[&away], Some([2; 32]));
         })
         .unwrap();
-        let found = |ssid: &str, signal| Found { ssid: ssid.into(), signal: Some(signal), usable: true };
+        let found = |ssid: &str, signal| Found { ssid: ssid.into(), signal: Some(signal), wpa2: true, open: false };
         save("wifi", State { stack: vec![Page::Wifi], found: vec![found("Home", -48), found("Neighbours", -60)], ..State::default() });
         settings::write(|tx| {
             tx.set_at(&keys::WIFI_ADDRESS, &[&home], Some(settings::StaticAddress { ip: [192, 168, 0, 64].into(), prefix: 24 }));

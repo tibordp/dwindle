@@ -300,6 +300,19 @@ impl Nl80211 {
         Ok(())
     }
 
+    /// Associates with `bss`, an open network: no privacy and no keys, so the link is up as
+    /// soon as the association is.
+    pub fn connect_open(&mut self, ifindex: u32, bss: &Bss) -> io::Result<()> {
+        let attrs = Attrs::new()
+            .u32(ATTR_IFINDEX, ifindex)
+            .bytes(ATTR_SSID, &bss.ssid())
+            .bytes(ATTR_MAC, &bss.bssid)
+            .u32(ATTR_WIPHY_FREQ, bss.freq)
+            .u32(ATTR_AUTH_TYPE, AUTHTYPE_OPEN_SYSTEM);
+        self.request(CMD_CONNECT, false, attrs)?;
+        Ok(())
+    }
+
     pub fn disconnect(&mut self, ifindex: u32, reason: u16) -> io::Result<()> {
         self.request(CMD_DISCONNECT, false, Attrs::new().u32(ATTR_IFINDEX, ifindex).u16(ATTR_REASON_CODE, reason))?;
         Ok(())

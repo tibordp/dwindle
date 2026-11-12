@@ -28,6 +28,8 @@ pub const USB_MODE: Key<crate::usb::Mode> =
 
 pub const WIFI_PMK: Key<Option<[u8; 32]>> =
     Key::new("/wifi/networks/*/pmk", None, "WPA2 key, as wpa_passphrase prints keys; set by `wifi join`").secret();
+pub const WIFI_OPEN: Key<bool> =
+    Key::new("/wifi/networks/*/open", false, "an open network, joined with no key; set by `wifi join` with no passphrase");
 
 pub const HOSTNAME: Key<Hostname> =
     Key::new("/system/hostname", Hostname(Cow::Borrowed("dwindle")), "name on the network (NAME.local) and on the screen");
@@ -151,6 +153,7 @@ pub(super) static ALL: &[&dyn Entry] = &[
     &USB_MODE,
     &WIFI_ENABLED,
     &WIFI_PMK,
+    &WIFI_OPEN,
     &WIFI_ADDRESS,
     &WIFI_ROUTER,
     &WIFI_ADDRESS6,

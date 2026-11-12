@@ -211,7 +211,7 @@ empty in another process.
 | `settings/` | the store, the schema in `keys`, watching |
 | `changes.rs` | the notices |
 | `store.rs`, `usb.rs`, `usb/` | the user store, and the USB port's mode |
-| `net/` | interfaces, DHCP both ways, Wi-Fi with its own WPA2, mDNS, SNTP, the resolver and its stub |
+| `net/` | interfaces, DHCP both ways, Wi-Fi with its own WPA2 and open networks, mDNS, SNTP, the resolver and its stub |
 | `admin/` | SSH and who may log in, the shell, its line editor and the terminals it runs on, SFTP, the serial console |
 | `print/`, `vnc/` | a network printer and a VNC server (main build) |
 | `ui/` | the host around the compositor, the panel, touch, and `child`: apps in processes |
@@ -915,10 +915,12 @@ small, because it talks directly to netlink and ioctls.
 - **USB** gets a fixed address and fixed MACs, so the host keeps its settings. Its DHCP server
   has exactly one client and offers no router or DNS, so a computer never routes anything but
   this subnet through the Kindle.
-- **Wi-Fi** is one thread owning the radio. It loads `cfg80211` and `ath6kl_sdio`, then keeps one
-  of the remembered networks joined: scan, connect over nl80211 (a FullMAC chip does the rest),
-  the WPA2 4-way handshake itself in `wifi/wpa.rs`, then DHCP. Only the derived PMK is kept, in
-  `/wifi/networks/<ssid>/pmk`, never the passphrase. Power saving goes off while anything
+- **Wi-Fi** is one thread owning the radio. It loads the board's driver (`cfg80211` and
+  `ath6kl_sdio` on the Paperwhite 3, `bcmdhd` on the Kindle basic 10th generation), then keeps
+  one of the remembered networks joined: scan, connect over nl80211 (a FullMAC chip does the
+  rest), the WPA2 4-way handshake itself in `wifi/wpa.rs`, then DHCP. Only the derived PMK is
+  kept, in `/wifi/networks/<ssid>/pmk`, never the passphrase. An open network, with
+  `/wifi/networks/<ssid>/open` in place of a PMK, is up as soon as it's associated. Power saving goes off while anything
   holds `low_latency`. Leases renew on a power timer, so time asleep counts. A network can have
   a fixed address instead, `/wifi/networks/<ssid>/address` and `router`, set on its page in
   Settings or with `wifi address`: then it's a lease that never runs out, with no DHCP, and

@@ -23,7 +23,7 @@ versions aren't supported.
   into the main binary. The main build boots into it on every boot by kexec, through a module
   of ours, since Amazon's kernel has no kexec.
 - **Networking:** USB networking (CDC ECM, which macOS and Linux support without extra
-  drivers) with a DHCP server for the computer on the cable, and Wi-Fi (WPA2-Personal) with a
+  drivers) with a DHCP server for the computer on the cable, and Wi-Fi (WPA2-Personal, or open) with a
   built-in supplicant and DHCP client. IPv6 alongside IPv4, by SLAAC or a fixed address, on
   our kernel; IPv4 only on Amazon's.
 - **SSH:** public-key logins (and a password, if set), a built-in shell (dwindle's own

@@ -1,8 +1,9 @@
-//! Wi-Fi as a station on WPA2-Personal networks. One thread owns the radio:
-//! it loads the ath6kl driver, keeps one of the remembered networks joined
+//! Wi-Fi as a station on WPA2-Personal and open networks. One thread owns the radio:
+//! it loads the board's driver (ath6kl, or bcmdhd), keeps one of the remembered networks joined
 //! (scan, connect, 4-way handshake, DHCP) and joins one again when the link
 //! drops. The networks are settings, `/wifi/networks/<ssid>/pmk`: the key
-//! derived from the passphrase, which itself is not kept. The shell talks
+//! derived from the passphrase, which itself is not kept, or for an open
+//! network `/wifi/networks/<ssid>/open`, which joins with no handshake. The shell talks
 //! to it through [`scan`], [`join`], [`forget`] and [`info`].
 //!
 //! Addresses come from [`keep_leases`], a task on the runtime: once the
@@ -89,7 +90,8 @@ fn set_status(s: Status) {
 #[derive(Clone, PartialEq)]
 struct Network {
     ssid: Vec<u8>,
-    pmk: [u8; 32],
+    /// `None` for an open network.
+    pmk: Option<[u8; 32]>,
 }
 
 impl Network {
@@ -102,9 +104,12 @@ impl Network {
 fn networks() -> Vec<Network> {
     let usable = |name: &str| {
         let ssid = settings::unname(name).filter(|s| (1..=32).contains(&s.len())).ok_or("not an SSID")?;
-        Ok::<_, &str>(settings::get_at(&keys::WIFI_PMK, &[name]).map(|pmk| Network { ssid, pmk }))
+        let pmk = settings::get_at(&keys::WIFI_PMK, &[name]);
+        let open = settings::get_at(&keys::WIFI_OPEN, &[name]);
+        Ok::<_, &str>((pmk.is_some() || open).then_some(Network { ssid, pmk }))
     };
-    // One with no key yet isn't remembered, but may have its address set, waiting for it.
+    // One with no key and not open isn't remembered, but may have its address set, waiting for
+    // it.
     settings::children(NETWORKS)
         .into_iter()
         .filter_map(|name| usable(&name).inspect_err(|why| log!("wifi: {NETWORKS}/{name}: {why}; skipped")).ok().flatten())
@@ -180,16 +185,17 @@ pub async fn scan() -> io::Result<Vec<Bss>> {
 }
 
 /// Joins a network, and remembers it (or its new passphrase) if that works: a
-/// mistyped passphrase doesn't cost one that's known to be right. Deriving the key
-/// takes a while, so this blocks. [`last_failure`] says if it doesn't work out.
+/// mistyped passphrase doesn't cost one that's known to be right. An empty passphrase
+/// joins an open network. Deriving the key takes a while, so this blocks.
+/// [`last_failure`] says if it doesn't work out.
 pub fn join(ssid: &[u8], passphrase: &[u8]) -> io::Result<()> {
     if ssid.is_empty() || ssid.len() > 32 {
         return Err(io::Error::other("an SSID is 1 to 32 bytes"));
     }
-    if !(8..=63).contains(&passphrase.len()) {
-        return Err(io::Error::other("a WPA2 passphrase is 8 to 63 characters"));
+    if !passphrase.is_empty() && !(8..=63).contains(&passphrase.len()) {
+        return Err(io::Error::other("a WPA2 passphrase is 8 to 63 characters, or none for an open network"));
     }
-    let pmk = wpa::pmk(passphrase, ssid);
+    let pmk = (!passphrase.is_empty()).then(|| wpa::pmk(passphrase, ssid));
     set_last_failure(None);
     send(Request::Join(Network { ssid: ssid.to_vec(), pmk }))?;
     settings::set(&keys::WIFI_ENABLED, true);
@@ -451,9 +457,10 @@ enum Phase {
     Waiting(Instant),
     /// A scan for the network is running.
     Searching,
-    Associating { bss: Bss, hs: Handshake, since: Instant },
-    /// Secured; the lease comes from [`keep_leases`].
-    Up { bss: Bss, hs: Handshake, lease: Option<Lease> },
+    /// `hs` is `None` on an open network, which is up once associated.
+    Associating { bss: Bss, hs: Option<Handshake>, since: Instant },
+    /// Secured, or associated with an open network; the lease comes from [`keep_leases`].
+    Up { bss: Bss, hs: Option<Handshake>, lease: Option<Lease> },
 }
 
 impl Phase {
@@ -813,9 +820,10 @@ impl Radio {
         let now = Instant::now();
         match &self.phase {
             Phase::Waiting(at) if now >= *at => self.search(),
-            Phase::Associating { since, .. } if now - *since > HANDSHAKE_TIMEOUT => {
-                log!("wifi: no handshake within {}s", HANDSHAKE_TIMEOUT.as_secs());
-                self.join_failed("wrong passphrase?");
+            Phase::Associating { since, hs, .. } if now - *since > HANDSHAKE_TIMEOUT => {
+                let open = hs.is_none();
+                log!("wifi: no {} within {}s", if open { "association" } else { "handshake" }, HANDSHAKE_TIMEOUT.as_secs());
+                self.join_failed(if open { "the network didn't answer" } else { "wrong passphrase?" });
                 self.drop_link();
                 self.retry_later();
             }
@@ -859,6 +867,9 @@ impl Radio {
             Event::Connect { status, bssid, timed_out } => {
                 if status == 0 {
                     log!("wifi: associated with {}", bssid.as_ref().map(mac).unwrap_or_default());
+                    if matches!(self.phase, Phase::Associating { hs: None, .. }) {
+                        self.secured("associated with an open network");
+                    }
                 } else if matches!(self.phase, Phase::Associating { .. }) {
                     log!("wifi: association refused (status {status}{})", if timed_out { ", timed out" } else { "" });
                     self.join_failed("the network refused");
@@ -870,8 +881,10 @@ impl Radio {
                 if matches!(self.phase, Phase::Associating { .. } | Phase::Up { .. }) {
                     log!("wifi: disconnected (reason {reason}{})", if by_ap { ", by the AP" } else { "" });
                     // The AP turns away a wrong key by giving up on the handshake.
-                    if matches!(self.phase, Phase::Associating { .. }) {
-                        self.join_failed("wrong passphrase?");
+                    match self.phase {
+                        Phase::Associating { hs: Some(_), .. } => self.join_failed("wrong passphrase?"),
+                        Phase::Associating { hs: None, .. } => self.join_failed("the network refused"),
+                        _ => {}
                     }
                     self.link_down();
                     self.backoff = MIN_BACKOFF;
@@ -891,25 +904,48 @@ impl Radio {
         }
         let candidates: Vec<(&Bss, &Network)> =
             found.iter().filter_map(|b| Some((b, self.networks.iter().find(|n| n.ssid == b.ssid())?))).collect();
+        // A network with a key needs WPA2-PSK with CCMP; one remembered as open needs an AP with
+        // no privacy at all.
+        let joinable = |b: &Bss, n: &Network| match n.pmk {
+            Some(_) => b.ie(48).and_then(Rsn::parse).is_some_and(|r| r.supported()),
+            None => !b.privacy(),
+        };
         let usable = candidates
             .iter()
-            .filter(|(b, _)| b.ie(48).and_then(Rsn::parse).is_some_and(|r| r.supported()))
+            .filter(|(b, n)| joinable(b, n))
             .max_by_key(|(b, n)| (self.prefer.as_ref() == Some(&n.ssid), b.signal_dbm));
         let Some((bss, network)) = usable.map(|(b, n)| ((*b).clone(), (*n).clone())) else {
             let seen_trying = candidates.iter().any(|(_, n)| self.trying.as_ref().is_some_and(|t| t.ssid == n.ssid));
-            let why = if seen_trying { "not a WPA2-PSK network" } else { "not in range" };
+            let open = self.trying.as_ref().is_some_and(|t| t.pmk.is_none());
+            let why = match (seen_trying, open) {
+                (false, _) => "not in range",
+                (true, false) => "not a WPA2-PSK network",
+                (true, true) => "not an open network",
+            };
             let names_seen: Vec<Network> = candidates.iter().map(|(_, n)| (*n).clone()).collect();
             let empty = candidates.is_empty();
             self.join_failed(why);
             if empty {
                 log!("wifi: none of {} in range", names(&self.networks));
             } else {
-                log!("wifi: {} found, but not as WPA2-PSK with CCMP (WPA3-only or open?)", names(&names_seen));
+                log!("wifi: {} found, but not as remembered: WPA2-PSK with CCMP, or open", names(&names_seen));
             }
             self.retry_later();
             return;
         };
         self.current = Some(network.clone());
+        let Some(pmk) = network.pmk else {
+            log!("wifi: connecting to {}, open ({}, {} MHz, {} dBm)", network.name(), mac(&bss.bssid), bss.freq, nl80211::signal(bss.signal_dbm));
+            set_status(Status::Connecting(network.name()));
+            match self.nl.connect_open(self.ifindex, &bss) {
+                Ok(()) => self.phase = Phase::Associating { bss, hs: None, since: Instant::now() },
+                Err(e) => {
+                    log!("wifi: connect: {e}");
+                    self.retry_later();
+                }
+            }
+            return;
+        };
         let ap_rsn = Rsn::parse(bss.ie(48).unwrap()).unwrap();
         let our_ie = Rsn::station_element(ap_rsn.group);
         let mut snonce = [0u8; 32];
@@ -919,11 +955,11 @@ impl Radio {
             return;
         }
         let group = ap_rsn.group;
-        let hs = Handshake::new(network.pmk, bss.bssid, self.mac, our_ie.clone(), ap_rsn, snonce);
+        let hs = Handshake::new(pmk, bss.bssid, self.mac, our_ie.clone(), ap_rsn, snonce);
         log!("wifi: connecting to {} ({}, {} MHz, {} dBm)", network.name(), mac(&bss.bssid), bss.freq, nl80211::signal(bss.signal_dbm));
         set_status(Status::Connecting(network.name()));
         match self.nl.connect(self.ifindex, &bss, CIPHER_CCMP, group, &our_ie) {
-            Ok(()) => self.phase = Phase::Associating { bss, hs, since: Instant::now() },
+            Ok(()) => self.phase = Phase::Associating { bss, hs: Some(hs), since: Instant::now() },
             Err(e) => {
                 log!("wifi: connect: {e}");
                 self.retry_later();
@@ -933,7 +969,7 @@ impl Radio {
 
     fn eapol_frame(&mut self, src: [u8; 6], frame: &[u8]) {
         let (bss, hs) = match &mut self.phase {
-            Phase::Associating { bss, hs, .. } | Phase::Up { bss, hs, .. } if bss.bssid == src => (bss, hs),
+            Phase::Associating { bss, hs: Some(hs), .. } | Phase::Up { bss, hs: Some(hs), .. } if bss.bssid == src => (bss, hs),
             _ => return,
         };
         let group = Rsn::parse(bss.ie(48).unwrap_or_default()).map(|r| r.group).unwrap_or(CIPHER_CCMP);
@@ -960,17 +996,7 @@ impl Radio {
                     self.retry_later();
                     return;
                 }
-                let (phase, new_link) = std::mem::replace(&mut self.phase, Phase::Idle).secured();
-                self.phase = phase;
-                if new_link {
-                    log!("wifi: handshake done, keys installed; asking for an address");
-                    self.power_save = None;
-                    self.link += 1;
-                    let ssid = self.current.as_ref().map(|n| n.ssid.clone()).unwrap_or_default();
-                    LINK.send_replace(Some(Link { id: self.link, mac: self.mac, previous: self.last_ip, ssid }));
-                } else {
-                    log!("wifi: handshake done, new keys installed");
-                }
+                self.secured("handshake done, keys installed");
             }
             Step::Rekey { reply, gtk } => {
                 if let Err(e) = self.eapol.send(&src, &reply) {
@@ -983,6 +1009,22 @@ impl Radio {
             }
             Step::Replayed { counter, last } => log!("wifi: eapol: message 3 replayed (counter {counter}, last {last})"),
             Step::Ignore(why) => log!("wifi: eapol: {why}"),
+        }
+    }
+
+    /// The link is secured, by a handshake (`how`), or on an open network by associating. A
+    /// first time puts it up, and asks for an address.
+    fn secured(&mut self, how: &str) {
+        let (phase, new_link) = std::mem::replace(&mut self.phase, Phase::Idle).secured();
+        self.phase = phase;
+        if new_link {
+            log!("wifi: {how}; asking for an address");
+            self.power_save = None;
+            self.link += 1;
+            let ssid = self.current.as_ref().map(|n| n.ssid.clone()).unwrap_or_default();
+            LINK.send_replace(Some(Link { id: self.link, mac: self.mac, previous: self.last_ip, ssid }));
+        } else {
+            log!("wifi: {how}, again");
         }
     }
 
@@ -1026,7 +1068,18 @@ impl Radio {
         }
         if before.is_none() {
             if let Some(network) = self.trying.take() {
-                let saved = settings::write(|tx| tx.set_at(&keys::WIFI_PMK, &[&settings::name(&network.ssid)], Some(network.pmk)));
+                let name = settings::name(&network.ssid);
+                // As a network with a key or an open one, and no longer as the other.
+                let saved = settings::write(|tx| match network.pmk {
+                    Some(pmk) => {
+                        tx.set_at(&keys::WIFI_PMK, &[&name], Some(pmk));
+                        tx.reset(&format!("{NETWORKS}/{name}/open"));
+                    }
+                    None => {
+                        tx.set_at(&keys::WIFI_OPEN, &[&name], true);
+                        tx.reset(&format!("{NETWORKS}/{name}/pmk"));
+                    }
+                });
                 if let Err(e) = saved {
                     log!("wifi: remembering {}: {e}", network.name());
                 }
@@ -1121,7 +1174,7 @@ mod tests {
 
     #[test]
     fn a_network_being_tried_replaces_a_remembered_one_of_its_name() {
-        let net = |ssid: &str, key: u8| Network { ssid: ssid.as_bytes().to_vec(), pmk: [key; 32] };
+        let net = |ssid: &str, key: u8| Network { ssid: ssid.as_bytes().to_vec(), pmk: Some([key; 32]) };
         let remembered = || vec![net("home", 1), net("work", 2)];
         assert!(with_trying(None, remembered()) == remembered());
         let tried = with_trying(Some(&net("home", 9)), remembered());
@@ -1131,7 +1184,7 @@ mod tests {
 
     #[test]
     fn a_first_handshake_puts_the_link_up() {
-        let (phase, new_link) = Phase::Associating { bss: bss(), hs: hs(), since: Instant::now() }.secured();
+        let (phase, new_link) = Phase::Associating { bss: bss(), hs: Some(hs()), since: Instant::now() }.secured();
         assert!(new_link);
         assert!(matches!(phase, Phase::Up { lease: None, .. }));
     }
@@ -1147,7 +1200,7 @@ mod tests {
             duration: Duration::from_secs(86400),
             fixed: false,
         };
-        let (phase, new_link) = Phase::Up { bss: bss(), hs: hs(), lease: Some(lease) }.secured();
+        let (phase, new_link) = Phase::Up { bss: bss(), hs: Some(hs()), lease: Some(lease) }.secured();
         assert!(!new_link);
         assert!(matches!(phase, Phase::Up { lease: Some(_), .. }));
     }

@@ -185,6 +185,8 @@ pub const CYTTSP4_MT_B: Module = stock!("cyttsp4_mt_b", "kernel/drivers/input/to
 // loaded the panel's driver already, with its waveform.
 pub const CYTTSP5: Module = amazons_only!("cyttsp5", "kernel/drivers/input/touchscreen/cyttsp5.ko");
 pub const CYTTSP5_I2C: Module = amazons_only!("cyttsp5_i2c", "kernel/drivers/input/touchscreen/cyttsp5_i2c.ko");
+/// Its Wi-Fi, a Broadcom 4343W; cfg80211 is built into the kernel.
+pub const BCMDHD: Module = amazons_only!("bcmdhd", "kernel/drivers/net/wireless/bcmdhd/bcmdhd.ko");
 
 // Ours.
 /// Memory for an app and PID 1 to share: `modules/README.md`.

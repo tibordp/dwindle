@@ -174,7 +174,7 @@ pub static PAPERWHITE_3: Board = Board {
 };
 
 /// The Kindle basic 10th generation (2019), Lab126's "Rex" board, an i.MX6SLL, on Amazon's
-/// firmware 5.18.1.1.1. USB and Wi-Fi aren't described yet.
+/// firmware 5.18.1.1.1. USB isn't described yet.
 pub static KINDLE_10: Board = Board {
     name: "Kindle basic 10th generation",
     amazons_kernel: "4.1.15-lab126",
@@ -208,7 +208,14 @@ pub static KINDLE_10: Board = Board {
         backlight: "/sys/class/backlight/bl",
     },
     usb: Usb { stack: &[], drive_backing: "", gadgetfs_controller: "" },
-    wifi: Wifi { modules: &[] },
+    wifi: Wifi {
+        // As stock loads it, with the NVRAM for Wi-Fi-only boards. The driver reads both files
+        // itself.
+        modules: &[(
+            &modules::BCMDHD,
+            "iface_name=wlan0 firmware_path=/opt/brcm_4343w/wifi/firmware/fw_bcmdhd_sr.bin nvram_path=/opt/brcm_4343w/wifi/nvram/nvram_wfo.txt",
+        )],
+    },
 };
 
 /// The board this is running on.

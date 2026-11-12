@@ -165,15 +165,14 @@ our own kernel comes by kexec, as on the PW3. p3 `keys`, p6 `miscdata` and p7 `s
 **The differences:**
 
 - **The board, in code:** `KINDLE_10` in `src/board.rs` has the panel's driver, touch
-  (protocol A on Amazon's kernel), power, the disk and the waveform's FAT12 partition. USB and
-  Wi-Fi aren't in it yet.
+  (protocol A on Amazon's kernel), power, the disk, the waveform's FAT12 partition and Wi-Fi.
+  USB isn't in it yet.
 - **The panel's timings** need measuring again on its driver, `mxc_epdc_v2_fb`.
 - **The screen's size:** scaled in the toolkit (`docs/ui.md`, "Panels of other sizes"). Still to
   look at on the panel itself: the games' pixel-exact boards, the dots of `fill_dots`, and
   whether text wants hinting at 167 ppi.
-- **Wi-Fi:** a Broadcom 4343W on `bcmdhd`, with cfg80211. Whether it hands EAPOL to our own
-  supplicant and takes keys over nl80211 is the biggest unknown. Its firmware and NVRAM stay
-  on the device, in `/opt/brcm_4343w`.
+- **Wi-Fi:** `bcmdhd` works on Amazon's kernel, joined to an open network. A WPA2 network,
+  through our own handshake, hasn't been tried on it yet.
 - **USB:** the ChipIdea `ci_hdrc` driver in place of `arcotg_udc`, with configfs and
   FunctionFS available. `src/sys/udc.rs` and the GadgetFS patch were written for arcotg.
 - **Our kernel:** a full build of 4.1.15 for its `Module.symvers` (MODVERSIONS), IPv6, TUN,
@@ -188,5 +187,6 @@ our own kernel comes by kexec, as on the PW3. p3 `keys`, p6 `miscdata` and p7 `s
 1. Main on Amazon's kernel, tried for one boot through the shim, with
    `/sbin/dwindle.recovery` a link to Amazon's own init script (kept as `/sbin/init.orig`) so
    that any boot that isn't armed goes back to Amazon's system until recovery is ported.
-2. Wi-Fi and USB.
+2. USB: the gadget modules sit under `legacy/` with `libcomposite` and `usb_f_*` to load first,
+   and the product id is `0x0324`.
 3. Our kernel by kexec, then recovery and its slot.

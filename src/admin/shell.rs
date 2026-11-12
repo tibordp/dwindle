@@ -104,6 +104,8 @@ commands:
                       remember SSID and join it; without PASSPHRASE, it's read
                       from stdin, or asked for on a terminal (read -s p;
                       echo \"$p\" | ssh kindle wifi join SSID)
+  wifi join SSID --open
+                      remember SSID, an open network, and join it
   wifi forget [SSID]  forget SSID, or every network, disconnecting if joined
   wifi address SSID [auto | ADDRESS[/LENGTH] [ROUTER]]
                       show or set how SSID gets its IPv4 address: DHCP (auto), or
@@ -398,7 +400,7 @@ pub(super) fn quote(word: &str) -> String {
 fn loggable(line: &str, words: &[String]) -> String {
     let w: Vec<&str> = words.iter().map(String::as_str).collect();
     let hidden = match w.as_slice() {
-        ["wifi", "join", _, _] => vec![3],
+        ["wifi", "join", _, p] if *p != "--open" => vec![3],
         ["clipboard", _, ..] => (1..w.len()).collect(),
         ["ssh", "password", p] if *p != "--off" => vec![2],
         ["settings", first, ..] if first.starts_with('/') => (2..w.len()).step_by(2).filter(|&i| settings::secret(w[i - 1])).collect(),
@@ -1182,11 +1184,12 @@ async fn wifi_command(args: &[&str], stdin: &[u8]) -> Output {
             }
             out
         }),
+        ["join", ssid, "--open"] => wifi::join(ssid.as_bytes(), b"").map(|()| format!("joining {ssid}, an open network; watch with: log -f\n")),
         ["join", ssid, given @ ..] if given.len() <= 1 => {
             let piped = String::from_utf8_lossy(stdin);
             let passphrase = given.first().copied().unwrap_or(piped.trim_end_matches(['\r', '\n']));
             if passphrase.is_empty() {
-                return Output::err("wifi join: no passphrase; give one after the SSID, or on stdin (read -s p; echo \"$p\" | ssh kindle wifi join SSID)\n".into());
+                return Output::err("wifi join: no passphrase; give one after the SSID, or on stdin (read -s p; echo \"$p\" | ssh kindle wifi join SSID), or --open for an open network\n".into());
             }
             wifi::join(ssid.as_bytes(), passphrase.as_bytes()).map(|()| format!("joining {ssid}; watch with: log -f\n"))
         }
