@@ -357,8 +357,15 @@ impl<B: Backend> Controller<B> {
             log!("power: not sleeping after all: something came up while getting ready");
             return true;
         };
+        for (name, step) in self.steps.clone() {
+            run_step(&name, "suspending", move || step.suspending());
+        }
         let after = alarm.map(|a| a.saturating_sub(self.backend.now()).max(Duration::from_secs(1)));
-        match self.backend.suspend(after) {
+        let suspended = self.backend.suspend(after);
+        for (name, step) in self.steps.clone().into_iter().rev() {
+            run_step(&name, "resumed", move || step.resumed());
+        }
+        match suspended {
             Ok(by_alarm) => {
                 self.led_stale = true;
                 let woke = self.backend.now();

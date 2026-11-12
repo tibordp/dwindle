@@ -61,9 +61,20 @@ pub fn start() {
 
 /// Something to do before the system sleeps and after it wakes. Steps
 /// sleep in the order they were added and wake in reverse.
+///
+/// [`Self::sleep`] and [`Self::wake`] are for the sleep the user sees and the full wake after
+/// it. [`Self::suspending`] and [`Self::resumed`] are around every suspend, the ones after a
+/// quiet wake included, and one that failed: for hardware that can't be left as it is
+/// through a suspend.
 pub trait Step: Send + Sync + 'static {
     fn sleep(&self);
     fn wake(&self);
+
+    /// Right before each suspend.
+    fn suspending(&self) {}
+
+    /// Right after each suspend, however it ended.
+    fn resumed(&self) {}
 }
 
 pub fn add_shared_step(name: &str, step: std::sync::Arc<dyn Step>) {

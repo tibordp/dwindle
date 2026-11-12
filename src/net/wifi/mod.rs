@@ -390,35 +390,29 @@ pub fn run() -> io::Result<()> {
     let requests = REQUESTS.1.lock().unwrap_or_else(|e| e.into_inner());
     loop {
         let radio = Radio::start().inspect_err(|e| set_status(Status::Failed(e.to_string())))?;
-        match radio.run(&requests) {
-            Ended::Woke => log!("wifi: awake; starting the radio again"),
-            Ended::Gone(why) => {
-                set_status(Status::Failed(why.to_string()));
-                return Err(why);
-            }
-        }
+        let why = radio.run(&requests);
+        log!("wifi: {why}; starting the radio again");
     }
 }
 
-/// How [`Radio::run`] ended.
-enum Ended {
-    /// Its interface went away, or came back as another, by itself.
-    Gone(io::Error),
-    /// It slept with the driver unloaded, and the system's awake again.
-    Woke,
-}
+/// Whether the driver was unloaded for the suspend going on, to be loaded again after it.
+static UNLOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The step that takes Wi-Fi down for a sleep and brings it back, on a board whose driver
-/// doesn't keep the chip through one ([`crate::board::Wifi::off_asleep`]): on the Kindle basic
-/// 10th generation, bcmdhd resets the chip on every wake, and its last events would wake the
-/// system as it went to sleep.
+/// The step that takes Wi-Fi down for each suspend and brings it back after, on a board whose
+/// driver doesn't keep the chip through one ([`crate::board::Wifi::off_asleep`]) and with
+/// Wi-Fi on: on the Kindle basic 10th generation, bcmdhd resets the chip on every wake, and
+/// its last events would wake the system as it went to sleep. Quiet wakes have Wi-Fi as full
+/// ones do, as a driver that keeps the chip reconnects in both.
 #[derive(Default)]
 pub struct Sleep;
 
 impl power::Step for Sleep {
-    fn sleep(&self) {
-        let wifi = &crate::board::get().wifi;
-        if !wifi.off_asleep {
+    fn sleep(&self) {}
+
+    fn wake(&self) {}
+
+    fn suspending(&self) {
+        if !crate::board::get().wifi.off_asleep || !settings::get(&keys::WIFI_ENABLED) {
             return;
         }
         let (tx, rx) = mpsc::channel();
@@ -427,10 +421,13 @@ impl power::Step for Sleep {
             // The radio isn't running: the driver goes all the same.
             unload_driver();
         }
+        UNLOADED.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
-    fn wake(&self) {
-        if crate::board::get().wifi.off_asleep {
+    fn resumed(&self) {
+        // Straight to the radio, even one that's failed: one starting again loads the driver
+        // anyway, and takes a stray wake for nothing.
+        if UNLOADED.swap(false, std::sync::atomic::Ordering::SeqCst) {
             let _ = REQUESTS.0.send(Request::Wake);
         }
     }
@@ -640,10 +637,11 @@ impl Radio {
         })
     }
 
-    /// Runs until the interface goes away, or comes back as another: bcmdhd, on the Kindle
-    /// basic 10th generation, probes its chip afresh on every wake, and the interface that
-    /// comes of it is a new one. Returns why, for the thread to start the radio again.
-    fn run(mut self, requests: &Receiver<Request>) -> Ended {
+    /// Runs until the interface goes away or comes back as another, or the driver's been
+    /// unloaded for a suspend that's over now: bcmdhd, on the Kindle basic 10th generation,
+    /// probes its chip afresh on every wake, and the interface that comes of it is a new one.
+    /// Returns why, for the thread to start the radio again.
+    fn run(mut self, requests: &Receiver<Request>) -> String {
         self.networks = networks();
         let mut checked = Instant::now();
         self.turn(settings::get(&keys::WIFI_ENABLED));
@@ -666,9 +664,8 @@ impl Radio {
                 let now = unsafe { libc::if_nametoindex(c"wlan0".as_ptr()) };
                 if now != self.ifindex {
                     let why = if now == 0 { format!("{IFNAME} went away") } else { format!("{IFNAME} came back as another interface") };
-                    log!("wifi: {why}; starting the radio again");
                     self.link_down();
-                    return Ended::Gone(io::Error::new(io::ErrorKind::NotFound, why));
+                    return why;
                 }
             }
             let mut fds = [
@@ -787,8 +784,8 @@ impl Radio {
 
     /// Leaves the network and unloads the driver for a sleep, says so with `done`, and waits
     /// for the wake, answering the requests it can meanwhile.
-    fn sleep(mut self, requests: &Receiver<Request>, done: mpsc::Sender<()>) -> Ended {
-        log!("wifi: off for the sleep");
+    fn sleep(mut self, requests: &Receiver<Request>, done: mpsc::Sender<()>) -> String {
+        log!("wifi: off for the suspend");
         self.drop_link();
         self.link_down();
         set_status(Status::Off);
@@ -797,7 +794,7 @@ impl Radio {
         let _ = done.send(());
         loop {
             match requests.recv() {
-                Ok(Request::Wake) | Err(_) => return Ended::Woke,
+                Ok(Request::Wake) | Err(_) => return "resumed".into(),
                 Ok(Request::Scan(tx)) => {
                     let _ = tx.send(Err(io::Error::other("asleep")));
                 }

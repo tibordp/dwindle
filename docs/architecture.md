@@ -328,10 +328,12 @@ The rule is that exactly one thread decides. Everything else states its needs.
 - **A step** runs before a user-visible sleep and after the full wake that follows, each on
   its own thread with a 10 s limit. There are four, set by `on_sleep` in the table: the
   USB port, Wi-Fi, the battery's history and the screen. They sleep from the last in the
-  table to the first, and wake in reverse. Wi-Fi's does something only on a board whose
-  driver doesn't keep the chip through a suspend (the Kindle basic 10th generation's
-  `bcmdhd`): it leaves the network and unloads the driver, and on waking the radio starts
-  afresh.
+  table to the first, and wake in reverse. A step can also act right before every suspend
+  and right after it (`suspending` and `resumed`), quiet wakes' included: Wi-Fi does, on a
+  board whose driver doesn't keep the chip through a suspend (the Kindle basic 10th
+  generation's `bcmdhd`) and with Wi-Fi on. It leaves the network and unloads the driver
+  before each suspend, and the radio starts afresh after, so quiet wakes reconnect as they
+  do on the Paperwhite 3, whose driver keeps its interface and reconnects by itself.
 - **The policy**: by default the light dims to a quarter after 5 minutes idle and the system
   sleeps after 10, or never while on USB power, as sleeping drops the link. `/power/*` sets these.
 
@@ -345,16 +347,18 @@ The rule is that exactly one thread decides. Everything else states its needs.
    │                         Asleep::Screen  → the sleep screen, full refresh
    │                         clean up rough regions, wait for the panel, hold it
    │                battery: record the level, and when it fell asleep
-   │                wifi:    on a board whose driver loses the chip asleep, unload it
    │                usb:     on USB power, unload the gadget
-   ├─ flush settings, the wakeup_count handshake, set the RTC alarm, write "mem"
+   ├─ flush settings, steps suspending (wifi: on a board whose driver loses the chip,
+   │  unload it), the wakeup_count handshake, set the RTC alarm, write "mem"
    │
    ▼ suspended
    │
-   ├─ the power button ── full wake ── steps wake (usb, wifi, battery, screen)
+   ├─ steps resumed after every suspend (wifi: load the driver again, start the radio)
+   │
+   ├─ the power button ── full wake ── steps wake (usb, battery, screen)
    │                                   screen: Phase::Waking, one full refresh
    │
-   └─ the alarm ── quiet wake (Awake::Dark): no steps, the light stays off, the panel held
+   └─ the alarm ── quiet wake (Awake::Dark): no wake steps, the light stays off, the panel held
                      due timers fire, lazy ones too, each waking one with its hold
                      an app can get something on the panel with system::show_asleep
                      back to sleep once nothing but a timer's wake or a critical hold
