@@ -1,14 +1,14 @@
 //! The panel's waveform, from where Amazon keeps it ([`crate::board::WaveformArea`]): on the
-//! Paperwhite 3 a FAT32 filesystem with no partition of its own, in the raw area before p1,
-//! which their initramfs mounts at `/mnt/wfm` and feeds to the panel driver at every boot. Our kernel has no initramfs, so after a kexec the driver asks
+//! Paperwhite 3 a FAT32 filesystem with no partition of its own, in the raw area before p1, on
+//! the Kindle basic 10th generation a FAT12 partition. Amazon's initramfs mounts it at
+//! `/mnt/wfm` and feeds the waveform to the panel driver at every boot. Our kernel has no initramfs, so after a kexec the driver asks
 //! for the waveform as firmware, and this module answers.
 //!
 //! Each panel has its own: two Paperwhites of the same model have had different ones. So the
 //! waveform is read from the device each time, never copied anywhere. The area is only ever
-//! opened read-only, as nothing before p1 may be written: without its waveform the panel shows
-//! nothing.
+//! opened read-only, as it may never be written: without its waveform the panel shows nothing.
 //!
-//! The filesystem is read here rather than mounted. At 3.7 MiB, read once a boot, reading the
+//! The filesystem is read here rather than mounted. At 4 MiB at most, read once a boot, reading the
 //! filesystem ourselves takes no loop device, no mount point and none of the kernel's FAT code.
 
 use std::fs::File;
@@ -30,7 +30,7 @@ pub fn read() -> io::Result<(String, Vec<u8>)> {
 /// ever been one.
 fn find(area: &[u8]) -> Result<(String, Vec<u8>), String> {
     let fat = Fat::open(area)?;
-    let root = fat.entries(fat.root)?;
+    let root = fat.root_entries()?;
     let folder = root.iter().find(|e| e.folder && e.name.eq_ignore_ascii_case(FOLDER)).ok_or(format!("no {FOLDER} folder"))?;
     let mut files: Vec<Entry> =
         fat.entries(folder.cluster)?.into_iter().filter(|e| !e.folder && e.name.to_ascii_lowercase().ends_with(SUFFIX)).collect();
@@ -40,15 +40,31 @@ fn find(area: &[u8]) -> Result<(String, Vec<u8>), String> {
     Ok((file.name, contents))
 }
 
+/// The sizes of FAT there are, by the width of an entry in the table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Fat12,
+    Fat16,
+    Fat32,
+}
+
+/// Where the root directory is: a chain of clusters on FAT32, a fixed area before the data on
+/// the others.
+enum Root {
+    Chain(u32),
+    Fixed { at: usize, len: usize },
+}
+
 struct Fat<'a> {
     area: &'a [u8],
+    kind: Kind,
     table: &'a [u8],
     /// Where cluster 2, the first, starts.
     data: usize,
     cluster: usize,
     /// How many clusters there are; they're numbered from 2.
     clusters: u32,
-    root: u32,
+    root: Root,
 }
 
 struct Entry {
@@ -77,26 +93,69 @@ impl<'a> Fat<'a> {
         let reserved = u16_at(boot, 14) as usize;
         let fats = boot[16] as usize;
         let (total16, total32) = (u16_at(boot, 19) as usize, u32_at(boot, 32) as usize);
-        let fat_sectors = u32_at(boot, 36) as usize;
-        // FAT32 has no fixed root directory and no 16-bit FAT size.
-        if u16_at(boot, 17) != 0 || u16_at(boot, 22) != 0 {
-            return Err("not FAT32".into());
+        // FAT32 has no fixed root directory and no 16-bit FAT size; the others have both.
+        let (root_entries, fat16_sectors) = (u16_at(boot, 17) as usize, u16_at(boot, 22) as usize);
+        let fat32 = root_entries == 0 && fat16_sectors == 0;
+        if !fat32 && (root_entries == 0 || fat16_sectors == 0) {
+            return Err("neither FAT32 nor FAT12 or 16".into());
         }
+        let fat_sectors = if fat32 { u32_at(boot, 36) as usize } else { fat16_sectors };
         if !(512..=4096).contains(&sector) || !sector.is_power_of_two() || !per_cluster.is_power_of_two() || fats == 0 {
             return Err(format!("{sector}-byte sectors, {per_cluster} a cluster and {fats} FATs make no sense"));
         }
         let size = (if total16 != 0 { total16 } else { total32 }) * sector;
         let table_start = reserved * sector;
         let table_len = fat_sectors * sector;
-        let data = table_start + fats * table_len;
+        let root_at = table_start + fats * table_len;
+        let root_len = (root_entries * 32).div_ceil(sector) * sector;
+        let data = root_at + root_len;
         let cluster = per_cluster * sector;
         if size > area.len() || data >= size {
             return Err(format!("a filesystem of {size} bytes, its data from {data}, in {} bytes", area.len()));
         }
+        // By the number of clusters, as that's all that tells FAT12 from FAT16.
+        let in_data = (size - data) / cluster;
+        let kind = match () {
+            _ if fat32 => Kind::Fat32,
+            _ if in_data < 4085 => Kind::Fat12,
+            _ => Kind::Fat16,
+        };
         // Only as many clusters as both the data area and the FAT have room for.
-        let clusters = ((size - data) / cluster).min((table_len / 4).saturating_sub(2)) as u32;
-        let root = u32_at(boot, 44);
-        Ok(Fat { area, table: &area[table_start..table_start + table_len], data, cluster, clusters, root })
+        let in_table = match kind {
+            Kind::Fat12 => table_len * 2 / 3,
+            Kind::Fat16 => table_len / 2,
+            Kind::Fat32 => table_len / 4,
+        };
+        let clusters = in_data.min(in_table.saturating_sub(2)) as u32;
+        let root = if fat32 { Root::Chain(u32_at(boot, 44)) } else { Root::Fixed { at: root_at, len: root_len } };
+        Ok(Fat { area, kind, table: &area[table_start..table_start + table_len], data, cluster, clusters, root })
+    }
+
+    /// The entry for `cluster` in the table, and whether it ends a chain.
+    fn next(&self, cluster: u32) -> (u32, bool) {
+        let at = cluster as usize;
+        match self.kind {
+            Kind::Fat12 => {
+                let pair = u16_at(self.table, at * 3 / 2);
+                let next = u32::from(if at % 2 == 0 { pair & 0x0fff } else { pair >> 4 });
+                (next, next >= 0x0ff8)
+            }
+            Kind::Fat16 => {
+                let next = u32::from(u16_at(self.table, at * 2));
+                (next, next >= 0xfff8)
+            }
+            Kind::Fat32 => {
+                let next = u32_at(self.table, at * 4) & 0x0fff_ffff;
+                (next, next >= 0x0fff_fff8)
+            }
+        }
+    }
+
+    fn root_entries(&self) -> Result<Vec<Entry>, String> {
+        match self.root {
+            Root::Chain(first) => self.entries(first),
+            Root::Fixed { at, len } => Ok(Self::parse_entries(&self.area[at..at + len])),
+        }
     }
 
     fn valid(&self, cluster: u32) -> bool {
@@ -116,8 +175,8 @@ impl<'a> Fat<'a> {
                 return Err(format!("the chain from cluster {first} goes round"));
             }
             chain.push(at);
-            let next = u32_at(self.table, at as usize * 4) & 0x0fff_ffff;
-            if next >= 0x0fff_fff8 {
+            let (next, last) = self.next(at);
+            if last {
                 return Ok(chain);
             }
             at = next;
@@ -147,7 +206,10 @@ impl<'a> Fat<'a> {
 
     /// A directory's entries, with long names where they're there and belong to the entry.
     fn entries(&self, first: u32) -> Result<Vec<Entry>, String> {
-        let raw = self.clusters_of(first)?;
+        Ok(Self::parse_entries(&self.clusters_of(first)?))
+    }
+
+    fn parse_entries(raw: &[u8]) -> Vec<Entry> {
         let mut entries = Vec::new();
         let mut long: Vec<u16> = Vec::new();
         let mut long_sum = None;
@@ -191,7 +253,7 @@ impl<'a> Fat<'a> {
             let cluster = (u32::from(u16_at(e, 20)) << 16) | u32::from(u16_at(e, 26));
             entries.push(Entry { name, folder: attributes & 0x10 != 0, cluster, size: u32_at(e, 28) });
         }
-        Ok(entries)
+        entries
     }
 }
 
@@ -359,12 +421,13 @@ mod tests {
     }
 
     #[test]
-    fn what_isnt_fat32_is_an_error() {
+    fn a_filesystem_that_isnt_fat_is_an_error() {
         assert!(find(&[0; 100]).is_err());
         assert!(find(&vec![0; 4 * 1024 * 1024]).unwrap_err().contains("signature"));
+        // A fixed root directory, and no 16-bit FAT size to go with it.
         let mut image = Image::kindle(&[]);
         image.bytes[17] = 1;
-        assert_eq!(find(&image.bytes).unwrap_err(), "not FAT32");
+        assert_eq!(find(&image.bytes).unwrap_err(), "neither FAT32 nor FAT12 or 16");
     }
 
     #[test]
@@ -378,16 +441,18 @@ mod tests {
     #[test]
     #[ignore = "needs the device backups in backup_full"]
     fn each_backup_has_its_own_panels_waveform() {
-        for (image, expected, len) in [
-            ("mmcblk0.img", "320_R111_AE5021_ED060KD1C2_TC.wrf.gz", 112_121),
-            ("dwindle.img", "320_R171_AE4741_ED060KD1C3_TC.wrf.gz", 111_142),
+        // The Kindle basic 10th generation's is a FAT12 partition, p2, at sector 34816.
+        let paperwhite = &crate::board::PAPERWHITE_3.waveform;
+        for (image, offset, len, expected, size) in [
+            ("mmcblk0.img", paperwhite.start, paperwhite.end - paperwhite.start, "320_R111_AE5021_ED060KD1C2_TC.wrf.gz", 112_121),
+            ("dwindle.img", paperwhite.start, paperwhite.end - paperwhite.start, "320_R171_AE4741_ED060KD1C3_TC.wrf.gz", 111_142),
+            ("kt4/mmcblk1.img", 34_816 * 512, crate::board::KINDLE_10.waveform.end, "320_R275_AE1161_ED060SH2U1_TC.wrf.gz", 45_085),
         ] {
             let path = format!("{}/backup_full/{image}", env!("CARGO_MANIFEST_DIR"));
-            let crate::board::WaveformArea { start, end, .. } = crate::board::PAPERWHITE_3.waveform;
-            let mut area = vec![0; (end - start) as usize];
-            File::open(&path).unwrap().read_exact_at(&mut area, start).unwrap();
+            let mut area = vec![0; len as usize];
+            File::open(&path).unwrap().read_exact_at(&mut area, offset).unwrap();
             let (name, contents) = find(&area).unwrap();
-            assert_eq!((name.as_str(), contents.len()), (expected, len), "{image}");
+            assert_eq!((name.as_str(), contents.len()), (expected, size), "{image}");
             assert_eq!(contents[..2], [0x1f, 0x8b], "{image}: not gzip");
         }
     }

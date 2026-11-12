@@ -9,7 +9,8 @@
 //! and the error says so.
 //!
 //! Without the feature, every module comes from `/lib/modules/<release>` on the root, as
-//! recovery's do.
+//! recovery's do. The kernel built in, and ours built for Amazon's, are for one board
+//! ([`bundle_board`]): on another, Amazon's kernel gets every module from the root.
 //!
 //! `insmod PATH` in the shell loads any file by its path, on any kernel.
 
@@ -23,8 +24,22 @@ pub mod bundle {
     include!(concat!(env!("OUT_DIR"), "/kernel.rs"));
 }
 
-/// Amazon's kernel's release, which U-Boot boots.
-pub const AMAZONS: &str = "3.0.35-lab126";
+/// Amazon's kernel's release on this board, which U-Boot boots.
+pub fn amazons() -> &'static str {
+    crate::board::get().amazons_kernel
+}
+
+/// The board the kernel built into this binary is for, and ours built for Amazon's kernel.
+#[cfg(feature = "kernel")]
+pub fn bundle_board() -> &'static crate::board::Board {
+    &crate::board::PAPERWHITE_3
+}
+
+/// Whether the kernel and modules built in are for the board this is running on.
+#[cfg(feature = "kernel")]
+pub fn bundle_is_for_this_board() -> bool {
+    std::ptr::eq(bundle_board(), crate::board::get())
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kernel {
@@ -39,15 +54,16 @@ pub enum Kernel {
 
 impl Kernel {
     pub fn running() -> Kernel {
-        Kernel::of(&sys::uname_release(), &sys::uname_version())
+        Kernel::of(&sys::uname_release(), &sys::uname_version(), amazons())
     }
 
-    fn of(release: &str, version: &str) -> Kernel {
+    /// The kernel with this `release` and `uname -v`, where Amazon's is `amazons`.
+    fn of(release: &str, version: &str, amazons: &str) -> Kernel {
         #[cfg(feature = "kernel")]
         if version.split_whitespace().last() == Some(bundle::ID) {
             return Kernel::Bundled;
         }
-        if release == AMAZONS {
+        if release == amazons {
             return Kernel::Amazons;
         }
         Kernel::Other { release: release.to_owned(), version: version.to_owned() }
@@ -107,6 +123,21 @@ macro_rules! stock {
     };
 }
 
+/// One that only Amazon's kernel has, on the root: our kernel has no use for it, or this
+/// binary has no kernel for its board.
+macro_rules! amazons_only {
+    ($name:literal, $path:literal) => {
+        Module {
+            name: $name,
+            path: $path,
+            #[cfg(feature = "kernel")]
+            ours: None,
+            #[cfg(feature = "kernel")]
+            amazons: None,
+        }
+    };
+}
+
 /// One of ours, built for both kernels.
 macro_rules! ours {
     ($name:literal, $path:literal, $built:ident) => {
@@ -144,18 +175,16 @@ pub const ATH6KL_SDIO: Module = stock!(
 /// Amazon's own module for their gentler waveforms, which their panel driver needs to load. Our
 /// panel driver is built without those waveforms, so this module is only loaded on Amazon's
 /// kernel.
-pub const EINK: Module = Module {
-    name: "mxc_epdc_eink",
-    path: "extra/mxc_epdc_eink.ko",
-    #[cfg(feature = "kernel")]
-    ours: None,
-    #[cfg(feature = "kernel")]
-    amazons: None,
-};
+pub const EINK: Module = amazons_only!("mxc_epdc_eink", "extra/mxc_epdc_eink.ko");
 pub const EPDC: Module = stock!("mxc_epdc_fb", "kernel/drivers/video/mxc/mxc_epdc_fb.ko", KERNEL_DRIVERS_VIDEO_MXC_MXC_EPDC_FB_KO);
 pub const CYTTSP4_I2C: Module = stock!("cyttsp4_i2c", "kernel/drivers/input/touchscreen/cyttsp4_i2c.ko", KERNEL_DRIVERS_INPUT_TOUCHSCREEN_CYTTSP4_I2C_KO);
 pub const CYTTSP4_CORE: Module = stock!("cyttsp4_core", "kernel/drivers/input/touchscreen/cyttsp4_core.ko", KERNEL_DRIVERS_INPUT_TOUCHSCREEN_CYTTSP4_CORE_KO);
 pub const CYTTSP4_MT_B: Module = stock!("cyttsp4_mt_b", "kernel/drivers/input/touchscreen/cyttsp4_mt_b.ko", KERNEL_DRIVERS_INPUT_TOUCHSCREEN_CYTTSP4_MT_B_KO);
+
+// The Kindle basic 10th generation's touchscreen, on Amazon's kernel. Their initramfs has
+// loaded the panel's driver already, with its waveform.
+pub const CYTTSP5: Module = amazons_only!("cyttsp5", "kernel/drivers/input/touchscreen/cyttsp5.ko");
+pub const CYTTSP5_I2C: Module = amazons_only!("cyttsp5_i2c", "kernel/drivers/input/touchscreen/cyttsp5_i2c.ko");
 
 // Ours.
 /// Memory for an app and PID 1 to share: `modules/README.md`.
@@ -178,7 +207,7 @@ fn source(module: &Module, kernel: &Kernel) -> io::Result<Source> {
     #[cfg(feature = "kernel")]
     return match kernel {
         Kernel::Bundled => module.ours.map(Source::Built).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{} isn't for our kernel", module.name))),
-        Kernel::Amazons => Ok(module.amazons.map_or_else(|| disk(AMAZONS, module), Source::Built)),
+        Kernel::Amazons => Ok(module.amazons.filter(|_| bundle_is_for_this_board()).map_or_else(|| disk(amazons(), module), Source::Built)),
         Kernel::Other { version, .. } => Err(io::Error::new(
             io::ErrorKind::NotFound,
             format!("dwindle's modules only load into the kernel built into dwindle ({}), and this is {version}; insmod PATH loads a module from a file", bundle::ID),
@@ -186,7 +215,7 @@ fn source(module: &Module, kernel: &Kernel) -> io::Result<Source> {
     };
     #[cfg(not(feature = "kernel"))]
     return Ok(match kernel {
-        Kernel::Amazons => disk(AMAZONS, module),
+        Kernel::Amazons => disk(amazons(), module),
         Kernel::Other { release, .. } => disk(release, module),
     });
 }
@@ -231,15 +260,15 @@ mod tests {
 
     #[test]
     fn amazons_kernel_is_known_by_its_release() {
-        assert_eq!(Kernel::of(AMAZONS, "#8 PREEMPT Tue Aug 1 13:22:47 PDT 2023"), Kernel::Amazons);
-        let other = Kernel::of("3.0.35-dwindle", "#1 PREEMPT dwindle 0123456789 00000000");
+        assert_eq!(Kernel::of("3.0.35-lab126", "#8 PREEMPT Tue Aug 1 13:22:47 PDT 2023", "3.0.35-lab126"), Kernel::Amazons);
+        let other = Kernel::of("3.0.35-dwindle", "#1 PREEMPT dwindle 0123456789 00000000", "3.0.35-lab126");
         assert!(matches!(other, Kernel::Other { .. }));
     }
 
     #[cfg(feature = "kernel")]
     #[test]
     fn ours_is_known_by_its_build_id_and_gets_only_whats_built_in() {
-        let kernel = Kernel::of("3.0.35-dwindle", &format!("#1 PREEMPT dwindle 0123456789-dirty {}", bundle::ID));
+        let kernel = Kernel::of("3.0.35-dwindle", &format!("#1 PREEMPT dwindle 0123456789-dirty {}", bundle::ID), "3.0.35-lab126");
         assert_eq!(kernel, Kernel::Bundled);
         assert!(matches!(source(&G_ETHER, &kernel), Ok(Source::Built(image)) if image.starts_with(b"\x7fELF")));
         assert!(source(&EINK, &kernel).is_err());
@@ -255,14 +284,14 @@ mod tests {
     #[cfg(feature = "kernel")]
     #[test]
     fn another_build_of_ours_gets_nothing() {
-        let kernel = Kernel::of("3.0.35-dwindle", "#1 PREEMPT dwindle 0123456789 00000000");
+        let kernel = Kernel::of("3.0.35-dwindle", "#1 PREEMPT dwindle 0123456789 00000000", "3.0.35-lab126");
         assert!(source(&G_ETHER, &kernel).is_err());
     }
 
     #[cfg(not(feature = "kernel"))]
     #[test]
     fn without_the_kernel_everything_is_on_the_root() {
-        let kernel = Kernel::of("3.0.35-dwindle", "#1 PREEMPT dwindle 0123456789 00000000");
+        let kernel = Kernel::of("3.0.35-dwindle", "#1 PREEMPT dwindle 0123456789 00000000", "3.0.35-lab126");
         assert!(matches!(source(&G_ETHER, &kernel), Ok(Source::Disk(path)) if path == Path::new("/lib/modules/3.0.35-dwindle/kernel/drivers/usb/gadget/g_ether.ko")));
     }
 }

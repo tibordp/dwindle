@@ -10,6 +10,7 @@ pub const EV_SYN: u16 = 0;
 pub const EV_KEY: u16 = 1;
 pub const EV_ABS: u16 = 3;
 pub const SYN_REPORT: u16 = 0;
+pub const SYN_MT_REPORT: u16 = 2;
 pub const KEY_POWER: u16 = 116;
 pub const ABS_MT_SLOT: u16 = 0x2f;
 pub const ABS_MT_POSITION_X: u16 = 0x35;

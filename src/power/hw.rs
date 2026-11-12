@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use super::core::Led;
-use crate::board::{self, Leds};
+use crate::board::{self, BatteryUnits, Leds};
 const CPUFREQ: &str = "/sys/devices/system/cpu/cpu0/cpufreq";
 const WAKEALARM: &str = "/sys/class/rtc/rtc0/wakealarm";
 
@@ -28,28 +28,31 @@ pub struct Battery {
     pub voltage_mv: u32,
     /// Positive while charging.
     pub current_ma: i32,
-    /// Degrees Fahrenheit: the driver keeps that unit, though the kernel's
-    /// documentation says tenths of a degree Celsius.
+    /// Degrees Celsius.
     pub temperature: i32,
     pub cycle_count: u32,
 }
 
 pub fn battery() -> io::Result<Battery> {
-    let battery = board::get().power.battery;
+    let power = &board::get().power;
+    let battery = power.battery;
+    let voltage: i32 = number(format!("{battery}/voltage_now"))?;
+    let current: i32 = number(format!("{battery}/current_now"))?;
+    let temp: i32 = number(format!("{battery}/temp"))?;
+    let (voltage_mv, current_ma, temperature, cycles) = match power.units {
+        // The MAX77696's driver keeps degrees Fahrenheit, though the kernel's documentation
+        // says tenths of a degree Celsius.
+        BatteryUnits::Max77696 => (voltage, current, (temp - 32) * 5 / 9, "cycle_count"),
+        BatteryUnits::Bd71827 => (voltage / 1000, current / 1000, temp, "battery_cycle"),
+    };
     Ok(Battery {
         capacity: number(format!("{battery}/capacity"))?,
         status: read(format!("{battery}/status"))?,
-        voltage_mv: number(format!("{battery}/voltage_now"))?,
-        current_ma: number(format!("{battery}/current_now"))?,
-        temperature: number(format!("{battery}/temp"))?,
-        cycle_count: number(format!("{battery}/cycle_count"))?,
+        voltage_mv: voltage_mv.max(0) as u32,
+        current_ma,
+        temperature,
+        cycle_count: number(format!("{battery}/{cycles}"))?,
     })
-}
-
-impl Battery {
-    pub fn celsius(&self) -> i32 {
-        (self.temperature - 32) * 5 / 9
-    }
 }
 
 /// The fuel gauge's reading of the battery.
@@ -61,8 +64,14 @@ pub struct Gauge {
 }
 
 pub fn gauge() -> io::Result<Gauge> {
-    let gauge = board::get().power.gauge.ok_or_else(|| missing("fuel gauge"))?;
-    Ok(Gauge { charge_mah: number(format!("{gauge}/battery_mAH"))?, full_mah: number(format!("{gauge}/battery_lmd_mAH"))? })
+    let power = &board::get().power;
+    Ok(match power.gauge {
+        board::Gauge::Wario(dir) => Gauge { charge_mah: number(format!("{dir}/battery_mAH"))?, full_mah: number(format!("{dir}/battery_lmd_mAH"))? },
+        board::Gauge::Battery => {
+            let micro = |name: &str| number::<u32>(format!("{}/{name}", power.battery)).map(|uah| uah / 1000);
+            Gauge { charge_mah: micro("charge_now")?, full_mah: micro("charge_full")? }
+        }
+    })
 }
 
 /// The error for a part this board doesn't have.
@@ -99,7 +108,7 @@ pub fn usb_power() -> io::Result<bool> {
 /// The power light: one LED with two channels, which mix.
 const LED_GREEN: u32 = 0;
 const LED_AMBER: u32 = 1;
-/// Plenty for something meant to be glanced at; the range goes up to 127.
+/// Plenty for something meant to be glanced at; the MAX77696's range goes up to 127.
 const LED_LEVEL: u32 = 15;
 
 /// Sets the power light. Manual mode makes the chip do as it's told:
@@ -110,10 +119,18 @@ pub(super) fn set_led(led: Led) -> io::Result<()> {
         Led::Charging => (0, LED_LEVEL),
         Led::Charged => (LED_LEVEL, 0),
     };
-    let Leds::Max77696 { device } = board::get().power.leds;
-    for (channel, level) in [(LED_GREEN, green), (LED_AMBER, amber)] {
-        fs::write(format!("{device}/max77696-leds.{channel}/manual_mode"), "1")?;
-        fs::write(format!("/sys/class/leds/max77696-leds.{channel}/brightness"), level.to_string())?;
+    match board::get().power.leds {
+        Leds::Max77696 { device } => {
+            for (channel, level) in [(LED_GREEN, green), (LED_AMBER, amber)] {
+                fs::write(format!("{device}/max77696-leds.{channel}/manual_mode"), "1")?;
+                fs::write(format!("/sys/class/leds/max77696-leds.{channel}/brightness"), level.to_string())?;
+            }
+        }
+        Leds::Classes { green: green_led, amber: amber_led, level } => {
+            let lit = |on: u32| if on > 0 { level } else { 0 };
+            fs::write(format!("{green_led}/brightness"), lit(green).to_string())?;
+            fs::write(format!("{amber_led}/brightness"), lit(amber).to_string())?;
+        }
     }
     Ok(())
 }

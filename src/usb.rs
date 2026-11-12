@@ -152,7 +152,7 @@ fn port() -> std::sync::MutexGuard<'static, Port> {
 /// stack is logged and carried on from, as only the gadget can tell whether it's
 /// working.
 fn load(mode: Mode) -> io::Result<()> {
-    let stack = if mode.gadget().is_some() { stack() } else { &stack()[..1] };
+    let stack = if mode.gadget().is_some() { stack() } else { &stack()[..stack().len().min(1)] };
     for module in stack {
         match modules::load(module, "") {
             Ok(()) => log!("module {}: loaded", module.name),
@@ -204,7 +204,7 @@ fn unload(mode: Mode) -> io::Result<()> {
             log!("usb: flushing {}: {e}", drive());
         }
     }
-    for module in stack()[1..].iter().rev() {
+    for module in stack().iter().skip(1).rev() {
         if let Err(e) = modules::unload(module) {
             log!("module {}: unload: {e}", module.name);
         }
@@ -498,8 +498,9 @@ pub fn let_go_for_kexec() {
     if let Err(e) = unload(loaded()) {
         log!("usb: {e}");
     }
-    let otg = stack()[0];
-    if let Err(e) = modules::unload(otg) {
+    if let Some(otg) = stack().first()
+        && let Err(e) = modules::unload(otg)
+    {
         log!("module {}: unload: {e}", otg.name);
     }
 }

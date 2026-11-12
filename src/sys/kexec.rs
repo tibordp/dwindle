@@ -75,6 +75,9 @@ pub fn into_ours() {
     let why = match modules::Kernel::running() {
         modules::Kernel::Bundled => return,
         modules::Kernel::Other { .. } => "booted on another kernel".to_owned(),
+        modules::Kernel::Amazons if !modules::bundle_is_for_this_board() => {
+            format!("the kernel built in is for the {}", modules::bundle_board().name)
+        }
         modules::Kernel::Amazons => jump(),
     };
     log!("kexec: {why}; staying on this kernel");

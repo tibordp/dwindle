@@ -1659,7 +1659,7 @@ fn pgm(s: &Surface) -> Vec<u8> {
 fn spawn_touch(path: &'static str, width: u32, height: u32, tx: Sender<Msg>) {
     let read = move || -> io::Result<()> {
         let device = Device::open_waiting(path, Duration::from_secs(30))?;
-        let mut touchscreen = Touchscreen::open(device, width, height)?;
+        let mut touchscreen = Touchscreen::open(device, crate::board::get().touch.protocol, width, height)?;
         if let Err(e) = touch::stop_grip_suppression() {
             log!("ui: touch: grip suppression: {e}");
         }

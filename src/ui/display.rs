@@ -14,8 +14,9 @@ const FB_BLANK_UNBLANK: libc::c_ulong = 0;
 
 // _IOW('F', 0x2E, struct mxcfb_update_data) and
 // _IOWR('F', 0x2F, struct mxcfb_update_marker_data); the sizes are encoded
-// in the numbers, and are checked below.
+// in the numbers, and are checked below. Rex's update data is longer.
 const MXCFB_SEND_UPDATE: libc::c_ulong = 0x4048_462E;
+const MXCFB_SEND_UPDATE_REX: libc::c_ulong = 0x4050_462E;
 const MXCFB_WAIT_FOR_UPDATE_COMPLETE: libc::c_ulong = 0xC008_462F;
 
 /// Only pixels that change are driven.
@@ -29,6 +30,9 @@ const TEMP_USE_AMBIENT: i32 = 0x1000;
 pub enum Driver {
     /// `mxc_epdc_fb`, on the Paperwhite 3.
     Wario,
+    /// `mxc_epdc_v2_fb`, on the Kindle basic 10th generation, with its own update data and
+    /// numbers.
+    Rex,
 }
 
 impl Driver {
@@ -39,6 +43,10 @@ impl Driver {
             (Driver::Wario, Waveform::Gc16) => 2,
             (Driver::Wario, Waveform::A2) => 4,
             (Driver::Wario, Waveform::Gl16) => 5,
+            (Driver::Rex, Waveform::Du) => 1,
+            (Driver::Rex, Waveform::Gc16) => 2,
+            (Driver::Rex, Waveform::Gl16) => 3,
+            (Driver::Rex, Waveform::A2) => 6,
         }
     }
 }
@@ -136,6 +144,23 @@ struct UpdateData {
     alt_buffer_data: AltBufferData,
 }
 
+/// Rex's: dithering fields after `flags`, and the history modes moved to the end.
+#[repr(C)]
+#[derive(Default)]
+struct UpdateDataRex {
+    update_region: Rect,
+    waveform_mode: u32,
+    update_mode: u32,
+    update_marker: u32,
+    temp: i32,
+    flags: u32,
+    dither_mode: i32,
+    quant_bit: i32,
+    alt_buffer_data: AltBufferData,
+    hist_bw_waveform_mode: u32,
+    hist_gray_waveform_mode: u32,
+}
+
 #[repr(C)]
 #[derive(Default)]
 struct UpdateMarkerData {
@@ -144,6 +169,7 @@ struct UpdateMarkerData {
 }
 
 const _: () = assert!(size_of::<UpdateData>() == 72);
+const _: () = assert!(size_of::<UpdateDataRex>() == 80);
 const _: () = assert!(size_of::<UpdateMarkerData>() == 8);
 
 /// The waveforms the driver is to choose between if it has to send an update again, for
@@ -231,17 +257,37 @@ impl Framebuffer {
     pub fn update(&mut self, region: Rect, waveform: Waveform, full: bool) -> io::Result<u32> {
         self.marker = self.marker.wrapping_add(1).max(1);
         let (bw, gray) = again(waveform, full);
-        let mut data = UpdateData {
-            update_region: region,
-            waveform_mode: self.driver.mode(waveform),
-            update_mode: if full { UPDATE_MODE_FULL } else { UPDATE_MODE_PARTIAL },
-            update_marker: self.marker,
-            hist_bw_waveform_mode: self.driver.mode(bw),
-            hist_gray_waveform_mode: self.driver.mode(gray),
-            temp: TEMP_USE_AMBIENT,
-            ..Default::default()
-        };
-        ioctl(&self.file, MXCFB_SEND_UPDATE, &mut data)?;
+        let (driver, update_marker) = (self.driver, self.marker);
+        let (waveform_mode, update_mode) = (driver.mode(waveform), if full { UPDATE_MODE_FULL } else { UPDATE_MODE_PARTIAL });
+        let (hist_bw_waveform_mode, hist_gray_waveform_mode) = (driver.mode(bw), driver.mode(gray));
+        match driver {
+            Driver::Wario => {
+                let mut data = UpdateData {
+                    update_region: region,
+                    waveform_mode,
+                    update_mode,
+                    update_marker,
+                    hist_bw_waveform_mode,
+                    hist_gray_waveform_mode,
+                    temp: TEMP_USE_AMBIENT,
+                    ..Default::default()
+                };
+                ioctl(&self.file, MXCFB_SEND_UPDATE, &mut data)?;
+            }
+            Driver::Rex => {
+                let mut data = UpdateDataRex {
+                    update_region: region,
+                    waveform_mode,
+                    update_mode,
+                    update_marker,
+                    hist_bw_waveform_mode,
+                    hist_gray_waveform_mode,
+                    temp: TEMP_USE_AMBIENT,
+                    ..Default::default()
+                };
+                ioctl(&self.file, MXCFB_SEND_UPDATE_REX, &mut data)?;
+            }
+        }
         Ok(self.marker)
     }
 

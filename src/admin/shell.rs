@@ -777,7 +777,7 @@ fn battery() -> std::io::Result<String> {
     let mut out = String::new();
     let _ = writeln!(out, "battery {}% {}", b.capacity, b.status.to_lowercase());
     let _ = writeln!(out, "voltage {} mV, current {} mA", b.voltage_mv, b.current_ma);
-    let _ = writeln!(out, "temperature {} (driver units, likely F)", b.temperature);
+    let _ = writeln!(out, "temperature {} °C", b.temperature);
     let _ = writeln!(out, "cycles {}", b.cycle_count);
     let _ = writeln!(out, "charger {}", if c.online { c.kind.as_str() } else { "none" });
     Ok(out)

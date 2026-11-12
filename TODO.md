@@ -164,31 +164,28 @@ our own kernel comes by kexec, as on the PW3. p3 `keys`, p6 `miscdata` and p7 `s
 
 **The differences:**
 
-- **The board, in code:** a second entry in `src/board.rs`, recognised by the device tree's
-  `compatible` (`amzn,imx6sll-rex`), with the paths and numbers below. Only the kernel built
-  into main would differ between the two builds.
-- **The panel:** `mxc_epdc_v2_fb`, 600 by 800 at 167 ppi (stride 608). `mxcfb_update_data`
-  is 80 bytes (`dither_mode` and `quant_bit` added, the `hist_*` fields moved to the end), so
-  `MXCFB_SEND_UPDATE` is `0x4050462E`, and the waveform modes are DU 1, GC16 2, GL16 3, A2 6.
-  The layouts and the panel timings need measuring again at the smaller size.
-- **The waveform reader** (`src/sys/waveform.rs`): FAT12 as well as FAT32, from p2.
-- **Touch:** `cyttsp5_mt` (Parade), event2; `gt9xx` is registered too, for other panels.
-- **Power:** a ROHM BD71827 (`bd71827_bat`, `bd71827_ac`, its RTC as rtc0, a power key on
-  event1 as well as the SoC's on event0), the light on `/sys/class/backlight/bl` (0-2399, an
-  LM3695), LEDs `amber` and `green`. Sleep is `mem`. No hall sensor.
+- **The board, in code:** `KINDLE_10` in `src/board.rs` has the panel's driver, touch
+  (protocol A on Amazon's kernel), power, the disk and the waveform's FAT12 partition. USB and
+  Wi-Fi aren't in it yet.
+- **The panel's timings** need measuring again on its driver, `mxc_epdc_v2_fb`.
+- **The screen's size:** 600 by 800 at 167 ppi, where the toolkit, its theme and the apps are
+  laid out in pixels for 1072 by 1448 at 300.
 - **Wi-Fi:** a Broadcom 4343W on `bcmdhd`, with cfg80211. Whether it hands EAPOL to our own
   supplicant and takes keys over nl80211 is the biggest unknown. Its firmware and NVRAM stay
   on the device, in `/opt/brcm_4343w`.
 - **USB:** the ChipIdea `ci_hdrc` driver in place of `arcotg_udc`, with configfs and
   FunctionFS available. `src/sys/udc.rs` and the GadgetFS patch were written for arcotg.
 - **Our kernel:** a full build of 4.1.15 for its `Module.symvers` (MODVERSIONS), IPv6, TUN,
-  the gadget changes. kexec has to pass a device tree rather than ATAGs, cope with an SMP
-  kernel on one core, and keep clear of the memory `falcon` reserves at 0x9ffc0000.
+  the gadget changes. Amazon's source leaves out `mxc_epdc_fb_lab126.c`, which the panel
+  driver includes under `CONFIG_LAB126`, so the panel driver doesn't build from it: our kernel
+  needs Amazon's module to load into it, or that file written again. kexec has to pass a
+  device tree rather than ATAGs, cope with an SMP kernel on one core, and keep clear of the
+  memory `falcon` reserves at 0x9ffc0000.
 
 **In order:**
 
-1. The KT4 board: panel, waveform, touch, power, store. Main without our kernel (`full`), on
-   Amazon's, tried for one boot through the shim, which falls back to Amazon's system until
-   recovery is ported.
+1. The screen's size. Then main on Amazon's kernel, tried for one boot through the shim, with
+   `/sbin/dwindle.recovery` a link to Amazon's own init script (kept as `/sbin/init.orig`) so
+   that any boot that isn't armed goes back to Amazon's system until recovery is ported.
 2. Wi-Fi and USB.
 3. Our kernel by kexec, then recovery and its slot.

@@ -3,7 +3,8 @@
 //! a device itself.
 //!
 //! The board is recognised at the first [`get`], from the device tree: the Paperwhite 3's
-//! kernel has none, so a kernel without a device tree is taken as that.
+//! kernel has none, so a kernel without a device tree is taken as that, and so is a device tree
+//! of a board not described here.
 
 use std::sync::OnceLock;
 
@@ -14,6 +15,8 @@ use crate::sys::modules::{self, Module};
 pub struct Board {
     /// Its name, for the log and `status`.
     pub name: &'static str,
+    /// The release of Amazon's kernel, which U-Boot boots.
+    pub amazons_kernel: &'static str,
     pub disk: Disk,
     /// Where Amazon keeps the panel's waveform: see [`crate::sys::waveform`].
     pub waveform: WaveformArea,
@@ -57,6 +60,7 @@ pub struct Panel {
 
 pub struct Touch {
     pub device: &'static str,
+    pub protocol: crate::ui::touch::Protocol,
     /// The controller's grip suppression switch, which dwindle turns off.
     pub grip_suppression: Option<&'static str>,
 }
@@ -65,12 +69,13 @@ pub struct Touch {
 pub struct Power {
     /// The battery's power supply class.
     pub battery: &'static str,
+    /// The units its driver reports in.
+    pub units: BatteryUnits,
     /// The charger's power supply class, for the kind of supply.
     pub charger: &'static str,
     /// A file that's `1` while USB supplies power.
     pub usb_present: &'static str,
-    /// The fuel gauge, with its charge and learned capacity in mAh.
-    pub gauge: Option<&'static str>,
+    pub gauge: Gauge,
     /// The hall sensor for a cover's magnet: `1` when covered.
     pub hall: Option<&'static str>,
     pub leds: Leds,
@@ -78,11 +83,30 @@ pub struct Power {
     pub backlight: &'static str,
 }
 
+/// How a battery driver reports, which differs from the kernel's documented units.
+pub enum BatteryUnits {
+    /// The MAX77696's: mV, mA, degrees Fahrenheit, and `cycle_count`.
+    Max77696,
+    /// The kernel's: µV, µA, and degrees Celsius, as the BD71827's are, with its cycles in
+    /// `battery_cycle`.
+    Bd71827,
+}
+
+/// The fuel gauge's reading of the charge, and of the charge when full, as it has learned it.
+pub enum Gauge {
+    /// Lab126's Wario gauge device: `battery_mAH` and `battery_lmd_mAH`, in mAh.
+    Wario(&'static str),
+    /// The battery's own `charge_now` and `charge_full`, in µAh.
+    Battery,
+}
+
 /// The power light.
 pub enum Leds {
     /// The MAX77696's: one LED with a green and an amber channel, which mix, each switched to
     /// manual mode under the chip's I2C `device`.
     Max77696 { device: &'static str },
+    /// A green and an amber LED class, each lit at `level`.
+    Classes { green: &'static str, amber: &'static str, level: u32 },
 }
 
 /// The USB device side.
@@ -104,6 +128,7 @@ pub struct Wifi {
 /// firmware 5.16.2.1.1.
 pub static PAPERWHITE_3: Board = Board {
     name: "Kindle Paperwhite 3",
+    amazons_kernel: "3.0.35-lab126",
     disk: Disk { emmc: "/dev/mmcblk0", root: "/dev/mmcblk0p1", data: "/dev/mmcblk0p3", store: "/dev/mmcblk0p4" },
     // Before p1, which starts at 32 MiB.
     waveform: WaveformArea { device: "/dev/mmcblk0", start: 0x1c4_1000, end: 0x200_0000 },
@@ -115,14 +140,16 @@ pub static PAPERWHITE_3: Board = Board {
     },
     touch: Touch {
         device: "/dev/input/event1",
+        protocol: crate::ui::touch::Protocol::B,
         grip_suppression: Some("/sys/devices/platform/imx-i2c.1/i2c-1/1-0024/main_ttsp_core.cyttsp4_i2c_adapter/enable_grip_suppression"),
     },
     power_button: "/dev/input/event0",
     power: Power {
         battery: "/sys/class/power_supply/max77696-battery",
+        units: BatteryUnits::Max77696,
         charger: "/sys/class/power_supply/max77696-charger",
         usb_present: "/sys/class/power_supply/max77696-uic/present",
-        gauge: Some("/sys/devices/system/wario_battery/wario_battery0"),
+        gauge: Gauge::Wario("/sys/devices/system/wario_battery/wario_battery0"),
         hall: Some("/sys/devices/system/wario_hall/wario_hall0/hall_detect"),
         leds: Leds::Max77696 { device: "/sys/devices/platform/imx-i2c.0/i2c-0/0-003c" },
         backlight: "/sys/class/backlight/max77696-bl",
@@ -143,13 +170,50 @@ pub static PAPERWHITE_3: Board = Board {
     },
 };
 
+/// The Kindle basic 10th generation (2019), Lab126's "Rex" board, an i.MX6SLL, on Amazon's
+/// firmware 5.18.1.1.1. USB and Wi-Fi aren't described yet.
+pub static KINDLE_10: Board = Board {
+    name: "Kindle basic 10th generation",
+    amazons_kernel: "4.1.15-lab126",
+    disk: Disk { emmc: "/dev/mmcblk1", root: "/dev/mmcblk1p8", data: "/dev/mmcblk1p9", store: "/dev/mmcblk1p10" },
+    // A partition of its own, "wfm", of 4 MiB.
+    waveform: WaveformArea { device: "/dev/mmcblk1p2", start: 0, end: 0x40_0000 },
+    panel: Panel {
+        framebuffer: "/dev/fb0",
+        driver: crate::ui::display::Driver::Rex,
+        // The panel's driver is loaded already, by Amazon's initramfs.
+        modules: &[&modules::CYTTSP5, &modules::CYTTSP5_I2C],
+    },
+    touch: Touch {
+        // After the two power keys, which are built in.
+        device: "/dev/input/event2",
+        // Amazon's kernel has the driver report in protocol A.
+        protocol: crate::ui::touch::Protocol::A,
+        grip_suppression: Some("/sys/bus/i2c/devices/1-0024/enable_grip_suppression"),
+    },
+    // The PMIC's, which the button is wired to; the SoC's own, event0, never fires.
+    power_button: "/dev/input/event1",
+    power: Power {
+        battery: "/sys/class/power_supply/bd71827_bat",
+        units: BatteryUnits::Bd71827,
+        charger: "/sys/class/power_supply/bd71827_ac",
+        usb_present: "/sys/class/power_supply/imx_usb_charger/present",
+        gauge: Gauge::Battery,
+        hall: Some("/sys/bus/platform/devices/rex_hall/hall_detect"),
+        leds: Leds::Classes { green: "/sys/class/leds/green", amber: "/sys/class/leds/amber", level: 30 },
+        backlight: "/sys/class/backlight/bl",
+    },
+    usb: Usb { stack: &[], drive_backing: "", gadgetfs_controller: "" },
+    wifi: Wifi { modules: &[] },
+};
+
 /// The board this is running on.
 pub fn get() -> &'static Board {
     static BOARD: OnceLock<&'static Board> = OnceLock::new();
     BOARD.get_or_init(|| {
         let compatible = std::fs::read("/proc/device-tree/compatible").ok();
         let board = of(compatible.as_deref());
-        if let Some(compatible) = compatible.filter(|_| std::ptr::eq(board, &PAPERWHITE_3)) {
+        if let Some(compatible) = compatible.filter(|c| std::ptr::eq(board, &PAPERWHITE_3) && !c.is_empty()) {
             log!("board: unknown, compatible with {}; going on as a {}", names(&compatible).join(", "), board.name);
         }
         board
@@ -159,8 +223,8 @@ pub fn get() -> &'static Board {
 /// The board with this device tree `compatible` list, or without a device tree.
 fn of(compatible: Option<&[u8]>) -> &'static Board {
     match compatible {
-        None => &PAPERWHITE_3,
-        Some(_) => &PAPERWHITE_3,
+        Some(c) if names(c).iter().any(|n| n == "amzn,imx6sll-rex") => &KINDLE_10,
+        _ => &PAPERWHITE_3,
     }
 }
 
@@ -176,6 +240,12 @@ mod tests {
     #[test]
     fn a_kernel_without_a_device_tree_is_the_paperwhite_3s() {
         assert!(std::ptr::eq(of(None), &PAPERWHITE_3));
+    }
+
+    #[test]
+    fn rex_is_the_kindle_basic_10th_generation() {
+        assert!(std::ptr::eq(of(Some(b"amzn,imx6sll-rex\0fsl,imx6sll\0")), &KINDLE_10));
+        assert!(std::ptr::eq(of(Some(b"fsl,imx6sll-evk\0fsl,imx6sll\0")), &PAPERWHITE_3));
     }
 
     #[test]

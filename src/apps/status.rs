@@ -272,7 +272,7 @@ fn power_facts() -> Vec<(&'static str, String)> {
     let wake = report.timers.iter().filter(|(_, _, wakes)| *wakes).min_by_key(|(_, due, _)| *due);
     vec![
         ("Battery", battery.as_ref().map_or("unknown".to_owned(), |b| format!("{}%, {}", b.capacity, b.status.to_lowercase()))),
-        ("Now", battery.as_ref().map_or("unknown".to_owned(), |b| format!("{} mA, {:.2} V, {} °C", b.current_ma, b.voltage_mv as f32 / 1000.0, b.celsius()))),
+        ("Now", battery.as_ref().map_or("unknown".to_owned(), |b| format!("{} mA, {:.2} V, {} °C", b.current_ma, b.voltage_mv as f32 / 1000.0, b.temperature))),
         ("Charge", gauge.map_or("unknown".to_owned(), |g| format!("{} of {} mAh", g.charge_mah, g.full_mah))),
         ("Cycles", battery.map_or("unknown".to_owned(), |b| b.cycle_count.to_string())),
         ("Charger", power::charger().map_or("unknown".to_owned(), |c| if c.online { c.kind } else { "none".to_owned() })),
