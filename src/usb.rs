@@ -14,8 +14,6 @@
 
 mod configfs;
 #[cfg(feature = "apps")]
-mod gadgetfs;
-#[cfg(feature = "apps")]
 mod mouse;
 
 #[cfg(feature = "apps")]
@@ -70,8 +68,8 @@ pub enum Mode {
     Serial,
     /// Nothing a computer can see.
     Charge,
-    /// A mouse, written here on top of GadgetFS, for as long as it's [borrowed](borrow_hid).
-    /// Nobody can choose it.
+    /// A mouse, the kernel's HID gadget with the descriptor in `usb/mouse.rs`, for as long as
+    /// it's [borrowed](borrow_hid). Nobody can choose it.
     Hid,
 }
 
@@ -98,7 +96,7 @@ impl Mode {
             Mode::Serial => gadgets.serial.map(|(module, params)| (module, params.to_owned())),
             Mode::Charge => None,
             #[cfg(feature = "apps")]
-            Mode::Hid => gadgets.gadgetfs.map(|module| (module, String::new())),
+            Mode::Hid => gadgets.hid.map(|module| (module, mouse::module_params())),
             // Only an app can borrow the port, and recovery has none of those.
             #[cfg(not(feature = "apps"))]
             Mode::Hid => None,
@@ -110,7 +108,7 @@ impl Mode {
         let missing = match gadgets() {
             Gadgets::Modules(gadgets) => match self {
                 Mode::Serial => gadgets.serial.is_none(),
-                Mode::Hid => gadgets.gadgetfs.is_none(),
+                Mode::Hid => gadgets.hid.is_none(),
                 Mode::Network | Mode::Drive | Mode::Charge => false,
             },
             Gadgets::Configfs(board) => !configfs::has(board, self),

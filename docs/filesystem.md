@@ -39,8 +39,7 @@ rewrite it.
 
 Mounted at boot besides: `proc` on `/proc`, `sysfs` on `/sys`, a `tmpfs`
 on `/dev` (mode 755), populated by dwindle (there is no devtmpfs), and a `tmpfs`
-on `/var/run`. While the trackpad app has the USB port, `gadgetfs` is mounted on
-`/dev/gadget`.
+on `/var/run`.
 
 An app in a process of its own has a screenful of pixels in a sealed memfd, or on the Paperwhite
 3, whose kernel has no memfd, from `/dev/dwindle-buffer`, which is memory and has no file.
@@ -100,8 +99,9 @@ the binary.
   (with `board_data_file=` pointing into `/opt/ar6k`).
 - Ours, built into main for either kernel (`modules/README.md`), and not loaded by recovery:
   `extra/dwindle_buffer.ko`, the first time an app in a process of its own starts on the
-  Paperwhite 3, without which those apps don't start there, and say why; and `extra/gadgetfs-replies.ko`, GadgetFS patched,
-  while the trackpad app has the USB port, without which it says so; and
+  Paperwhite 3, without which those apps don't start there, and say why; and `extra/g_hid.ko`,
+  the HID gadget patched to take its descriptor as parameters, while the trackpad app has the
+  USB port, without which it says so; and
   `extra/dwindle_kexec.ko`, at every boot of main on Amazon's kernel to boot ours, and for the
   shell's `kexec`.
 - The shell's `insmod PATH` takes any path under it.
@@ -143,8 +143,7 @@ Nodes are made from `/sys/dev/{block,char}` at boot and from uevents later
 command and the stall watcher: USB controller registers, which they read
 and, to clear the NAK bits, write), `/dev/mmcblk0p3` (mounted),
 `/dev/root` (remounted), `/dev/mmcblk0p4` and `/dev/loop0` (the user store),
-`/dev/ttyGS0` (the serial console), `/dev/gadget/fsl-usb2-udc` and its endpoints
-(the trackpad app), `/dev/dwindle-buffer` (an app's pixels), `/dev/dwindle-kexec` (booting our
+`/dev/ttyGS0` (the serial console), `/dev/hidg0` (the trackpad app), `/dev/dwindle-buffer` (an app's pixels), `/dev/dwindle-kexec` (booting our
 kernel, and `kexec`), `/dev/mmcblk0`, read-only (the panel's waveform, from before p1),
 `/dev/loop1` to `/dev/loop7` (chroots' images), and `/dev/pts` (devpts, mounted at boot, mode
 620, group 5) with `/dev/ptmx` (made from sysfs as the rest are), bound into chroots.

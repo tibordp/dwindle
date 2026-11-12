@@ -171,9 +171,8 @@ our own kernel comes by kexec, as on the PW3. p3 `keys`, p6 `miscdata` and p7 `s
 - **The screen's size:** scaled in the toolkit (`docs/ui.md`, "Panels of other sizes"). Still to
   look at on the panel itself: the games' pixel-exact boards, the dots of `fill_dots`, and
   whether text wants hinting at 167 ppi.
-- **USB:** network, drive and serial work through configfs on both kernels. Trackpad's HID
-  waits: `f_hid` is in our kernel only, and the mouse (`usb/mouse.rs`) is written on GadgetFS,
-  so it'd need writing its reports to `/dev/hidg0` instead.
+- **USB:** network, drive and serial work through configfs on both kernels, and Trackpad's HID
+  on ours, which has `f_hid`.
 
 **Our kernel, in order:**
 
@@ -187,6 +186,6 @@ our own kernel comes by kexec, as on the PW3. p3 `keys`, p6 `miscdata` and p7 `s
    `MODULE_FORCE_LOAD` allows, after p2 is mounted read-only at `/mnt/wfm` for its waveform.
 3. **kexec:** works by hand, with `kexec PATH`: dwindle comes up on our kernel with the panel,
    touch and Wi-Fi (see `modules/README.md`).
-4. **Bring-up on it:** done, but for Trackpad's HID (above).
+4. **Bring-up on it:** done.
 5. **In main:** the kernel bundled per board, booted into at boot.
 6. Then recovery on the KT4, its slot, and stock removed, which frees the root's space.

@@ -55,7 +55,7 @@ the Kindle's root:
 | `boot/zImage` | `build-kernel.sh` | our kernel |
 | `kernel.config.diff` | `build-kernel.sh` | every option of it that isn't as Amazon's |
 | `lib/modules/3.0.35-dwindle/` | `build-kernel.sh` | every module for it |
-| `lib/modules/3.0.35-lab126/extra/` | `build.sh` | `dwindle_kexec`, `dwindle_buffer` and `gadgetfs-replies` for Amazon's |
+| `lib/modules/3.0.35-lab126/extra/` | `build.sh` | `dwindle_kexec`, `dwindle_buffer` and `g_hid` for Amazon's |
 
 A module only loads into the kernel it was built for. The kernel checks one thing, a
 module's vermagic against its own: `3.0.35-dwindle preempt mod_unload ARMv7 p2v8` for ours,
@@ -196,7 +196,7 @@ up for each build, which `kernel/out/build-id` has too. `/proc/version` says `dw
 | Chroots | cgroups v1 with only the freezer and CPU accounting; UTS namespaces and no others; `security.*` extended attributes on ext3, for file capabilities |
 | Safer defaults | ext3 mounts `data=ordered` unless told otherwise |
 | Finding out what went wrong | `user_debug=`; a `power/async` file per device |
-| Modules stock doesn't have | GadgetFS |
+| Modules stock doesn't have | the HID gadget |
 | Only the drivers in use | modules for the drivers dwindle loads and unloads itself; TUN and FUSE built in; none of the drivers for other Kindles on the board, the 3G modem, or looking into hardware |
 | Firmware in the kernel | only `firmware/`: NXP's SDMA firmware 3.6 from linux-firmware, in place of Amazon's two blobs |
 
@@ -232,7 +232,7 @@ applied to it, so a series that's changed is taken off again first.
 | Patch | |
 |---|---|
 | `0000-timeconst-perl` | builds with a Perl newer than 5.22 |
-| `0001-gadgetfs-replies` | GadgetFS answers control requests from a table; see [below](#the-gadgetfs-patch) |
+| `0001-g-hid-parameters` | the HID gadget takes its descriptor as parameters; see [below](#the-trackpads-gadget) |
 | `0002-mntns-setns` | `setns()` for the mount namespace, from 3.8 |
 | `0003-uts-release` | a UTS namespace's own kernel release |
 | `0010-fat-fallocate-no-hide-stale` | `fallocate()` on FAT that gives an empty file its clusters without zeroing them |
@@ -304,7 +304,7 @@ unloads some, itself:
 
 | | |
 |---|---|
-| USB | `fsl_otg_arc`, `ehci-hcd`, `arcotg_udc`, and one gadget at a time: `g_ether`, `g_serial`, `g_file_storage` or `gadgetfs-replies`. Changing the port's mode means unloading one gadget and loading another, which 3.0 can only do with modules, and the stack is unloaded for a sleep with USB power and before a kexec |
+| USB | `fsl_otg_arc`, `ehci-hcd`, `arcotg_udc`, and one gadget at a time: `g_ether`, `g_serial`, `g_file_storage` or `g_hid`. Changing the port's mode means unloading one gadget and loading another, which 3.0 can only do with modules, and the stack is unloaded for a sleep with USB power and before a kexec |
 | Wi-Fi | `cfg80211`, `ath6kl_sdio`, and `ath`, which nothing loads: the build only goes into `ath/` through it. dwindle hands the driver its firmware from `/opt/ar6k`, and a driver built into the kernel would ask for firmware before dwindle is there to answer |
 | The panel | `mxc_epdc_fb`, likewise, for its waveform |
 | Touch | `cyttsp4_i2c`, `cyttsp4_core`, `cyttsp4_mt_b`: touch takes the better part of a second to start, and as modules, that happens once USB, the way back in, is up |
@@ -328,8 +328,7 @@ A Kindle that had an earlier build keeps its modules in `/lib/modules/3.0.35-dwi
   doesn't need `mxc_epdc_eink.ko`, Amazon's one proprietary module, which has the REAGL
   waveforms' processing and can't load into this kernel anyway. dwindle doesn't use those
   waveforms. So nothing loaded is built by anyone else, and the kernel isn't tainted.
-- **`extra/gadgetfs-replies.ko`** is the tree's own `gadgetfs.ko`, under the name it has for
-  Amazon's kernel.
+- **`extra/g_hid.ko`** is the tree's own `g_hid.ko`, where it is for Amazon's kernel.
 
 ### Booting it, and its command line
 
@@ -399,25 +398,20 @@ covers. Amazon's module was built without its `pixel_nums`, which nothing uses, 
 the module reads the descriptor's `next` one word early and crashes on its first update:
 `patches-kindle10/0001-pxp-descriptor-as-amazons.patch` takes it out.
 
-## The GadgetFS patch
+## The trackpad's gadget
 
-Stock's USB controller driver, `arcotg_udc`, primes the status stage of a control
-transfer as soon as the gadget's `setup()` returns, and takes the endpoint's direction
-from that. Kernel gadgets queue their answer inside `setup()`, so it works for them.
-GadgetFS hands the request to userspace first, so an answer written later goes the wrong
-way and never reaches the computer, which gives up after 5 s per request. Requests with
-no data stage work, so a device seems to enumerate, but with no strings and no HID report
+The trackpad is the kernel's HID gadget, `g_hid`, with the mouse's report descriptor. In 3.0,
+`g_hid` makes a function only for a `hidg` platform device registered by board code, and the
+Kindle's registers none, so `0001-g-hid-parameters.patch` has it take the descriptor, the
+report's length and the interface's subclass and protocol as parameters, and register that
+device itself. dwindle loads it with them (`usb/mouse.rs`), along with the composite
+framework's ids and strings, and writes a report at a time to `/dev/hidg0`. Our kernel on the
+Kindle basic 10th generation has `f_hid` built in, made through configfs with the same
 descriptor.
 
-The controller's driver is left alone, and comes from stock. Instead, writing tag 2
-rather than 0 to the device's file puts a table of answers before the configurations, and
-`setup()` answers IN requests from it, stalling any it doesn't have. So a device can't
-work out what to answer when asked, only say up front, which suits HID. OUT requests go
-to userspace as usual. The comment at the top of the patch has the table's format.
-
-It also disables a gadget's endpoints when the computer goes away. When the cable's
-pulled, `arcotg_udc` doesn't end the queued requests: it waits up to 15 s for the gadget to
-disable its endpoints, as stock's gadgets do, and then stops the controller. GadgetFS
-leaves that to userspace, so a write waiting on a report stayed stuck, and closing the
-device during those 15 s turned the controller's clock off under that wait, which then
-touched the controller and took the kernel down.
+It's a kernel gadget, not one in userspace through GadgetFS, because of stock's controller
+driver, `arcotg_udc`. It primes the status stage of a control transfer as soon as the
+gadget's `setup()` returns, so an answer from userspace, written later, never reaches the
+computer; and when the cable's pulled it waits for the gadget to disable its endpoints, which
+GadgetFS leaves to userspace. A kernel gadget answers inside `setup()` and disables its own
+endpoints, as stock's gadgets do.

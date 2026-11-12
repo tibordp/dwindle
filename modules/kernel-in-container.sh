@@ -128,8 +128,8 @@ make modules_install INSTALL_MOD_PATH="$STAGE" INSTALL_MOD_STRIP=1 DEPMOD=true >
 find "$MODULES" -maxdepth 1 ! -type d -delete
 mkdir -p "$MODULES/extra" "$STAGE/boot"
 if [ "$BOARD" != kindle10 ]; then
-    # The trackpad's, under the name it has for Amazon's kernel: here it's the tree's own.
-    mv "$MODULES/kernel/drivers/usb/gadget/gadgetfs.ko" "$MODULES/extra/gadgetfs-replies.ko"
+    # The trackpad's, where it is for Amazon's kernel: here it's the tree's own.
+    mv "$MODULES/kernel/drivers/usb/gadget/g_hid.ko" "$MODULES/extra/g_hid.ko"
     for module in "/k/extra-$RELEASE/dwindle_buffer/dwindle_buffer.ko" "/k/extra-$RELEASE/dwindle_kexec/dwindle_kexec.ko"; do
         arm-linux-gnueabi-strip --strip-debug -o "$MODULES/extra/$(basename "$module")" "$module"
     done

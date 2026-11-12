@@ -732,7 +732,7 @@ Either way the computer sees the cable pulled and plugged back in:
 | Drive | `g_file_storage` (`mass_storage`) on the store's partition | the store is unmounted first; ejecting brings it back |
 | Serial | `g_serial` (`acm`) | the shell on `/dev/ttyGS0`, with no login: getting here takes the screen or a shell |
 | Charge | nothing | |
-| Hid | GadgetFS, with a mouse written in `usb/mouse.rs` | borrowed by Trackpad, never chosen; needs a patched module on `/var/local`; not on the Kindle basic 10th generation yet |
+| Hid | `g_hid` (`hid`), with the mouse's descriptor from `usb/mouse.rs`, which writes its reports to `/dev/hidg0` | borrowed by Trackpad, never chosen; on the Kindle basic 10th generation only on our kernel, as Amazon's has no `f_hid` |
 
 The gadgets are each board's (`board::Gadgets`), with configfs's function names in brackets
 above. configfs sets the USB version to 2.0 and each mode's device class as the module gadgets

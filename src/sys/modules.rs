@@ -160,8 +160,9 @@ pub const ARCOTG_UDC: Module = stock!("arcotg_udc", "kernel/drivers/usb/gadget/a
 pub const G_ETHER: Module = stock!("g_ether", "kernel/drivers/usb/gadget/g_ether.ko", KERNEL_DRIVERS_USB_GADGET_G_ETHER_KO);
 pub const G_FILE_STORAGE: Module = stock!("g_file_storage", "kernel/drivers/usb/gadget/g_file_storage.ko", KERNEL_DRIVERS_USB_GADGET_G_FILE_STORAGE_KO);
 pub const G_SERIAL: Module = stock!("g_serial", "kernel/drivers/usb/gadget/g_serial.ko", KERNEL_DRIVERS_USB_GADGET_G_SERIAL_KO);
-/// GadgetFS, patched to answer control requests from a table: `modules/README.md`.
-pub const GADGETFS: Module = ours!("gadgetfs", "extra/gadgetfs-replies.ko", EXTRA_GADGETFS_REPLIES_KO);
+/// The HID gadget, patched to take its function's report descriptor as a parameter, for the
+/// trackpad: `modules/README.md`.
+pub const G_HID: Module = ours!("g_hid", "extra/g_hid.ko", EXTRA_G_HID_KO);
 
 // Wi-Fi.
 pub const CFG80211: Module = stock!("cfg80211", "kernel/compat-wireless/net/wireless/cfg80211.ko", KERNEL_COMPAT_WIRELESS_NET_WIRELESS_CFG80211_KO);

@@ -37,7 +37,21 @@ fn function(mode: Mode) -> Option<(&'static str, &'static str, u16, u16, u8)> {
         Mode::Drive => Some(("mass_storage", "0", 0x1949, 0x0004, PER_INTERFACE)),
         // As g_serial has them for ACM, which gives the console /dev/ttyGS0.
         Mode::Serial => Some(("acm", "GS0", 0x0525, 0xa4a7, COMMUNICATIONS)),
-        Mode::Charge | Mode::Hid => None,
+        // The trackpad's, which gives it /dev/hidg0.
+        #[cfg(feature = "apps")]
+        Mode::Hid => Some(("hid", "usb0", super::mouse::VENDOR, super::mouse::PRODUCT, PER_INTERFACE)),
+        #[cfg(not(feature = "apps"))]
+        Mode::Hid => None,
+        Mode::Charge => None,
+    }
+}
+
+/// What the computer is told the device is called in `mode`.
+fn product_name(mode: Mode) -> &'static str {
+    match mode {
+        #[cfg(feature = "apps")]
+        Mode::Hid => super::mouse::NAME,
+        _ => "dwindle",
     }
 }
 
@@ -85,7 +99,6 @@ fn gadget(board: &Configfs) -> io::Result<()> {
     write(&format!("{GADGET}/bcdUSB"), "0x0200")?;
     fs::create_dir_all(format!("{GADGET}/strings/0x409"))?;
     write(&format!("{GADGET}/strings/0x409/manufacturer"), "dwindle")?;
-    write(&format!("{GADGET}/strings/0x409/product"), "dwindle")?;
     fs::create_dir_all(format!("{CONFIG}/strings/0x409"))?;
     write(&format!("{CONFIG}/strings/0x409/configuration"), "dwindle")?;
     Ok(())
@@ -98,13 +111,24 @@ fn made(board: &Configfs, name: &str, instance: &str) -> io::Result<String> {
         return Ok(dir);
     }
     let needs = board.functions.iter().find(|(n, _)| *n == name).map_or(&[][..], |(_, needs)| *needs);
-    with(needs, || fs::create_dir(&dir))?;
+    with(needs, || fs::create_dir(&dir)).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => io::Error::new(e.kind(), format!("this kernel has no {name} gadget function")),
+        _ => e,
+    })?;
     match name {
         "ecm" => {
             write(&format!("{dir}/dev_addr"), crate::net::DEV_MAC)?;
             write(&format!("{dir}/host_addr"), crate::net::HOST_MAC)?;
         }
         "mass_storage" => write(&format!("{dir}/lun.0/removable"), "1")?,
+        #[cfg(feature = "apps")]
+        "hid" => {
+            use super::mouse;
+            write(&format!("{dir}/subclass"), &mouse::SUBCLASS.to_string())?;
+            write(&format!("{dir}/protocol"), &mouse::PROTOCOL.to_string())?;
+            write(&format!("{dir}/report_length"), &mouse::REPORT_SIZE.to_string())?;
+            fs::write(format!("{dir}/report_desc"), mouse::REPORT).map_err(|e| io::Error::new(e.kind(), format!("{dir}/report_desc: {e}")))?;
+        }
         _ => {}
     }
     Ok(dir)
@@ -144,6 +168,7 @@ pub fn bind(board: &Configfs, mode: Mode, drive: &str) -> io::Result<()> {
     write(&format!("{GADGET}/idVendor"), &format!("0x{vendor:04x}"))?;
     write(&format!("{GADGET}/idProduct"), &format!("0x{product:04x}"))?;
     write(&format!("{GADGET}/bDeviceClass"), &format!("0x{class:02x}"))?;
+    write(&format!("{GADGET}/strings/0x409/product"), product_name(mode))?;
     if mode == Mode::Drive {
         write(DRIVE_BACKING, drive)?;
     }
@@ -199,7 +224,7 @@ mod tests {
         assert!(has(&board, Mode::Drive));
         assert!(!has(&board, Mode::Serial), "no acm on this board");
         assert!(has(&board, Mode::Charge));
-        assert!(!has(&board, Mode::Hid));
+        assert!(!has(&board, Mode::Hid), "no hid on this board");
         assert_eq!(function(Mode::Drive).map(|(_, _, vendor, product, _)| (vendor, product)), Some((0x1949, 0x0004)));
     }
 }

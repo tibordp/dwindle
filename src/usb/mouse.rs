@@ -5,59 +5,39 @@
 //! A touchscreen says where a finger is about 63 times a second, and a computer asks for
 //! reports a thousand times. Handed over as it arrives, movement would come in lumps that
 //! show, so each lump is spread over the reports until the next is due.
+//!
+//! The kernel's HID gadget is the device: `g_hid` with this mouse's descriptor as its
+//! parameters ([`module_params`]), or `f_hid` made through configfs. Either takes a report per
+//! write to `/dev/hidg0`, one at a time, which paces them to the computer's asking.
 
 use std::collections::VecDeque;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use super::gadgetfs::{self, ANY_INDEX, Control, Endpoint, Event, Reply, Setup};
 use crate::changes::{self, Change};
 use crate::log;
 
 /// pid.codes' id for testing.
-const VENDOR: u16 = 0x1209;
-const PRODUCT: u16 = 0x0001;
-const MANUFACTURER: &str = "dwindle";
-const NAME: &str = "Kindle trackpad";
+pub(super) const VENDOR: u16 = 0x1209;
+pub(super) const PRODUCT: u16 = 0x0001;
+pub(super) const MANUFACTURER: &str = "dwindle";
+pub(super) const NAME: &str = "Kindle trackpad";
+/// A boot interface's mouse: a report's first three bytes are laid out as the boot protocol
+/// has them.
+pub(super) const SUBCLASS: u8 = 1;
+pub(super) const PROTOCOL: u8 = 2;
 
-const ENDPOINT: &str = "ep1in";
-const ENDPOINT_ADDRESS: u8 = 0x81;
-const MAX_PACKET: u8 = 8;
-/// A report per millisecond at most: full speed counts in those, high speed in powers of
-/// two of 125 µs.
-const INTERVAL_FULL: u8 = 1;
-const INTERVAL_HIGH: u8 = 4;
-
-const DESCRIPTOR_DEVICE: u8 = 0x01;
-const DESCRIPTOR_CONFIG: u8 = 0x02;
-const DESCRIPTOR_STRING: u8 = 0x03;
-const DESCRIPTOR_INTERFACE: u8 = 0x04;
-const DESCRIPTOR_ENDPOINT: u8 = 0x05;
-const DESCRIPTOR_HID: u8 = 0x21;
-const DESCRIPTOR_REPORT: u8 = 0x22;
-
-const GET_INTERFACE: u8 = 0x0a;
-const GET_DESCRIPTOR: u8 = 0x06;
-const SET_CONFIGURATION: u8 = 0x09;
-const SET_INTERFACE: u8 = 0x0b;
-const HID_GET_REPORT: u8 = 0x01;
-const HID_GET_IDLE: u8 = 0x02;
-const HID_GET_PROTOCOL: u8 = 0x03;
-const HID_SET_REPORT: u8 = 0x09;
-const HID_SET_IDLE: u8 = 0x0a;
-const HID_SET_PROTOCOL: u8 = 0x0b;
-/// Type and recipient of a request: standard or HID class, to the device or interface.
-const IN_DEVICE: u8 = 0x80;
-const IN_INTERFACE: u8 = 0x81;
-const OUT_DEVICE: u8 = 0x00;
-const OUT_INTERFACE: u8 = 0x01;
-const IN_CLASS: u8 = 0xa1;
-const OUT_CLASS: u8 = 0x21;
+/// The HID gadget's file.
+const DEVICE: &str = "/dev/hidg0";
 
 /// Buttons, then movement in X and Y, the wheel and sideways scrolling, each -127 to 127.
-const REPORT: [u8; 61] = [
+pub(super) const REPORT: [u8; 61] = [
     0x05, 0x01, // Usage page: generic desktop
     0x09, 0x02, // Usage: mouse
     0xa1, 0x01, // Collection: application
@@ -90,80 +70,15 @@ const REPORT: [u8; 61] = [
     0xc0, //       End collection
     0xc0, // End collection
 ];
-const REPORT_SIZE: usize = 5;
+pub(super) const REPORT_SIZE: usize = 5;
 
-const HID: [u8; 9] = [9, DESCRIPTOR_HID, 0x11, 0x01, 0, 1, DESCRIPTOR_REPORT, REPORT.len() as u8, 0];
-
-const fn endpoint(interval: u8) -> [u8; 7] {
-    [7, DESCRIPTOR_ENDPOINT, ENDPOINT_ADDRESS, 0x03, MAX_PACKET, 0, interval]
-}
-
-const CONFIG_SIZE: usize = 9 + 9 + 9 + 7;
-
-/// One configuration of one interface, a HID boot mouse, with its one endpoint.
-fn config(interval: u8) -> [u8; CONFIG_SIZE] {
-    let mut c = [0; CONFIG_SIZE];
-    // Bus powered, up to 100 mA.
-    c[..9].copy_from_slice(&[9, DESCRIPTOR_CONFIG, CONFIG_SIZE as u8, 0, 1, 1, 0, 0x80, 50]);
-    c[9..18].copy_from_slice(&[9, DESCRIPTOR_INTERFACE, 0, 0, 1, 0x03, 0x01, 0x02, 0]);
-    c[18..27].copy_from_slice(&HID);
-    c[27..].copy_from_slice(&endpoint(interval));
-    c
-}
-
-fn device() -> [u8; 18] {
-    let (v, p) = (VENDOR.to_le_bytes(), PRODUCT.to_le_bytes());
-    [18, DESCRIPTOR_DEVICE, 0x00, 0x02, 0, 0, 0, 64, v[0], v[1], p[0], p[1], 0x00, 0x01, 1, 2, 0, 1]
-}
-
-/// A string descriptor: UTF-16 with its length and type in front.
-fn string(text: &str) -> Vec<u8> {
-    let units = text.encode_utf16().flat_map(u16::to_le_bytes);
-    let body: Vec<u8> = units.collect();
-    let mut out = vec![(body.len() + 2) as u8, DESCRIPTOR_STRING];
-    out.extend(body);
-    out
-}
-
-/// The replies to reads a computer may ask for. The kernel answers requests about the
-/// device; the rest are here.
-fn replies() -> Vec<Reply> {
-    let reply = |request_type, request, value, index, data: &[u8]| Reply { request_type, request, value, index, data: data.to_vec() };
-    let string_of = |kind: u8, index: u8| u16::from(kind) << 8 | u16::from(index);
-    vec![
-        // The languages there are: US English.
-        reply(IN_DEVICE, GET_DESCRIPTOR, string_of(DESCRIPTOR_STRING, 0), ANY_INDEX, &[4, DESCRIPTOR_STRING, 0x09, 0x04]),
-        reply(IN_DEVICE, GET_DESCRIPTOR, string_of(DESCRIPTOR_STRING, 1), ANY_INDEX, &string(MANUFACTURER)),
-        reply(IN_DEVICE, GET_DESCRIPTOR, string_of(DESCRIPTOR_STRING, 2), ANY_INDEX, &string(NAME)),
-        reply(IN_INTERFACE, GET_DESCRIPTOR, string_of(DESCRIPTOR_REPORT, 0), ANY_INDEX, &REPORT),
-        reply(IN_INTERFACE, GET_DESCRIPTOR, string_of(DESCRIPTOR_HID, 0), ANY_INDEX, &HID),
-        reply(IN_INTERFACE, GET_INTERFACE, 0, ANY_INDEX, &[0]),
-        // An input report, with nothing pressed and nothing moved.
-        reply(IN_CLASS, HID_GET_REPORT, 0x0100, ANY_INDEX, &[0; REPORT_SIZE]),
-        reply(IN_CLASS, HID_GET_IDLE, 0, ANY_INDEX, &[0]),
-        // The report protocol, not the boot one, though they're laid out alike.
-        reply(IN_CLASS, HID_GET_PROTOCOL, 0, ANY_INDEX, &[1]),
-    ]
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Answer {
-    Ack,
-    /// Data's coming with the request, which we don't use.
-    Receive,
-    Configure(u8),
-    Stall,
-}
-
-/// The answer to a computer's request that writes.
-fn answer(s: &Setup) -> Answer {
-    match (s.request_type, s.request) {
-        (OUT_DEVICE, SET_CONFIGURATION) => Answer::Configure(s.value as u8),
-        (OUT_INTERFACE, SET_INTERFACE) if s.value == 0 => Answer::Ack,
-        (OUT_CLASS, HID_SET_IDLE | HID_SET_PROTOCOL) => Answer::Ack,
-        (OUT_CLASS, HID_SET_REPORT) if s.length > 0 => Answer::Receive,
-        _ => Answer::Stall,
-    }
+/// `g_hid`'s parameters, which make its function this mouse.
+pub(super) fn module_params() -> String {
+    let descriptor: String = REPORT.iter().map(|b| format!("{b:02x}")).collect();
+    format!(
+        "idVendor=0x{VENDOR:04x} idProduct=0x{PRODUCT:04x} iManufacturer={MANUFACTURER} iProduct=\"{NAME}\" \
+         subclass={SUBCLASS} protocol={PROTOCOL} report_length={REPORT_SIZE} report_desc={descriptor}"
+    )
 }
 
 /// How often it looks to see whether it's been told to stop.
@@ -292,57 +207,76 @@ fn whole(moved: &mut f32) -> i8 {
     whole as i8
 }
 
-/// Sends reports as they're due, until told to stop.
-fn report(mut endpoint: Endpoint, stop: Arc<AtomicBool>) {
+/// Whether the controller says a computer has configured the gadget, where the kernel says
+/// (`/sys/class/udc`, from 3.1 on), or whether the cable's in, where it doesn't.
+fn computer_there() -> bool {
+    let state = std::fs::read_dir("/sys/class/udc").ok().and_then(|mut d| d.next()).and_then(|e| e.ok()).map(|e| std::fs::read_to_string(e.path().join("state")));
+    match state {
+        Some(Ok(state)) => state.trim() == "configured",
+        _ => crate::power::usb_power().unwrap_or(true),
+    }
+}
+
+/// Whether the last report has gone, so another can be written, waiting up to `wait`.
+fn writable(file: &File, wait: Duration) -> bool {
+    let mut poll = libc::pollfd { fd: file.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+    unsafe { libc::poll(&mut poll, 1, wait.as_millis() as libc::c_int) == 1 }
+}
+
+/// The next report due, once there is one, or `None` if told to stop or the computer's gone.
+fn next_report(stop: &AtomicBool) -> Option<[u8; REPORT_SIZE]> {
+    let mut waiting = pending();
     loop {
-        let report = {
-            let mut waiting = pending();
-            loop {
-                if stop.load(Ordering::SeqCst) {
-                    return;
-                }
-                match waiting.as_mut() {
-                    Some(p) if p.due() => break p.report(),
-                    _ => waiting = DUE.wait_timeout(waiting, LOOK).unwrap_or_else(|e| e.into_inner()).0,
+        if stop.load(Ordering::SeqCst) {
+            return None;
+        }
+        match waiting.as_mut() {
+            Some(p) if p.due() => return Some(p.report()),
+            _ => {
+                let (guard, timeout) = DUE.wait_timeout(waiting, LOOK).unwrap_or_else(|e| e.into_inner());
+                waiting = guard;
+                if timeout.timed_out() && !computer_there() {
+                    return None;
                 }
             }
-        };
-        if let Err(e) = endpoint.send(&report) {
-            // The computer going away ends it like this.
-            if e.raw_os_error() != Some(libc::ESHUTDOWN) {
-                log!("usb mouse: reporting: {e}");
-            }
-            return;
         }
     }
 }
 
-struct Reporter {
-    stop: Arc<AtomicBool>,
-    thread: JoinHandle<()>,
-}
-
-impl Reporter {
-    fn start() -> std::io::Result<Reporter> {
-        let endpoint = Endpoint::open(ENDPOINT, &self::endpoint(INTERVAL_FULL), &self::endpoint(INTERVAL_HIGH))?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let flag = stop.clone();
-        let thread = std::thread::Builder::new().name("usb mouse".into()).spawn(move || report(endpoint, flag))?;
-        listening(true);
-        Ok(Reporter { stop, thread })
+/// Sends reports as they're due, until told to stop. A computer is listening once a report
+/// has gone to it, and stops when one doesn't go, or the controller or the cable says it's
+/// gone; in between, an empty report every second looks for one.
+fn report(mut file: File, stop: Arc<AtomicBool>) {
+    let mut there = false;
+    while !stop.load(Ordering::SeqCst) {
+        if !there {
+            if computer_there() && writable(&file, LOOK) && file.write_all(&[0; REPORT_SIZE]).is_ok() {
+                there = true;
+                listening(true);
+                log!("usb mouse: on a computer");
+            } else {
+                std::thread::sleep(PROBE);
+            }
+            continue;
+        }
+        if !writable(&file, LOOK) {
+            if !computer_there() {
+                there = false;
+                listening(false);
+            }
+            continue;
+        }
+        let sent = match next_report(&stop) {
+            Some(report) => file.write_all(&report),
+            None => Err(io::Error::from(io::ErrorKind::NotConnected)),
+        };
+        if sent.is_err() && !stop.load(Ordering::SeqCst) {
+            there = false;
+            listening(false);
+            log!("usb mouse: off the computer");
+        }
     }
-
-    /// Stops it. If it's waiting on the computer, that takes the device going away.
-    fn tell_to_stop(&self) {
-        listening(false);
-        self.stop.store(true, Ordering::SeqCst);
-        DUE.notify_all();
-    }
-
-    fn join(self) {
-        self.tell_to_stop();
-        let _ = self.thread.join();
-    }
+    listening(false);
 }
 
 /// Starts from nothing: any waiting input was for a computer no longer there.
@@ -351,77 +285,10 @@ fn listening(listening: bool) {
     changes::notify(Change::Usb);
 }
 
-/// Answers the computer until told to stop, and takes the device away.
-fn serve(mut control: Control, stop: Arc<AtomicBool>) {
-    let mut reporter: Option<Reporter> = None;
-    while !stop.load(Ordering::SeqCst) {
-        let event = match control.next(LOOK) {
-            Ok(Some(event)) => event,
-            Ok(None) => continue,
-            Err(e) => {
-                log!("usb mouse: {e}");
-                break;
-            }
-        };
-        match event {
-            Event::Connect => log!("usb mouse: on a computer"),
-            Event::Disconnect => {
-                log!("usb mouse: disconnected");
-                if let Some(r) = &reporter {
-                    r.tell_to_stop();
-                }
-            }
-            Event::Suspend | Event::Other(_) => {}
-            Event::Setup(setup) => {
-                let result = match answer(&setup) {
-                    Answer::Ack => control.ack(),
-                    Answer::Receive => control.receive(setup.length).map(|_| ()),
-                    Answer::Stall => {
-                        log!("usb mouse: turning down {setup:?}");
-                        control.stall();
-                        Ok(())
-                    }
-                    Answer::Configure(config) => {
-                        log!("usb mouse: configuration {config}");
-                        configure(config, &mut reporter);
-                        control.ack()
-                    }
-                };
-                if let Err(e) = result {
-                    log!("usb mouse: answering {setup:?}: {e}");
-                }
-            }
-        }
-    }
-    // Closing this ends a report the computer never came for.
-    drop(control);
-    if let Some(r) = reporter {
-        r.join();
-    }
-    log!("usb mouse: gone");
-}
-
-/// Sets the endpoint up if the configuration calls for it, or takes it down. A computer
-/// choosing the configuration it already chose changes nothing.
-fn configure(config: u8, reporter: &mut Option<Reporter>) {
-    if config == 0 {
-        if let Some(r) = reporter {
-            r.tell_to_stop();
-        }
-        return;
-    }
-    if reporter.as_ref().is_some_and(|r| !r.stop.load(Ordering::SeqCst)) {
-        return;
-    }
-    // One from before a disconnect is on its way out, its report having failed.
-    if let Some(r) = reporter.take() {
-        r.join();
-    }
-    match Reporter::start() {
-        Ok(r) => *reporter = Some(r),
-        Err(e) => log!("usb mouse: {ENDPOINT}: {e}"),
-    }
-}
+/// How long it waits for the gadget's file to appear, and how often it looks.
+const APPEARS: Duration = Duration::from_secs(2);
+/// How often, with no computer listening, an empty report looks for one.
+const PROBE: Duration = Duration::from_secs(1);
 
 struct Running {
     stop: Arc<AtomicBool>,
@@ -430,32 +297,33 @@ struct Running {
 
 static RUNNING: Mutex<Option<Running>> = Mutex::new(None);
 
-/// Shows a computer the mouse. The module must be loaded and nothing else on the port.
-pub fn start() -> std::io::Result<()> {
-    gadgetfs::mount()?;
-    let opened = Control::open(&config(INTERVAL_FULL), &config(INTERVAL_HIGH), &device(), &replies());
-    let control = match opened {
-        Ok(control) => control,
-        Err(e) => {
-            let _ = gadgetfs::unmount();
-            return Err(e);
+/// Starts reporting to the gadget's file. The gadget must be there, and nothing else on the
+/// port.
+pub fn start() -> io::Result<()> {
+    let mut waited = Duration::ZERO;
+    let file = loop {
+        match OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(DEVICE) {
+            Ok(file) => break file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound && waited < APPEARS => {
+                std::thread::sleep(LOOK);
+                waited += LOOK;
+            }
+            Err(e) => return Err(io::Error::new(e.kind(), format!("{DEVICE}: {e}"))),
         }
     };
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
-    let thread = std::thread::Builder::new().name("usb mouse ep0".into()).spawn(move || serve(control, flag))?;
+    let thread = std::thread::Builder::new().name("usb mouse".into()).spawn(move || report(file, flag))?;
     *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Running { stop, thread });
     Ok(())
 }
 
-/// Takes it away, so that the module can go.
+/// Stops it, so that the gadget can go.
 pub fn stop() {
     if let Some(running) = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).take() {
         running.stop.store(true, Ordering::SeqCst);
+        DUE.notify_all();
         let _ = running.thread.join();
-    }
-    if let Err(e) = gadgetfs::unmount() {
-        log!("usb mouse: unmounting: {e}");
     }
 }
 
@@ -463,28 +331,13 @@ pub fn stop() {
 mod tests {
     use super::*;
 
-    fn setup(request_type: u8, request: u8, value: u16, length: u16) -> Setup {
-        Setup { request_type, request, value, index: 0, length }
-    }
-
     #[test]
-    fn the_descriptors_add_up() {
-        let c = config(INTERVAL_FULL);
-        assert_eq!(usize::from(c[2]), c.len());
-        assert_eq!(c[7] & 0x80, 0x80, "the kernel wants this bit, and refuses remote wakeup");
-        assert_eq!(c[7] & 0x20, 0);
-        // Each descriptor's length leads to the next one.
-        let mut at = 0;
-        let mut kinds = Vec::new();
-        while at < c.len() {
-            kinds.push(c[at + 1]);
-            at += usize::from(c[at]);
-        }
-        assert_eq!(at, c.len());
-        assert_eq!(kinds, [DESCRIPTOR_CONFIG, DESCRIPTOR_INTERFACE, DESCRIPTOR_HID, DESCRIPTOR_ENDPOINT]);
-        assert_eq!(usize::from(HID[7]), REPORT.len());
-        assert_eq!(usize::from(device()[0]), device().len());
-        assert_eq!(config(INTERVAL_HIGH)[33], INTERVAL_HIGH);
+    fn g_hid_is_given_the_descriptor_in_hex() {
+        let params = module_params();
+        assert!(params.contains("report_length=5 "), "{params}");
+        assert!(params.contains("iProduct=\"Kindle trackpad\""), "{params}");
+        assert!(params.contains("report_desc=05010902a101"), "{params}");
+        assert_eq!(params.split("report_desc=").nth(1).map(str::len), Some(REPORT.len() * 2));
     }
 
     #[test]
@@ -508,21 +361,6 @@ mod tests {
         assert_eq!(at, REPORT.len());
         assert_eq!(depth, 0);
         assert_eq!(bits as usize, REPORT_SIZE * 8);
-    }
-
-    #[test]
-    fn what_a_computer_asks_gets_answered() {
-        let table = replies();
-        let found = |request_type, request, value| &table.iter().find(|r| (r.request_type, r.request, r.value) == (request_type, request, value)).unwrap().data;
-        assert_eq!(found(IN_INTERFACE, GET_DESCRIPTOR, 0x2200), &REPORT);
-        assert_eq!(found(IN_INTERFACE, GET_DESCRIPTOR, 0x2100), &HID);
-        assert_eq!(found(IN_DEVICE, GET_DESCRIPTOR, 0x0300), &[4, 3, 0x09, 0x04]);
-        assert_eq!(found(IN_DEVICE, GET_DESCRIPTOR, 0x0301)[..4], [16, 3, b'd', 0]);
-        assert_eq!(answer(&setup(OUT_DEVICE, SET_CONFIGURATION, 1, 0)), Answer::Configure(1));
-        assert_eq!(answer(&setup(OUT_DEVICE, SET_CONFIGURATION, 0, 0)), Answer::Configure(0));
-        assert_eq!(answer(&setup(OUT_CLASS, HID_SET_IDLE, 0, 0)), Answer::Ack);
-        assert_eq!(answer(&setup(OUT_CLASS, HID_SET_REPORT, 0x0200, 1)), Answer::Receive);
-        assert_eq!(answer(&setup(0x40, 0x99, 0, 0)), Answer::Stall);
     }
 
     #[test]

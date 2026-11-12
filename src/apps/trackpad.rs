@@ -264,7 +264,7 @@ mod tests {
         };
         save("ready", State::default());
         save("connected", State { connected: true, ..State::default() });
-        save("failed", State { problem: Some("/lib/modules/3.0.35-lab126/extra/gadgetfs-replies.ko: No such file or directory (os error 2)".into()), ..State::default() });
+        save("failed", State { problem: Some("/lib/modules/3.0.35-lab126/extra/g_hid.ko: No such file or directory (os error 2)".into()), ..State::default() });
         save("asking", State { asking: true, ..State::default() });
     }
 }

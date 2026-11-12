@@ -47,15 +47,18 @@ if [ ! -d /k/linux ]; then
 fi
 cd /k/linux
 
-# From the original each time, so that this can run again.
-INODE=drivers/usb/gadget/inode.c
-[ -e "$INODE.orig" ] || cp "$INODE" "$INODE.orig"
-cp "$INODE.orig" "$INODE"
-patch -s -p1 < /in/patches/0001-gadgetfs-replies.patch
+# From the original each time, so that this can run again. GadgetFS was patched here once;
+# its original goes back too.
+for file in drivers/usb/gadget/inode.c drivers/usb/gadget/hid.c; do
+    [ -e "$file.orig" ] || cp "$file" "$file.orig"
+    cp "$file.orig" "$file"
+done
+patch -s -p1 < /in/patches/0001-g-hid-parameters.patch
 
-# The running kernel's config, but with gadgetfs as a module. oldconfig also drops the options
-# Amazon left out of the source, like CONFIG_FB_MXC_EINK_REAGL, which no module here uses.
-sed 's/^# CONFIG_USB_GADGETFS is not set/CONFIG_USB_GADGETFS=m/' /in/config-3.0.35-lab126 > .config
+# The running kernel's config, but with the HID gadget as a module. oldconfig also drops the
+# options Amazon left out of the source, like CONFIG_FB_MXC_EINK_REAGL, which no module here
+# uses.
+sed 's/^# CONFIG_USB_G_HID is not set/CONFIG_USB_G_HID=m/' /in/config-3.0.35-lab126 > .config
 yes "" | make oldconfig > /tmp/oldconfig.log 2>&1 || { tail -20 /tmp/oldconfig.log; exit 1; }
 make -j"$JOBS" modules_prepare > /tmp/prepare.log 2>&1 || { tail -20 /tmp/prepare.log; exit 1; }
 # With no vmlinux here, modpost can't check the kernel's exports: loading the module will.
@@ -92,6 +95,6 @@ deliver() {
     arm-linux-gnueabi-strip --strip-debug -o "$OUT/$2" "$1"
     echo "built kernel/out/lib/modules/$RELEASE/extra/$2: vermagic $VERMAGIC"
 }
-deliver drivers/usb/gadget/gadgetfs.ko gadgetfs-replies.ko
+deliver drivers/usb/gadget/g_hid.ko g_hid.ko
 deliver "$BUFFER/dwindle_buffer.ko" dwindle_buffer.ko
 deliver "$KEXEC/dwindle_kexec.ko" dwindle_kexec.ko

@@ -1,0 +1,125 @@
+g_hid takes a function's report descriptor, report length, interface subclass and protocol as
+parameters, and registers the "hidg" platform device it describes.
+
+Ours. In 3.0, g_hid only makes a function for a "hidg" platform device that board code has
+registered, and the Kindle's board code registers none. dwindle's trackpad is that function: a
+kernel gadget answers the computer's requests inside setup(), as stock's controller driver,
+arcotg_udc, needs, and disables its endpoints when the computer goes away. See "The trackpad's
+gadget" in modules/README.md.
+
+The one patch that's also built for Amazon's kernel, as a module (modules/build.sh).
+--- a/drivers/usb/gadget/hid.c
++++ b/drivers/usb/gadget/hid.c
+@@ -24,6 +24,7 @@
+ #include <linux/kernel.h>
+ #include <linux/platform_device.h>
+ #include <linux/list.h>
++#include <linux/slab.h>
+ 
+ #define DRIVER_DESC		"HID Gadget"
+ #define DRIVER_VERSION		"2010/03/16"
+@@ -58,6 +59,70 @@
+ 
+ static LIST_HEAD(hidg_func_list);
+ 
++/*
++ * dwindle: a function described by these parameters, for a board with no code of its own to
++ * register a "hidg" platform device, which is all this driver would otherwise take one from.
++ * report_desc is the report descriptor, in hex.
++ */
++static char *report_desc;
++module_param(report_desc, charp, 0);
++MODULE_PARM_DESC(report_desc, "A function's report descriptor, in hex");
++static ushort report_length;
++module_param(report_length, ushort, 0);
++MODULE_PARM_DESC(report_length, "Its reports' length");
++static ushort subclass;
++module_param(subclass, ushort, 0);
++MODULE_PARM_DESC(subclass, "Its interface's subclass");
++static ushort protocol;
++module_param(protocol, ushort, 0);
++MODULE_PARM_DESC(protocol, "Its interface's protocol");
++
++static struct platform_device *hidg_own;
++
++/* The "hidg" platform device the parameters describe, if report_desc is given. */
++static int __init hidg_own_add(void)
++{
++	size_t i, length;
++	struct hidg_func_descriptor *func;
++	int status = -ENOMEM;
++
++	if (!report_desc)
++		return 0;
++	length = strlen(report_desc) / 2;
++	if (strlen(report_desc) % 2 || !length || length > 255 || !report_length)
++		return -EINVAL;
++	func = kzalloc(sizeof(*func) + length, GFP_KERNEL);
++	if (!func)
++		return -ENOMEM;
++	for (i = 0; i < length; i++) {
++		int high = hex_to_bin(report_desc[2 * i]);
++		int low = hex_to_bin(report_desc[2 * i + 1]);
++
++		if (high < 0 || low < 0) {
++			kfree(func);
++			return -EINVAL;
++		}
++		func->report_desc[i] = high << 4 | low;
++	}
++	func->subclass = subclass;
++	func->protocol = protocol;
++	func->report_length = report_length;
++	func->report_desc_length = length;
++
++	hidg_own = platform_device_alloc("hidg", 0);
++	if (hidg_own) {
++		status = platform_device_add_data(hidg_own, func, sizeof(*func) + length);
++		if (!status)
++			status = platform_device_add(hidg_own);
++		if (status) {
++			platform_device_put(hidg_own);
++			hidg_own = NULL;
++		}
++	}
++	kfree(func);
++	return status;
++}
++
+ /*-------------------------------------------------------------------------*/
+ 
+ static struct usb_device_descriptor device_desc = {
+@@ -275,15 +340,23 @@
+ {
+ 	int status;
+ 
++	status = hidg_own_add();
++	if (status < 0)
++		return status;
++
+ 	status = platform_driver_probe(&hidg_plat_driver,
+ 				hidg_plat_driver_probe);
+ 	if (status < 0)
+-		return status;
++		goto own;
+ 
+ 	status = usb_composite_probe(&hidg_driver, hid_bind);
+ 	if (status < 0)
+ 		platform_driver_unregister(&hidg_plat_driver);
+-
++	else
++		return status;
++own:
++	if (hidg_own)
++		platform_device_unregister(hidg_own);
+ 	return status;
+ }
+ module_init(hidg_init);
+@@ -292,5 +365,7 @@
+ {
+ 	platform_driver_unregister(&hidg_plat_driver);
+ 	usb_composite_unregister(&hidg_driver);
++	if (hidg_own)
++		platform_device_unregister(hidg_own);
+ }
+ module_exit(hidg_cleanup);

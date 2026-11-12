@@ -6,7 +6,7 @@
 0000-timeconst-perl.patch
 
 # What stock doesn't have.
-0001-gadgetfs-replies.patch
+0001-g-hid-parameters.patch
 0002-mntns-setns.patch
 0003-uts-release.patch
 0010-fat-fallocate-no-hide-stale.patch

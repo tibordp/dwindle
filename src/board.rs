@@ -151,12 +151,10 @@ pub struct GadgetModules {
     pub drive: (&'static Module, &'static str),
     /// The serial gadget, with its parameters, where the kernel has one.
     pub serial: Option<(&'static Module, &'static str)>,
-    /// GadgetFS, for HID, where it's been made to work.
-    pub gadgetfs: Option<&'static Module>,
+    /// The HID gadget, for the trackpad, where the kernel has one.
+    pub hid: Option<&'static Module>,
     /// The drive's backing file, in sysfs, while the drive gadget is loaded.
     pub drive_backing: &'static str,
-    /// The controller's file under GadgetFS, named as its driver calls itself.
-    pub gadgetfs_controller: &'static str,
 }
 
 /// The modules each part of a configfs gadget needs, in load order, on a kernel that has them
@@ -218,9 +216,8 @@ pub static PAPERWHITE_3: Board = Board {
             // As stock loads it.
             drive: (&modules::G_FILE_STORAGE, "removable=1 vendor=0x1949 product=0x0004 release=0x0100"),
             serial: Some((&modules::G_SERIAL, "use_acm=1 iProduct=dwindle")),
-            gadgetfs: Some(&modules::GADGETFS),
+            hid: Some(&modules::G_HID),
             drive_backing: "/sys/devices/platform/fsl-usb2-udc/gadget/gadget-lun0/file",
-            gadgetfs_controller: "/dev/gadget/fsl-usb2-udc",
         }),
     },
     wifi: Wifi {
@@ -287,6 +284,8 @@ pub static KINDLE_10: Board = Board {
                 ("ecm", &[&modules::U_ETHER, &modules::USB_F_ECM]),
                 ("mass_storage", &[&modules::USB_F_MASS_STORAGE]),
                 ("acm", &[&modules::U_SERIAL, &modules::USB_F_ACM]),
+                // Only our kernel has it, built in.
+                ("hid", &[]),
             ],
         }),
     },
