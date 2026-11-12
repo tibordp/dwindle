@@ -456,6 +456,7 @@ pub fn shutdown(exit: Exit, why: &str) -> ! {
         #[cfg(feature = "kexec")]
         Exit::Kexec => {
             crate::usb::let_go_for_kexec();
+            crate::net::wifi::let_go_for_kexec();
             control::kexec(why)
         }
     }

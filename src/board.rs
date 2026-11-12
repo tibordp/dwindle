@@ -17,6 +17,8 @@ pub struct Board {
     pub name: &'static str,
     /// The release of Amazon's kernel, which U-Boot boots.
     pub amazons_kernel: &'static str,
+    /// Options our kernel is booted with besides those of Amazon's command line.
+    pub our_kernel_options: &'static [&'static str],
     pub disk: Disk,
     /// Where Amazon keeps the panel's waveform: see [`crate::sys::waveform`].
     pub waveform: WaveformArea,
@@ -160,6 +162,7 @@ pub struct Wifi {
 pub static PAPERWHITE_3: Board = Board {
     name: "Kindle Paperwhite 3",
     amazons_kernel: "3.0.35-lab126",
+    our_kernel_options: &[],
     disk: Disk { emmc: "/dev/mmcblk0", root: "/dev/mmcblk0p1", data: "/dev/mmcblk0p3", store: "/dev/mmcblk0p4" },
     // Before p1, which starts at 32 MiB.
     waveform: WaveformArea { device: "/dev/mmcblk0", start: 0x1c4_1000, end: 0x200_0000 },
@@ -215,6 +218,11 @@ pub static PAPERWHITE_3: Board = Board {
 pub static KINDLE_10: Board = Board {
     name: "Kindle basic 10th generation",
     amazons_kernel: "4.1.15-lab126",
+    // Lab126's "Falcon" code, which the bootloader leaves in RAM for Amazon's kernel to reach
+    // the eMMC through, never returns when a kernel started by kexec calls it, and the kernel
+    // calls it to save its log before every reset. Off, the eMMC goes to the SD/MMC driver:
+    // see `sys::fdt`.
+    our_kernel_options: &["nofalcon"],
     disk: Disk { emmc: "/dev/mmcblk1", root: "/dev/mmcblk1p8", data: "/dev/mmcblk1p9", store: "/dev/mmcblk1p10" },
     // A partition of its own, "wfm", of 4 MiB.
     waveform: WaveformArea { device: "/dev/mmcblk1p2", start: 0, end: 0x40_0000 },

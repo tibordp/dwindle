@@ -4,16 +4,22 @@
  *
  * It's arch/arm/kernel/machine_kexec.c, with only the parts of kernel/kexec.c it needs,
  * and relocate_kernel.S from the same tree. Symbols that aren't exported are found with
- * kallsyms_lookup_name. The ATAGs are made again here from the tags the bootloader gave this
- * kernel, Lab126's own included, as nothing kept them.
+ * kallsyms_lookup_name.
  *
- * /dev/dwindle-kexec, for root alone: LOAD takes a zImage, the command line and where RAM is,
- * and EXEC boots it, and doesn't come back.
+ * Built two ways. For the Paperwhite 3's 3.0, which boots with ATAGs, they're made again here
+ * from the tags the bootloader gave this kernel, Lab126's own included, as nothing kept them.
+ * With DWINDLE_KEXEC_DT, for the Kindle basic 10th generation's 4.1, which boots with a device
+ * tree, dwindle writes the tree itself, from the one this kernel has, and it's passed as is.
+ *
+ * /dev/dwindle-kexec, for root alone: LOAD takes a zImage, the command line and where RAM is
+ * (LOAD_DT a zImage, a flattened device tree and where RAM is), and EXEC boots it, and doesn't
+ * come back.
  */
 
 #include <linux/capability.h>
 #include <linux/fs.h>
 #include <linux/gfp.h>
+#include <linux/io.h>
 #include <linux/kallsyms.h>
 #include <linux/miscdevice.h>
 #include <linux/mm.h>
@@ -24,11 +30,13 @@
 #include <asm/cacheflush.h>
 #include <asm/outercache.h>
 #include <asm/setup.h>
+#ifndef DWINDLE_KEXEC_DT
 #include <asm/system.h>
 
 /* Exported, but in no header. */
 extern unsigned int __machine_arch_type;
 extern unsigned int ddr_mfgid;
+#endif
 
 /* The variables relocate_kernel.S has beside its code, copied along with it. */
 extern const unsigned char relocate_new_kernel[];
@@ -42,6 +50,12 @@ extern unsigned long kexec_boot_atags;
 #define ATAGS_OFFSET 0x1000
 #define ZIMAGE_OFFSET 0x8000
 #define MOST_IMAGE (16 << 20)
+/*
+ * Where the device tree goes: 128 MiB in, clear of the kernel as it decompresses itself and
+ * of what the Kindle basic 10th generation reserves near the top of RAM.
+ */
+#define DTB_OFFSET 0x08000000
+#define MOST_DTB (1 << 20)
 
 /* Each word of an indirection page, as relocate_kernel.S reads them. */
 #define IND_DESTINATION 0x1
@@ -58,12 +72,26 @@ struct dwindle_kexec_load {
 	__u32 mem_size;
 };
 
+struct dwindle_kexec_load_dt {
+	__u32 image;
+	__u32 image_size;
+	__u32 dtb;
+	__u32 dtb_size;
+	__u32 mem_start;
+	__u32 mem_size;
+};
+
 #define LOAD _IOW('K', 0, struct dwindle_kexec_load)
 #define EXEC _IO('K', 1)
+#define LOAD_DT _IOW('K', 2, struct dwindle_kexec_load_dt)
 
+#ifndef DWINDLE_KEXEC_DT
 static void (*setup_mm_for_reboot_fn)(char mode);
 static void (*cpu_proc_fin_fn)(void);
 static void (*cpu_reset_fn)(unsigned long addr);
+#else
+static void (*soft_restart_fn)(unsigned long addr);
+#endif
 static void (*kernel_restart_prepare_fn)(char *cmd);
 
 static DEFINE_MUTEX(lock);
@@ -74,9 +102,13 @@ static DEFINE_MUTEX(lock);
  * watchdog resets never gets there, so it's flushed out each time, L2 too while it's on.
  */
 #define mark(fmt, ...) do { \
+	unsigned long irqs; \
 	printk(KERN_EMERG "dwindle_kexec: " fmt "\n", ##__VA_ARGS__); \
 	flush_cache_all(); \
+	/* 4.1's L2C-210 flush has interrupts off, or it's a BUG. */ \
+	local_irq_save(irqs); \
 	outer_flush_all(); \
+	local_irq_restore(irqs); \
 } while (0)
 #define mark_l1(fmt, ...) do { \
 	printk(KERN_EMERG "dwindle_kexec: " fmt "\n", ##__VA_ARGS__); \
@@ -91,8 +123,9 @@ static unsigned long first_indirection;
 static unsigned long mem_start;
 static bool loaded;
 
-/* Where the loaded image goes, which no page holding it may be in. */
+/* Where the loaded image goes, which no page holding it may be in: the zImage, and the tree. */
 static unsigned long avoid_from, avoid_to;
+static unsigned long avoid_dtb_from, avoid_dtb_to;
 
 static void let_go(void)
 {
@@ -117,7 +150,7 @@ static struct page *a_page(struct list_head *refused)
 		if (!page)
 			return NULL;
 		at = page_to_pfn(page) << PAGE_SHIFT;
-		if (at + PAGE_SIZE > avoid_from && at < avoid_to) {
+		if ((at + PAGE_SIZE > avoid_from && at < avoid_to) || (at + PAGE_SIZE > avoid_dtb_from && at < avoid_dtb_to)) {
 			list_add(&page->lru, refused);
 			continue;
 		}
@@ -177,6 +210,7 @@ static int add_segment(struct entries *e, unsigned long to, const void *from, si
 	return error;
 }
 
+#ifndef DWINDLE_KEXEC_DT
 static struct tag *next_tag(struct tag *t, u32 kind, size_t words)
 {
 	t->hdr.tag = kind;
@@ -297,6 +331,104 @@ out:
 	return error;
 }
 
+#else
+
+static long load_dt(const struct dwindle_kexec_load_dt *a)
+{
+	LIST_HEAD(refused);
+	struct entries e = { .refused = &refused };
+	struct page *page, *next;
+	long error;
+
+	if (!a->image_size || a->image_size > MOST_IMAGE || a->dtb_size < 40 || a->dtb_size > MOST_DTB)
+		return -EINVAL;
+	if (a->mem_start & (PAGE_SIZE - 1) || a->mem_size < DTB_OFFSET + MOST_DTB)
+		return -EINVAL;
+	let_go();
+	mem_start = a->mem_start;
+	avoid_from = mem_start;
+	avoid_to = mem_start + ZIMAGE_OFFSET + PAGE_ALIGN(a->image_size);
+	avoid_dtb_from = mem_start + DTB_OFFSET;
+	avoid_dtb_to = avoid_dtb_from + PAGE_ALIGN(a->dtb_size);
+	error = add_segment(&e, mem_start + DTB_OFFSET, (const void *)a->dtb, a->dtb_size, true);
+	if (!error)
+		error = add_segment(&e, mem_start + ZIMAGE_OFFSET, (const void *)a->image, a->image_size, true);
+	if (!error)
+		error = add(&e, IND_DONE);
+	if (error) {
+		let_go();
+	} else {
+		loaded = true;
+		mark("loaded %u bytes and a %u-byte device tree in %u pages, the list at %08lx", a->image_size, a->dtb_size, pages_held, first_indirection);
+	}
+	list_for_each_entry_safe(page, next, &refused, lru) {
+		list_del(&page->lru);
+		__free_page(page);
+	}
+	return error;
+}
+
+/*
+ * Every clock gate on, as the bootloader leaves them and as a kernel expects to find them.
+ * This kernel has gated the clocks nothing used, and some drivers read their registers before
+ * they ask for the clock: Lab126's fuse driver does, for the serial number, and on a clock
+ * that's off the read never ends.
+ */
+#define CCM 0x020c4000
+#define CCM_CCGR0 0x68
+#define CCM_CCGRS 7
+
+static void ungate_clocks(void)
+{
+	void __iomem *ccm = ioremap(CCM, 0x100);
+	int i;
+
+	if (!ccm)
+		return;
+	for (i = 0; i < CCM_CCGRS; i++)
+		writel(0xffffffff, ccm + CCM_CCGR0 + 4 * i);
+	iounmap(ccm);
+}
+
+/*
+ * As 4.1's machine_kexec does it: devices down, the code that copies in a page of its own
+ * with what it needs to know, and soft_restart, which turns the MMU, the caches and the L2
+ * off and jumps to it. One CPU is online, as the kernel has only one.
+ */
+static void boot(void)
+{
+	LIST_HEAD(refused);
+	struct page *control = a_page(&refused);
+	struct page *page, *next;
+	unsigned long control_at;
+
+	list_for_each_entry_safe(page, next, &refused, lru) {
+		list_del(&page->lru);
+		__free_page(page);
+	}
+	if (!control || num_online_cpus() != 1)
+		return;
+	control_at = page_to_pfn(control) << PAGE_SHIFT;
+
+	mark("1 shutting devices down");
+	kernel_restart_prepare_fn(NULL);
+	mark("2 devices are down");
+	ungate_clocks();
+
+	kexec_start_address = mem_start + ZIMAGE_OFFSET;
+	kexec_indirection_page = first_indirection;
+	/* A device tree's machine, which the decompressor doesn't look at. */
+	kexec_mach_type = ~0UL;
+	kexec_boot_atags = mem_start + DTB_OFFSET;
+	memcpy(page_address(control), relocate_new_kernel, relocate_new_kernel_size);
+	mark("3 to jump to %08lx with the code at %08lx, the list at %08lx and the tree at %08lx",
+	     kexec_start_address, control_at, kexec_indirection_page, kexec_boot_atags);
+	soft_restart_fn(control_at);
+}
+
+#endif
+
+#ifndef DWINDLE_KEXEC_DT
 static void boot(void)
 {
 	LIST_HEAD(refused);
@@ -342,19 +474,30 @@ static void boot(void)
 	flush_cache_all();
 	cpu_reset_fn(control_at);
 }
+#endif
 
 static long kexec_ioctl(struct file *file, unsigned int command, unsigned long argument)
 {
+#ifndef DWINDLE_KEXEC_DT
 	struct dwindle_kexec_load a;
+#else
+	struct dwindle_kexec_load_dt d;
+#endif
 	long result;
 
 	if (!capable(CAP_SYS_BOOT))
 		return -EPERM;
 	mutex_lock(&lock);
 	switch (command) {
+#ifndef DWINDLE_KEXEC_DT
 	case LOAD:
 		result = copy_from_user(&a, (void __user *)argument, sizeof(a)) ? -EFAULT : load(&a);
 		break;
+#else
+	case LOAD_DT:
+		result = copy_from_user(&d, (void __user *)argument, sizeof(d)) ? -EFAULT : load_dt(&d);
+		break;
+#endif
 	case EXEC:
 		result = -ENOEXEC;
 		if (loaded) {
@@ -398,10 +541,15 @@ static int __init find(void *fn, const char *name)
 
 static int __init kexec_init(void)
 {
+#ifndef DWINDLE_KEXEC_DT
 	int error = find(&setup_mm_for_reboot_fn, "setup_mm_for_reboot") ?:
 		    find(&cpu_proc_fin_fn, "cpu_v7_proc_fin") ?:
 		    find(&cpu_reset_fn, "cpu_v7_reset") ?:
 		    find(&kernel_restart_prepare_fn, "kernel_restart_prepare");
+#else
+	int error = find(&soft_restart_fn, "soft_restart") ?:
+		    find(&kernel_restart_prepare_fn, "kernel_restart_prepare");
+#endif
 
 	return error ?: misc_register(&kexec_device);
 }

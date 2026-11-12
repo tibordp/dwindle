@@ -433,6 +433,15 @@ impl power::Step for Sleep {
     }
 }
 
+/// Takes Wi-Fi down for another kernel, on a board whose driver doesn't keep the chip through a
+/// suspend: that kernel's driver starts the chip afresh, which it can't from one left running.
+#[cfg(feature = "kexec")]
+pub fn let_go_for_kexec() {
+    if crate::board::get().wifi.off_asleep {
+        unload_driver();
+    }
+}
+
 /// Unloads the board's Wi-Fi driver, last loaded first.
 fn unload_driver() {
     for (module, _) in crate::board::get().wifi.modules.iter().rev() {

@@ -1,0 +1,15 @@
+Amazon's panel driver, mxc_epdc_v2_fb.ko, which we load from their boot image, was built
+against a struct pxp_tx_desc without pixel_nums: it follows next at offset 244, and with
+pixel_nums there it finds hist_status's neighbour, 0, and crashes on its first update.
+Nothing in the tree uses pixel_nums.
+
+--- a/include/linux/pxp_dma.h	2026-11-12 21:33:10
++++ b/include/linux/pxp_dma.h	2026-11-12 21:33:10
+@@ -35,7 +35,6 @@
+ 	struct pxp_proc_data proc_data;
+ 
+ 	u32 hist_status;	/* Histogram output status */
+-	u32 pixel_nums;		/* total pixel numbers to be updated */
+ 
+ 	struct pxp_tx_desc *next;
+ };

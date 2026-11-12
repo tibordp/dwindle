@@ -23,9 +23,22 @@ struct Load {
     mem_size: u32,
 }
 
-/// `_IOW('K', 0, struct dwindle_kexec_load)` and `_IO('K', 1)`.
+/// `struct dwindle_kexec_load_dt`, for a kernel booted with a device tree.
+#[repr(C)]
+struct LoadDt {
+    image: u32,
+    image_size: u32,
+    dtb: u32,
+    dtb_size: u32,
+    mem_start: u32,
+    mem_size: u32,
+}
+
+/// `_IOW('K', 0, struct dwindle_kexec_load)`, `_IO('K', 1)` and
+/// `_IOW('K', 2, struct dwindle_kexec_load_dt)`.
 const LOAD: libc::c_ulong = (1 << 30) | ((std::mem::size_of::<Load>() as libc::c_ulong) << 16) | ((b'K' as libc::c_ulong) << 8);
 const EXEC: libc::c_ulong = ((b'K' as libc::c_ulong) << 8) | 1;
+const LOAD_DT: libc::c_ulong = (1 << 30) | ((std::mem::size_of::<LoadDt>() as libc::c_ulong) << 16) | ((b'K' as libc::c_ulong) << 8) | 2;
 
 fn device() -> io::Result<std::fs::File> {
     let node = modules::misc_device(&modules::KEXEC, DEVICE)?;
@@ -45,10 +58,11 @@ fn ram(iomem: &str) -> io::Result<(u32, u32)> {
 const PANIC: &str = "10";
 
 /// `current`, this kernel's command line, for a kernel to run `slot` itself as PID 1, from the
-/// start, in place of the shim.
-pub fn command_line(current: &str, slot: &str) -> String {
-    let mut words: Vec<&str> = current.split_whitespace().filter(|w| !w.starts_with("init=") && !w.starts_with("panic=")).collect();
+/// start, in place of the shim, with the board's `options` for our kernel.
+pub fn command_line(current: &str, slot: &str, options: &[&str]) -> String {
+    let mut words: Vec<&str> = current.split_whitespace().filter(|w| !w.starts_with("init=") && !w.starts_with("panic=") && !options.contains(w)).collect();
     let (panic, init) = (format!("panic={PANIC}"), format!("init={}", sys::slot_path(slot)));
+    words.extend(options);
     words.extend([panic.as_str(), init.as_str()]);
     words.join(" ")
 }
@@ -96,7 +110,7 @@ fn jump() -> String {
     }
     let exe = std::env::current_exe().ok();
     let slot = exe.as_ref().and_then(|p| p.to_str()?.strip_prefix("/sbin/dwindle.").map(str::to_owned)).unwrap_or_else(|| sys::MAIN_SLOT.to_owned());
-    let cmdline = command_line(&cmdline, &slot);
+    let cmdline = command_line(&cmdline, &slot, crate::board::get().our_kernel_options);
     let image = modules::bundle::ZIMAGE;
     if let Err(e) = load(image, &cmdline) {
         return format!("couldn't load the built-in kernel: {e}");
@@ -106,10 +120,26 @@ fn jump() -> String {
     format!("the jump didn't happen: {}", exec())
 }
 
-/// Gets `image`, a zImage, ready to boot with `cmdline`.
+/// Gets `image`, a zImage, ready to boot with `cmdline`: in a device tree written from this
+/// kernel's, on a kernel booted with one, or in ATAGs.
 pub fn load(image: &[u8], cmdline: &str) -> io::Result<()> {
     let device = device()?;
     let (mem_start, mem_size) = ram(&std::fs::read_to_string("/proc/iomem")?)?;
+    if std::path::Path::new("/proc/device-tree").exists() {
+        let dtb = sys::fdt::from_live(cmdline)?;
+        let load = LoadDt {
+            image: image.as_ptr() as usize as u32,
+            image_size: image.len() as u32,
+            dtb: dtb.as_ptr() as usize as u32,
+            dtb_size: dtb.len() as u32,
+            mem_start,
+            mem_size,
+        };
+        if unsafe { libc::ioctl(device.as_raw_fd(), LOAD_DT as _, &load) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        return Ok(());
+    }
     let load = Load {
         image: image.as_ptr() as usize as u32,
         image_size: image.len() as u32,
@@ -149,14 +179,23 @@ mod tests {
     #[test]
     fn a_slot_is_run_from_the_start() {
         let stock = "rootwait log_pos_goal=0x8fff0000 console=ttymxc0,115200 root=/dev/mmcblk0p1 ro quiet";
-        let ours = command_line(stock, "main");
+        let ours = command_line(stock, "main", &[]);
         assert_eq!(ours, format!("{stock} panic=10 init=/sbin/dwindle.main"));
-        assert_eq!(command_line(&ours, "trial"), format!("{stock} panic=10 init=/sbin/dwindle.trial"));
+        assert_eq!(command_line(&ours, "trial", &[]), format!("{stock} panic=10 init=/sbin/dwindle.trial"));
+    }
+
+    #[test]
+    fn the_boards_options_come_once() {
+        let stock = "console=ttymxc0,115200 root=/dev/mmcblk1p8 rootwait quiet";
+        let ours = command_line(stock, "main", &["nofalcon"]);
+        assert_eq!(ours, format!("{stock} nofalcon panic=10 init=/sbin/dwindle.main"));
+        assert_eq!(command_line(&ours, "main", &["nofalcon"]), ours);
     }
 
     #[test]
     fn the_ioctls_are_the_modules() {
         assert_eq!(LOAD, 0x4018_4b00);
         assert_eq!(EXEC, 0x4b01);
+        assert_eq!(LOAD_DT, 0x4018_4b02);
     }
 }

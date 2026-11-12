@@ -146,10 +146,32 @@ log at a fixed place in RAM (`log_pos_goal=0x8fff0000`) and shows the last boot'
 `/proc/printkbuf`, so how far it got can be read after a reset. The one attempt made without
 those flushes was the only one that hung, until the watchdog reset it 60 s later.
 
+### On the Kindle basic 10th generation
+
+`BOARD=kindle10 modules/build.sh` builds it for Amazon's 4.1.15 with `DWINDLE_KEXEC_DT`, which
+boots with a device tree instead of ATAGs. dwindle writes the tree (`src/sys/fdt.rs`) from
+`/proc/device-tree`, with the command line in `/chosen/bootargs` and no initrd, and `LOAD_DT`
+places it 128 MiB into RAM. The jump is 4.1's own `soft_restart`, as its `machine_kexec` has it.
+
+Two things a kernel finds after the bootloader aren't so after another kernel, and both hang
+the new one with no log, until the watchdog powers the board off and on:
+
+- **Clocks.** Amazon's kernel gates every clock nothing uses, and Lab126's fuse driver reads
+  the OCOTP before it asks for that clock, so the read never ends. The module turns every
+  clock gate on (`CCM_CCGR0` to `CCGR6`) before the jump, as the bootloader leaves them.
+- **Falcon.** Amazon's kernel has no driver of its own for the eMMC: `mmcblk1` is Lab126's
+  Falcon block driver, which calls into code the bootloader leaves in RAM, and that code never
+  returns when a kernel started by kexec calls it. The kernel also calls it to save its log
+  before every reset. Our kernel is booted with `nofalcon`, and the tree dwindle writes gives
+  the eMMC's controller, which Amazon's tree marks `falcon_blk`, the `compatible` of the other
+  SD/MMC controllers, so the kernel's own driver takes it. The `mmc1` alias keeps it
+  `mmcblk1`.
+
 The shell's `kexec PATH [CMDLINE]` loads it and goes down as for a reboot, ending in the jump,
 with all of USB unloaded first, cable detection included, as before a sleep, so that the new
 kernel's drivers start the controller from nothing.
-Unless given a command line, it passes on this kernel's with `panic=10 init=/sbin/dwindle.main`,
+Unless given a command line, it passes on this kernel's with the board's options for our
+kernel (`nofalcon` on the Kindle basic 10th generation) and `panic=10 init=/sbin/dwindle.main`,
 so the new kernel runs main itself as PID 1, with no shim and nothing armed, and with its panic
 timeout set from the start. Should main die there, the reboot goes through U-Boot and the shim
 into recovery, as from any slot, and should the kernel not be able to run it, it runs
@@ -371,6 +393,11 @@ driver never touches, may differ (`mxc_epdc_v2_fb.networking`). That's why the c
 and cpuacct, which the Paperwhite 3's kernel has, aren't in this one: each controller changes
 `struct cgroup`, which the slab, `struct page` and `struct module` reach, and the module
 couldn't be loaded safely.
+
+The module also reaches into the PXP driver's `struct pxp_tx_desc`, which no symbol's CRC
+covers. Amazon's module was built without its `pixel_nums`, which nothing uses, and with it
+the module reads the descriptor's `next` one word early and crashes on its first update:
+`patches-kindle10/0001-pxp-descriptor-as-amazons.patch` takes it out.
 
 ## The GadgetFS patch
 

@@ -4,6 +4,7 @@ pub mod bootimage;
 pub mod clock;
 pub mod control;
 pub mod devices;
+pub mod fdt;
 pub mod input;
 #[cfg(feature = "kexec")]
 pub mod kexec;

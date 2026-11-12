@@ -675,7 +675,7 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
                 let path = path.to_string();
                 let cmdline = cmdline.join(" ");
                 blocking(move || {
-                    let cmdline = if cmdline.is_empty() { sys::kexec::command_line(&fs::read_to_string("/proc/cmdline")?, sys::MAIN_SLOT) } else { cmdline };
+                    let cmdline = if cmdline.is_empty() { sys::kexec::command_line(&fs::read_to_string("/proc/cmdline")?, sys::MAIN_SLOT, crate::board::get().our_kernel_options) } else { cmdline };
                     #[cfg(feature = "kernel")]
                     let image = if path == "built-in" { sys::modules::bundle::ZIMAGE.to_vec() } else { fs::read(&path)? };
                     #[cfg(not(feature = "kernel"))]
