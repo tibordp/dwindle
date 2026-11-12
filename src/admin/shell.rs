@@ -32,7 +32,7 @@ pub enum After {
 }
 
 pub struct Output {
-    /// What goes to stdout: text, but for an image or a file being read.
+    /// The bytes for stdout: text, but for an image or a file being read.
     pub bytes: Vec<u8>,
     pub status: u32,
     pub after: After,
@@ -61,13 +61,13 @@ commands:
   light [N|N%|off]    show or set the frontlight, 0-4095 or a percentage
   cpu [GOVERNOR]      CPU frequency and governor (ondemand, powersave, ...)
   usb [network|drive|serial|charge]
-                      show or set what the USB port is, now and whenever a cable
+                      show or set the USB port's mode, now and whenever a cable
                       goes in: networking, the user store as a drive, this shell
                       on a serial port, or charging only. Changing it ends a
                       session over USB
   suspend [SECS]      sleep until the power button, or SECS seconds
                       (USB goes down while asleep; this session ends)
-  power               what keeps the system awake, timers, idle timeouts
+  power               holds keeping the system awake, timers, idle timeouts
   power dim|sleep|usb-sleep SECS|never
                       idle time before dimming, before sleeping, and
                       before sleeping on USB power
@@ -79,8 +79,8 @@ commands:
                       reset a setting, or a whole directory, to the default
   app [NAME]          list the screen apps, or bring NAME to the front
   app signal NAME N   send signal N to an app in a process of its own
-  app check NAME      test NAME's confinement: try, as NAME, what it shouldn't
-                      be able to do
+  app check NAME      test NAME's confinement: try, as NAME, accesses it
+                      shouldn't have
   services            background services and their state
   services stop|start NAME
                       stop a service until the next boot, or start it again
@@ -95,7 +95,7 @@ commands:
   log [N]             last N lines of this boot's log (default 40)
   log -f              follow the log, until ^C on a terminal
   dmesg               kernel log
-  fetch URL           print what's at an https:// URL (main build only)
+  fetch URL           print the body of an https:// URL (main build only)
   udc                 USB controller registers and queues
   write PATH VALUE    write VALUE to a file, as `echo -n VALUE > PATH`
   wifi                Wi-Fi status and radio capabilities
@@ -158,8 +158,8 @@ const HELP_SSH: &str = "  ssh                 list the keys that can log in over
 const HELP_SSH: &str = "";
 
 #[cfg(feature = "persistence")]
-const HELP_CLEAN: &str = "  clean [--delete]    list what Amazon's system and the jailbreak left on the
-                      disk that dwindle doesn't use; --delete removes it
+const HELP_CLEAN: &str = "  clean [--delete]    list the files Amazon's system and the jailbreak left on
+                      the disk that dwindle doesn't use; --delete removes them
 ";
 #[cfg(not(feature = "persistence"))]
 const HELP_CLEAN: &str = "";
@@ -178,7 +178,7 @@ const HELP_KIOSK: &str = "  kiosk [APP | off]   keep APP in front until the next
 const HELP_KIOSK: &str = "";
 
 #[cfg(feature = "chroots")]
-const HELP_CHROOT: &str = "  chroot              list the chroots and what's running in them
+const HELP_CHROOT: &str = "  chroot              list the chroots and the programs running in them
   chroot add NAME IMAGE
                       add a chroot for an ext3 or squashfs image
   chroot create NAME SIZE [IMAGE]
@@ -270,7 +270,7 @@ fn setting_paths(partial: &str) -> Vec<String> {
     out
 }
 
-/// What the word after `words` could be, given it starts with `partial`.
+/// The completions for the word after `words`, given it starts with `partial`.
 pub(super) fn complete(words: &[String], partial: &str) -> Vec<String> {
     let w: Vec<&str> = words.iter().map(String::as_str).collect();
     let words = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -411,8 +411,8 @@ fn loggable(line: &str, words: &[String]) -> String {
     shown.join(" ")
 }
 
-/// What to ask for at a terminal, for a command that reads stdin, rather than leaving someone
-/// to know to end it with ^D. Not `install`, which takes a binary.
+/// The input to prompt for at a terminal, for a command that reads stdin, rather than leaving
+/// someone to know to end it with ^D. Not `install`, which takes a binary.
 fn typed(line: &str, w: &[&str]) -> Option<super::terminal::Typed> {
     use super::terminal::Typed;
     let ask = |prompt, secret, twice| Some(Typed { line: line.to_owned(), prompt, secret, twice });
@@ -445,7 +445,7 @@ pub fn file_to_send(line: &str) -> Option<String> {
 /// How much of a file `cat` shows where it can't be sent as it's read.
 const CAT_AT_PROMPT: u64 = 1024 * 1024;
 
-/// What `cat` shows at a prompt: the file, or with a note, as much as fits there.
+/// The output `cat` shows at a prompt: the file, or with a note, as much as fits there.
 async fn start_of_file(path: &str) -> std::io::Result<Vec<u8>> {
     let file = tokio::fs::File::open(path).await?;
     let mut bytes = Vec::new();
@@ -465,8 +465,8 @@ pub fn wants_raw_stdout(line: &str) -> bool {
 
 /// A command that takes the terminal over for as long as it runs, rather than answering once
 /// it's done: see [`super::terminal`].
-/// On a terminal, that's also what reads stdin, which is asked for: see [`typed`], whose command
-/// is logged when it runs, as any is. The rest are logged here.
+/// On a terminal, that's also a command that reads stdin, which is prompted for: see [`typed`],
+/// whose command is logged when it runs, as any is. The rest are logged here.
 pub fn takeover(line: &str, terminal: bool) -> Option<super::terminal::Takeover> {
     use super::terminal::Takeover;
     let words = words(line).ok()?;
@@ -884,7 +884,7 @@ fn parse_size(text: &str) -> Option<u64> {
     digits.parse::<u64>().ok()?.checked_mul(1 << shift)
 }
 
-/// Whom `chroot run`'s words after the name ask for, and what to run.
+/// The user `chroot run`'s words after the name ask for, and the command to run.
 #[cfg(feature = "chroots")]
 fn run_args(rest: &[&str]) -> (crate::chroots::Who, Vec<String>) {
     use crate::chroots::Who;

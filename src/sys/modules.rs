@@ -5,8 +5,8 @@
 //! from `kernel/out`), along with ours built for Amazon's kernel. On our kernel, the one built
 //! in, modules come from the binary and nowhere else. On Amazon's, ours come from the binary and
 //! the rest from the root, as stock left them. On any other kernel, a build of ours that isn't
-//! this binary's, no module loads, as nothing can tell what a module would have to match, and
-//! the error says so.
+//! this binary's, no module loads, as nothing can tell the kernel a module would have to match,
+//! and the error says so.
 //!
 //! Without the feature, every module comes from `/lib/modules/<release>` on the root, as
 //! recovery's do.
@@ -85,7 +85,7 @@ pub struct Module {
     pub name: &'static str,
     /// Where it is under `/lib/modules/<release>`.
     pub path: &'static str,
-    /// Its build for our kernel. `None` for what our kernel doesn't have.
+    /// Its build for our kernel. `None` for modules our kernel doesn't have.
     #[cfg(feature = "kernel")]
     ours: Option<&'static [u8]>,
     /// Ours, built for Amazon's kernel. `None` for stock's, on the root.

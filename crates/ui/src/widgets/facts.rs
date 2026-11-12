@@ -1,4 +1,4 @@
-//! A list of things and what they are, closer together than list items: labels in a column
+//! A list of labelled values, closer together than list items: labels in a column
 //! as wide as the longest, values beside them, to select and copy. A row can be stacked
 //! instead, with its value under its label at the full width, for one too long to fit
 //! beside it, like an IPv6 address.
@@ -9,7 +9,7 @@ use crate::theme;
 use crate::widget::{Constraints, Element, LayoutCx, Size, Tree, UNBOUNDED, Widget, layout_child};
 use crate::widgets::controls::text;
 
-/// Each value keeps to one line, ending in "…" if it's cut, so what's under it stays put
+/// Each value keeps to one line, ending in "…" if it's cut, so the rows under it stay put
 /// whatever it says. A stacked one keeps to the lines it has, one for each in it.
 pub struct Facts<M> {
     /// A label, then its value, and so on.

@@ -15,7 +15,7 @@ dwindle runs on the Kindle Paperwhite 3 (7th generation, Wi-Fi), on Amazon's fir
 `/sbin/init` is that firmware's. Other Kindles, the 3G models' modem, and other firmware
 versions aren't supported.
 
-## What it does
+## Features
 
 - **Boot:** mounts the filesystems, makes the device nodes, loads the kernel modules and
   serves firmware to the drivers, and keeps a log on flash that survives a hard reset.
@@ -31,13 +31,13 @@ versions aren't supported.
 - **Screen:** a UI toolkit for the E Ink panel and touchscreen, and a system sheet with a
   swipe down from the top edge: the light, Wi-Fi, settings, power, and the open apps. A dark
   mode inverts the screen, but for pictures.
-- **Apps:** Sketch, Calculator, Calendar, Notes, Weather, Files, Paper (what's been printed),
+- **Apps:** Sketch, Calculator, Calendar, Notes, Weather, Files, Paper (the printed pages),
   a browser that shows web pages as text and pictures, QR code, Trackpad, Terminal, and a
   Games folder: Snake, Minesweeper, 2048, Sudoku, and Chess for two players, against the
   Dwindle, or against another Dwindle on the same network. Most apps run in processes of their
-  own and ask the system for what they need through a typed API.
+  own and make their requests of the system through a typed API.
 - **Power:** one controller decides when to dim, when to sleep and when Wi-Fi saves power,
-  from what services and apps say they need. Timers can wake the system from suspend.
+  from the needs services and apps declare. Timers can wake the system from suspend.
 - **Settings:** kept in one file, checked against a schema.
 - **Files:** the Kindle's user store, used by apps and offered to a computer as a USB drive.
 - **Chroots:** other Linux userlands in ext3 or squashfs images, with shells over SSH or in
@@ -46,12 +46,12 @@ versions aren't supported.
   VNC.
 
 It doesn't read e-books, and has nothing of Amazon's store or services. Nothing on a web page
-runs. [`TODO.md`](TODO.md) has what isn't built yet.
+runs. [`TODO.md`](TODO.md) lists the plans not built yet.
 
-## Risks, and what protects against them
+## Risks, and the safeguards
 
 dwindle replaces the system that boots, so a mistake can leave a Kindle that doesn't start.
-What guards against that:
+The safeguards:
 
 - **Stock stays on the disk.** dwindle is installed beside it, and `scripts/kindle.sh
   uninstall` puts stock's `/sbin/init` back, as long as `clean --delete` hasn't removed stock.
@@ -64,8 +64,8 @@ What guards against that:
   from a trial slot, and its Replace recovery tile makes it recovery. See
   [`docs/recovery.md`](docs/recovery.md).
 - **Below that,** Amazon's own recovery takes an update file on the user store, over USB.
-- **What's before the first partition is never written.** The panel's waveform is there, and
-  without it the panel can't show anything.
+- **The raw area before the first partition is never written.** The panel's waveform is
+  there, and without it the panel can't show anything.
 
 Installing the shim is the one risky step: a shim that didn't run would leave nothing to
 boot. Back up the whole eMMC first, from stock:
@@ -169,14 +169,14 @@ cargo run -p dwindle-sim
 - `crates/term`: the terminal's grid and its widget.
 - `crates/ext3`: making an empty ext3 image, for a chroot.
 - `crates/sim`: the simulator.
-- `crates/shim`: `/sbin/init`, which chooses what boots. `scripts/test-shim.sh` and
+- `crates/shim`: `/sbin/init`, which chooses the slot to boot. `scripts/test-shim.sh` and
   `scripts/test-shim-qemu.sh` run it through its cases.
 - `modules/`: building our kernel and modules from Amazon's source.
-- `kernel/`: not in git: Amazon's source, and what's built from it.
+- `kernel/`: not in git: Amazon's source, and the kernel and modules built from it.
 - `scripts/`: building, testing, installing, releasing.
 - [`docs/filesystem.md`](docs/filesystem.md): every path dwindle touches, partition by
   partition.
-- [`TODO.md`](TODO.md): what isn't built yet.
+- [`TODO.md`](TODO.md): the plans not built yet.
 
 ## Licence
 

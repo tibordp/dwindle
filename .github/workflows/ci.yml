@@ -69,4 +69,4 @@ jobs:
       - name: THIRD-PARTY.md is up to date
         run: |
           scripts/third-party.sh
-          git diff --exit-code THIRD-PARTY.md || { echo "scripts/third-party.sh writes THIRD-PARTY.md afresh: run it and commit what it writes" >&2; exit 1; }
+          git diff --exit-code THIRD-PARTY.md || { echo "scripts/third-party.sh writes THIRD-PARTY.md afresh: run it and commit the file it writes" >&2; exit 1; }

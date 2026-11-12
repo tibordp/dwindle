@@ -1,5 +1,5 @@
 //! The Kindle as a trackpad for a computer, on its side with the cable to the left. The
-//! port is a mouse for as long as this is open, and goes back to what it was afterwards.
+//! port is a mouse for as long as this is open, and goes back to its old mode afterwards.
 //! Nothing on the screen moves as fingers do, so nothing refreshes.
 
 use std::sync::{Arc, Mutex};
@@ -15,7 +15,7 @@ use crate::ui::Request;
 use crate::usb::{self, Hid};
 
 /// Around it, so that a touch on it is never mistaken for the system sheet's swipe, which
-/// starts up to 80 pixels in from what's now the right-hand edge, and fingers have
+/// starts up to 80 pixels in from the edge that's now on the right, and fingers have
 /// something to rest on.
 const MARGIN: i32 = 96;
 /// Mouse counts per pixel of the surface, at 300 pixels to the inch: a slow finger gets
@@ -168,7 +168,7 @@ impl Component for Trackpad {
     }
 }
 
-/// What's on the pad: as little as can be, once it's doing its job.
+/// The pad's contents: as little as can be, once it's doing its job.
 fn on_pad(s: &State) -> Element<Msg> {
     if s.connected {
         let middle = [expand(space(0, 0)).into(), icon(Icon::Mouse).size(ICON).grey(theme::MID).into(), expand(space(0, 0)).into()];

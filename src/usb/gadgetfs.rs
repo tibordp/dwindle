@@ -1,15 +1,15 @@
 //! USB devices written here rather than in the kernel, through GadgetFS: a filesystem
 //! with a file for the controller and one for each endpoint. Writing descriptors to the
-//! controller's file shows the device to the computer. Reading it then gives what the
-//! computer does, including the control requests the kernel leaves to us, each of which
+//! controller's file shows the device to the computer. Reading it then gives events from the
+//! computer, including the control requests the kernel leaves to us, each of which
 //! must be answered before the next read. Stock has no such module: it's built from
 //! Amazon's source for this kernel and put beside stock's by hand: see `modules/README.md`.
 //!
 //! The controller's driver can't send a control request's data once the request has
-//! been handed on, so ours is patched: whatever a computer can ask to read is given to
-//! it up front, as [`Reply`]s, and answered in the kernel. What's left to answer here
-//! are requests that write, and what's asked to be read that isn't there gets turned
-//! down by the kernel.
+//! been handed on, so ours is patched: the replies to every read a computer can ask for
+//! are given to it up front, as [`Reply`]s, and answered in the kernel. The requests left
+//! to answer here are the ones that write, and a read with no reply gets turned down by
+//! the kernel.
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
@@ -20,7 +20,7 @@ use std::time::Duration;
 use crate::sys;
 
 const MOUNT: &str = "/dev/gadget";
-/// What the controller's driver calls itself.
+/// The controller's file, named as its driver calls itself.
 const CONTROLLER: &str = "/dev/gadget/fsl-usb2-udc";
 
 /// `struct usb_gadgetfs_event`: 8 bytes of union, then the type.
@@ -29,7 +29,7 @@ const CONNECT: u32 = 1;
 const DISCONNECT: u32 = 2;
 const SETUP: u32 = 3;
 const SUSPEND: u32 = 4;
-/// What's written first to the controller's file and to an endpoint's.
+/// The tags written first to the controller's file and to an endpoint's.
 const TAG_DEVICE_WITH_REPLIES: u32 = 2;
 const TAG_ENDPOINT: u32 = 1;
 /// A [`Reply`] for a request with any `wIndex`.
@@ -81,7 +81,7 @@ fn parse_event(b: &[u8; EVENT]) -> Event {
     }
 }
 
-/// What the kernel answers a request to read with.
+/// The kernel's answer to a request to read.
 pub struct Reply {
     pub request_type: u8,
     pub request: u8,
@@ -113,7 +113,7 @@ fn message(tag: u32, parts: &[&[u8]]) -> Vec<u8> {
 }
 
 /// The device, for as long as this lives: closing it takes the device off the bus and
-/// fails whatever's waiting on an endpoint.
+/// fails any transfer waiting on an endpoint.
 pub struct Control {
     file: File,
     events: VecDeque<Event>,
@@ -121,14 +121,14 @@ pub struct Control {
 
 impl Control {
     /// Shows the computer a device with this configuration, as it's put at full speed and
-    /// at high speed, these descriptors, and these answers to what it may ask to read.
+    /// at high speed, these descriptors, and these answers to the reads it may ask for.
     pub fn open(full_speed: &[u8], high_speed: &[u8], device: &[u8], replies: &[Reply]) -> io::Result<Control> {
         let mut file = File::options().read(true).write(true).custom_flags_nonblocking().open(CONTROLLER)?;
         file.write_all(&message(TAG_DEVICE_WITH_REPLIES, &[&encode_replies(replies), full_speed, high_speed, device]))?;
         Ok(Control { file, events: VecDeque::new() })
     }
 
-    /// What happened next, if anything does within `wait`.
+    /// The next event, if one comes within `wait`.
     pub fn next(&mut self, wait: Duration) -> io::Result<Option<Event>> {
         if let Some(event) = self.events.pop_front() {
             return Ok(Some(event));

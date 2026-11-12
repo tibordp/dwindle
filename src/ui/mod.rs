@@ -2,22 +2,23 @@
 //!
 //! One thread (this module's [`run`]) owns the panel and the compositor.
 //! Each app is a tokio task running its component tree: it paints into its
-//! layer and presents what changed, so a slow app can't hold up the
+//! layer and presents the changed parts, so a slow app can't hold up the
 //! compositor or the others. Touches go to the layer under the finger,
 //! keys to the app in front.
 //!
 //! The on-screen keyboard is a task with a layer of its own, along the
 //! bottom. It shows while the app in front has a field focused that takes
 //! text, laid out for the field's purpose; the app is told it's covered
-//! and brings the field into view. What's typed goes to the app.
+//! and brings the field into view. Keystrokes go to the app.
 //!
 //! The system sheet opens over all of them with a swipe down from the top
 //! edge, and is the same kind of thing. While it's open, a tap elsewhere closes
 //! it and goes no further.
 //!
-//! What's on screen comes from the outside as a [`Shell`], and it asks for what it
-//! can't do itself with [`Request`]s, so nothing here knows about any app. Apps
-//! start when first opened, and may stop when they go to the back ([`Hidden`]).
+//! The apps and system layers come from outside as a [`Shell`], and it asks for
+//! the actions it can't take itself with [`Request`]s, so nothing here knows
+//! about any app. Apps start when first opened, and may stop when they go to
+//! the back ([`Hidden`]).
 //!
 //! Everything else talks to the compositor through the functions at the
 //! bottom ([`switch`], [`redraw`], [`apps`], [`dump`]), and the power
@@ -60,7 +61,7 @@ use crate::{log, power, sys::{self, clock}};
 
 pub use dwindle_api::system::Request;
 
-/// What an app takes from others through an interface: for `dwindle:open`, files with
+/// An app's offer to others through an interface: for `dwindle:open`, files with
 /// these extensions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Export {
@@ -76,23 +77,23 @@ fn providers_of<'a>(exports: impl Iterator<Item = &'a [Export]>, name: &str) -> 
     exports.enumerate().filter(|(_, e)| takes(e)).map(|(i, _)| i).collect()
 }
 
-/// What an app shows while the system sleeps.
+/// An app's screen while the system sleeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Asleep {
     /// The system's sleep screen: for an app with nothing worth showing while the
-    /// system sleeps, and what it was showing would soon be out of date.
+    /// system sleeps, as its screen would soon be out of date.
     Screen,
     /// Something it paints when told [`Phase::Sleeping`]. The panel waits for that
     /// before it's left alone.
     Repaint,
 }
 
-/// What becomes of an app that isn't in front.
+/// The policy for an app that isn't in front.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hidden {
     /// It goes on running, told [`Phase::Hidden`], and comes back as it was.
     Keep,
-    /// It's gone, along with its memory and what it was doing, and starts afresh
+    /// It's gone, along with its memory and its state, and starts afresh
     /// next time.
     Stop,
 }
@@ -100,9 +101,9 @@ pub enum Hidden {
 /// An app, as the screen knows it. It runs only from when it's first opened,
 /// except the first of them, which is in front at start.
 pub struct App {
-    /// What `app NAME` calls it by.
+    /// The name `app NAME` calls it by.
     pub name: &'static str,
-    /// What the launcher calls it.
+    /// Its name in the launcher.
     pub label: &'static str,
     pub icon: Icon,
     pub root: Box<dyn Fn() -> Element<Request> + Send>,
@@ -112,11 +113,11 @@ pub struct App {
     /// system's own layers stay upright, and it gets no on-screen keyboard.
     pub landscape: bool,
     /// It runs in a process of its own: it can fail without taking anything else along,
-    /// and can't reach anything but what comes through its messages. `root` runs there.
+    /// and can't reach anything outside its messages. `root` runs there.
     pub process: bool,
     /// The interfaces it uses, of which an app in a process of its own gets no others.
     pub imports: &'static [&'static str],
-    /// What it offers others, for which it has to be in a process of its own.
+    /// Its offers to others, for which it has to be in a process of its own.
     pub exports: &'static [Export],
 }
 
@@ -132,7 +133,7 @@ pub enum Place {
 
 /// A layer of the system's over the apps.
 pub struct SystemLayer {
-    /// What it shows the given time it's opened, with the apps that are open then: a new
+    /// The tree it shows the given time it's opened, with the apps that are open then: a new
     /// count can start it afresh, and the same count with other apps changes only those.
     pub root: fn(u64, &[OpenApp]) -> Element<Request>,
     pub place: Place,
@@ -153,16 +154,16 @@ pub struct OpenApp {
 
 /// Everything on screen but the compositor.
 pub struct Shell {
-    /// The first is in front at start, and what [`Request::Home`] goes back to.
+    /// The first is in front at start, and the app [`Request::Home`] goes back to.
     pub apps: Vec<App>,
-    /// What the top edge's swipe opens.
+    /// The layer the top edge's swipe opens.
     pub sheet: SystemLayer,
-    /// What holding the power button opens.
+    /// The layer holding the power button opens.
     pub power: SystemLayer,
-    /// What's shown in place of an app in front that stopped by itself, given what it's
-    /// called.
+    /// The screen shown in place of an app in front that stopped by itself, given the app's
+    /// name.
     pub stopped: fn(&'static str, Option<String>, bool) -> Element<Request>,
-    /// What asks which of these apps should have the file with this name.
+    /// The chooser that asks which of these apps should have the file with this name.
     pub choosing: Chooser,
 }
 
@@ -198,21 +199,21 @@ type SharedOutbox = Arc<(Mutex<Outbox>, Condvar)>;
 struct Epdc {
     screen: Surface,
     outbox: SharedOutbox,
-    /// Told what's sent, for as long as anyone wants it.
+    /// Told the pixels sent, for as long as anyone wants it.
     mirror: Weak<Mirror>,
 }
 
-/// A copy of what's on the panel, for what shows it elsewhere, kept up as long as this
-/// lives. It's what's been sent to the panel, so it's what's there to see, and goes quiet
+/// A copy of the panel's pixels, for viewers elsewhere, kept up as long as this lives. It
+/// holds the pixels sent to the panel, so it's the picture there to see, and goes quiet
 /// while the system sleeps.
 pub struct Mirror {
     screen: Mutex<Surface>,
     watchers: Mutex<Vec<Weak<Watcher>>>,
-    /// What's showing is meant to be seen with the device on its side.
+    /// The picture is meant to be seen with the device on its side.
     landscape: AtomicBool,
 }
 
-/// Someone's view of a [`Mirror`]: what's changed since they last looked.
+/// Someone's view of a [`Mirror`]: the parts changed since they last looked.
 pub struct Watcher {
     damage: Mutex<Vec<Rect>>,
     pub changed: Notify,
@@ -225,7 +226,7 @@ impl Watcher {
         self.changed.notify_one();
     }
 
-    /// Whatever has changed, as few rectangles as make sense.
+    /// The changed parts, in as few rectangles as make sense.
     pub fn take(&self) -> Vec<Rect> {
         merge(std::mem::take(&mut *self.damage.lock().unwrap_or_else(|e| e.into_inner())))
     }
@@ -280,7 +281,7 @@ impl Mirror {
         self.landscape.load(Ordering::SeqCst)
     }
 
-    /// Whether what's showing is meant to be seen on its side. All of it's to be looked at
+    /// Whether the picture is meant to be seen on its side. All of it's to be looked at
     /// again when that changes.
     pub fn set_landscape(&self, landscape: bool) {
         if self.landscape.swap(landscape, Ordering::SeqCst) == landscape {
@@ -292,7 +293,7 @@ impl Mirror {
         }
     }
 
-    /// These pixels are now what's in `rect`.
+    /// These pixels are now the contents of `rect`.
     pub fn updated(&self, rect: Rect, pixels: &[u8]) {
         {
             let mut screen = self.screen.lock().unwrap_or_else(|e| e.into_inner());
@@ -365,9 +366,9 @@ fn wait_for_panel(fb: &mut Framebuffer, sent: &mut Vec<u32>) {
 const CROWDED: usize = 6;
 
 /// Sends updates to the controller. Sending blocks while the controller is
-/// busy, and overlapping updates queue behind each other; whatever piles up
-/// meanwhile goes out as one update per waveform. A full refresh waits for what's
-/// running: the controller holds back the pixels a running update is changing,
+/// busy, and overlapping updates queue behind each other; updates piling up
+/// meanwhile go out as one per waveform. A full refresh waits for running updates:
+/// the controller holds back the pixels a running update is changing,
 /// and flashes them separately afterwards, so a press under way would flash twice.
 fn panel_thread(mut fb: Framebuffer, outbox: SharedOutbox) {
     // Sent since the last wait.
@@ -404,7 +405,7 @@ fn panel_thread(mut fb: Framebuffer, outbox: SharedOutbox) {
                 wait_for_panel(&mut fb, &mut sent);
             }
             let mode = if full { display::UPDATE_MODE_FULL } else { display::UPDATE_MODE_PARTIAL };
-            // Strokes stay as they are: their box would be in the way of what follows.
+            // Strokes stay as they are: their box would be in the way of the next stroke.
             let rects = if full || w == Waveform::A2 { merge(rects) } else { merge_at_most(rects, CROWDED) };
             for r in rects {
                 let region = display::Rect { top: r.y as u32, left: r.x as u32, width: r.w as u32, height: r.h as u32 };
@@ -442,7 +443,7 @@ enum Who {
 
 enum Msg {
     Touch(Vec<touch::Touch>),
-    /// A frame, and what its focused widget wants from a keyboard.
+    /// A frame, and the purpose its focused widget wants a keyboard for.
     Present { who: Who, damage: Vec<(Rect, Kind)>, purpose: Option<Purpose> },
     Typed(Typed),
     System(Request),
@@ -451,13 +452,13 @@ enum Msg {
     Redraw(Reply<()>),
     Apps(Reply<Vec<AppInfo>>),
     Dump(Reply<Vec<u8>>),
-    /// What's on the panel, kept up for as long as the answer's held.
+    /// A copy of the panel, kept up for as long as the answer's held.
     Mirror(Reply<Arc<Mirror>>),
     /// A tree copied this.
     Copy(String),
     /// A tree's widget asks to paste.
     Paste(Who, NodeId),
-    /// The shell looks at the clipboard, or sets it. Answered with what's on it.
+    /// The shell looks at the clipboard, or sets it. Answered with its text.
     Clipboard(Option<String>, Reply<String>),
     /// The system is about to sleep; answered once the panel is idle.
     Suspend(Sender<()>),
@@ -474,7 +475,7 @@ enum Msg {
     #[cfg_attr(not(feature = "apps"), allow(dead_code))]
     /// An app in a process of its own has gone, or `started` never got going, and `why`.
     Ended { layer: LayerId, why: String, started: bool },
-    /// Kiosk mode: what it is, after `Some` sets it, to an app or off.
+    /// Kiosk mode: its state, after `Some` sets it, to an app or off.
     Kiosk(Option<Option<String>>, Reply<Option<&'static str>>),
     /// Dark mode on or off, as the setting says.
     Dark(bool),
@@ -525,7 +526,7 @@ impl Wake for Woken {
     }
 }
 
-/// What a tree's task is told.
+/// Input to a tree's task.
 enum Input<O: 'static> {
     Touch(Touch),
     Key(KeyEvent),
@@ -536,9 +537,9 @@ enum Input<O: 'static> {
     /// New props for the root: the keyboard for another purpose.
     Root(Element<O>),
     Phase(Phase),
-    /// What a widget asked to paste.
+    /// The clipboard's text, for a widget that asked to paste.
     Pasted(NodeId, String),
-    /// What was last presented has been taken, for an app in a process of its own.
+    /// The last frame presented has been taken, for an app in a process of its own.
     #[cfg_attr(not(feature = "apps"), allow(dead_code))]
     Taken,
     /// The screen is inverted for dark mode, or not: a picture inverts itself to come out as
@@ -546,18 +547,18 @@ enum Input<O: 'static> {
     Inverted(bool),
 }
 
-/// What a tree has on the other side of it. Each of these says whether anyone's still
+/// A tree's link to its host. Each of these says whether anyone's still
 /// there.
 trait Link<O>: Send {
-    /// Whether what's painted can be presented now, or has to wait for [`Input::Taken`].
+    /// Whether a painted frame can be presented now, or has to wait for [`Input::Taken`].
     fn ready(&self) -> bool {
         true
     }
 
     fn taken(&mut self) {}
 
-    /// These parts of `frame` have changed, and this is what its focused widget wants
-    /// from a keyboard.
+    /// These parts of `frame` have changed, and its focused widget wants a keyboard
+    /// for this purpose.
     fn present(&mut self, frame: &Surface, damage: Vec<(Rect, Kind)>, purpose: Option<Purpose>) -> bool;
 
     fn output(&mut self, out: O) -> bool;
@@ -608,7 +609,7 @@ fn run_here<O: Send + 'static>(runtime: &tokio::runtime::Handle, who: Who, root:
 }
 
 /// Runs one tree, an app's or the keyboard's, painted and presented whenever it changes,
-/// with what it publishes passed on. It ends when `input` closes. Hidden, it keeps
+/// with the messages it publishes passed on. It ends when `input` closes. Hidden, it keeps
 /// running but doesn't paint; shown again, or told something the compositor waits on, it
 /// paints and presents even if nothing changed, so the compositor knows it's ready.
 ///
@@ -744,7 +745,7 @@ struct Keyboard {
     id: LayerId,
     area: Rect,
     input: tmpsc::UnboundedSender<Input<Typed>>,
-    /// What it's laid out for, while it's up.
+    /// The purpose it's laid out for, while it's up.
     purpose: Option<Purpose>,
 }
 
@@ -816,7 +817,7 @@ struct Host {
     stopped: fn(&'static str, Option<String>, bool) -> Element<Request>,
     chooser: Chooser,
     choosing: Option<Choosing>,
-    /// The apps to go back to, the last being the app that opened what's in front. They
+    /// The apps to go back to, the last being the app that opened the app in front. They
     /// keep running while they're here, even those that usually wouldn't.
     back: Vec<usize>,
     /// The system is about to sleep, once the app in front has painted for
@@ -827,7 +828,7 @@ struct Host {
     showing_asleep: Option<(Reply<()>, Duration)>,
     /// A layer of the system's is open over the app in front.
     covered: bool,
-    /// What was last copied, by any tree or the shell. It's gone at reboot.
+    /// The text last copied, by any tree or the shell. It's gone at reboot.
     clipboard: String,
     /// The layer each finger went down on.
     fingers: Vec<(u32, LayerId)>,
@@ -912,7 +913,7 @@ impl Host {
                 },
             };
             self.handle(msg, clock::since_boot());
-            // All that's waiting, so what it changes goes out together.
+            // Every message waiting, so their changes go out together.
             while let Ok(msg) = rx.try_recv() {
                 self.handle(msg, clock::since_boot());
             }
@@ -1102,7 +1103,7 @@ impl Host {
                     let how = if started { "stopped by itself" } else { "couldn't start" };
                     log!("ui: {} {how}: {why}", self.apps[i].app.name);
                     self.apps[i].layer = None;
-                    // It won't be painting whatever was being waited on.
+                    // It won't be painting the frame being waited on.
                     self.c.arrived(id);
                     self.c.remove_layer(id, Kind::Full);
                     if i == self.front {
@@ -1125,7 +1126,7 @@ impl Host {
         }
     }
 
-    /// Puts what says the app in front stopped where it was.
+    /// Puts the notice that the app in front stopped where the app was.
     /// `not_started` is why, for one that never got going.
     fn show_stopped(&mut self, not_started: Option<String>, now: Duration) {
         let screen = self.c.screen();
@@ -1159,7 +1160,7 @@ impl Host {
 
     fn leave_kiosk(&mut self, now: Duration) {
         let Some(kiosk) = self.kiosk.take() else { return };
-        // What says it'll start again by itself would say so wrongly now.
+        // The notice that it'll start again by itself would be wrong now.
         self.stop_showing_stopped(kiosk.app);
         log!("ui: kiosk: off");
         self.system(Request::Home, now);
@@ -1271,9 +1272,9 @@ impl Host {
         }
     }
 
-    /// Says which way up what's showing is, which is the way the app in front is meant to be
+    /// Says which way up the picture is, which is the way the app in front is meant to be
     /// seen. It's only said once everything waiting has been handled: going home closes the
-    /// sheet and then changes app, and what's in between isn't worth anyone turning for.
+    /// sheet and then changes app, and the moment in between isn't worth anyone turning for.
     fn tell_mirror(&mut self) {
         let landscape = self.apps.get(self.front).is_some_and(|s| s.app.landscape);
         if let Some(mirror) = self.c.panel().mirror.upgrade() {
@@ -1334,8 +1335,8 @@ impl Host {
         }
     }
 
-    /// Says what's happening on the whole screen, which stays up through
-    /// whatever comes next, and does it. `arm` boots dwindle next time; if
+    /// Announces the shutdown or reboot on the whole screen, which stays
+    /// up until the end, and does it. `arm` boots dwindle next time; if
     /// that fails, it stays put rather than coming back up in recovery.
     fn leave(&mut self, exit: Exit, arm: bool, why: &'static str) {
         if arm
@@ -1497,7 +1498,7 @@ impl Host {
         }
     }
 
-    /// Takes away what says app `i` stopped, if that's what's there.
+    /// Takes away the notice that app `i` stopped, if that notice is up.
     fn stop_showing_stopped(&mut self, i: usize) {
         let slot = &mut self.apps[i];
         if std::mem::take(&mut slot.stopped)
@@ -1587,7 +1588,7 @@ impl Host {
         let layer = match t.phase {
             TouchPhase::Down => {
                 let Some((layer, _)) = self.c.route(at) else { return };
-                // What's over the rest takes all of the screen's attention.
+                // The power menu, over the rest, takes all of the screen's attention.
                 let power = self.c.is_visible(self.power.id);
                 if power && layer != self.power.id {
                     return;
@@ -1638,12 +1639,12 @@ impl Host {
         }
         self.c.flush(now);
         self.c.panel().wait_idle();
-        // Whatever apps paint from here on waits for the wake.
+        // Every frame apps paint from here on waits for the wake.
         self.c.hold();
         let _ = done.send(());
     }
 
-    /// The app in front has painted what it wants to show during a quiet wake: on to
+    /// The app in front has painted its picture for a quiet wake: on to
     /// the panel, with a full refresh as it may be hours since the last, then left
     /// alone again.
     fn shown_asleep(&mut self, now: Duration) {
@@ -1681,7 +1682,7 @@ fn paint_empty_battery(s: &mut Surface) {
     p.fill_rect(Rect::new(at.x + width, at.y + (height - nub) / 2, line * 2, nub), dwindle_ui::theme::INK);
 }
 
-/// What's on the panel while the system sleeps: nothing that could go out of date.
+/// The panel's picture while the system sleeps: nothing that could go out of date.
 fn paint_sleep_screen(s: &mut Surface, name: &str) {
     let mut fonts = Fonts::new();
     let middle = Point::new(s.width / 2, s.height / 2);
@@ -1782,7 +1783,7 @@ pub fn names() -> Vec<&'static str> {
     NAMES.get().cloned().unwrap_or_default()
 }
 
-/// Offers the power menu, over whatever is on screen: the power button held.
+/// Offers the power menu, over the screen: the power button held.
 pub fn power_menu() {
     power::wake_up();
     power::activity();
@@ -1796,7 +1797,7 @@ pub async fn toggle_sheet() -> io::Result<()> {
     request(Msg::ToggleSheet).await
 }
 
-/// What's on the panel, kept up for as long as this is held.
+/// A copy of the panel, kept up for as long as this is held.
 pub async fn mirror() -> io::Result<Arc<Mirror>> {
     // The panel takes its time coming up, and until it has there's nothing to mirror.
     while TX.get().is_none() {
@@ -1805,8 +1806,8 @@ pub async fn mirror() -> io::Result<Arc<Mirror>> {
     request(Msg::Mirror).await
 }
 
-/// A finger that isn't on the touchscreen, as far as anything can tell, for what's doing
-/// the touching from elsewhere. It's a number the touchscreen's own won't reach.
+/// A finger that isn't on the touchscreen, as far as anything can tell, for touches made
+/// from elsewhere. It's a number the touchscreen's own won't reach.
 const REMOTE_FINGER: usize = 0x7fff_fff0;
 
 /// A touch from elsewhere, as if on the screen.
@@ -1825,17 +1826,17 @@ pub fn remote_key(key: KeyEvent) {
     }
 }
 
-/// What is on the panel, as a PGM image.
+/// The panel's picture, as a PGM image.
 pub async fn dump() -> io::Result<Vec<u8>> {
     request(Msg::Dump).await
 }
 
-/// What's on the clipboard, after setting it to `text` if given.
+/// The clipboard's text, after setting it to `text` if given.
 pub async fn clipboard(text: Option<String>) -> io::Result<String> {
     request(|r| Msg::Clipboard(text, r)).await
 }
 
-/// Gets what the app in front has just painted on to the panel, even if the system is
+/// Gets the frame the app in front has just painted on to the panel, even if the system is
 /// asleep, for an app that keeps itself current through a quiet wake. Keep the wake
 /// until this returns.
 pub async fn show_asleep() -> io::Result<()> {

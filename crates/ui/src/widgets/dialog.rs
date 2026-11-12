@@ -17,10 +17,10 @@ use crate::widgets::{button, column, text};
 
 /// As wide as a dialog gets.
 const WIDTH: i32 = 860;
-/// Paper around the box, to set it off from whatever is behind.
+/// Paper around the box, to set it off from the screen behind.
 const MARGIN: i32 = theme::SPACE_S;
 
-/// What a dialog says and offers.
+/// A dialog's text and buttons.
 pub struct Dialog<M> {
     title: Option<String>,
     body: String,
@@ -61,7 +61,7 @@ impl<M: Clone + Send + 'static> Dialog<M> {
     }
 }
 
-/// A dialog with nothing behind it, filling what it's given: for one in a
+/// A dialog with nothing behind it, filling the space it's given: for one in a
 /// layer of its own.
 impl<M: Clone + Send + 'static> From<Dialog<M>> for Element<M> {
     fn from(d: Dialog<M>) -> Element<M> {
@@ -108,7 +108,7 @@ impl<M: 'static> Widget<M> for Modal<M> {
         };
         match (cx.target(), event) {
             // A finger that went down before the dialog opened: it's over
-            // for whatever it was holding, which mustn't fire.
+            // for the control it was holding, which mustn't fire.
             (Some(t), Event::Touch(touch)) if tree.children[0].contains(t) => match touch.phase {
                 TouchPhase::Up => forward(&self.children, tree, cx, &Event::Cancel(touch.finger)),
                 _ => Status::Handled,

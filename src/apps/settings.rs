@@ -1,6 +1,6 @@
 //! The settings app: a list of pages, each going deeper as needed, with a back
 //! button at the top. In recovery it's the way to join Wi-Fi with no cable, and
-//! what's set lasts until the next boot.
+//! its settings last until the next boot.
 
 use std::time::Duration;
 
@@ -61,7 +61,7 @@ enum Field {
     Nameservers,
     /// A remembered network's fixed address, by the network's settings name.
     Address(String),
-    /// Where a remembered network's fixed address sends what's not on it.
+    /// Where a remembered network's fixed address sends packets for other networks.
     Router(String),
     /// The same, for IPv6.
     Address6(String),
@@ -99,7 +99,7 @@ impl Field {
 
     fn explanation(&self) -> &'static str {
         match self {
-            Field::Hostname => "Other devices can reach the Kindle as NAME.local.",
+            Field::Hostname => "Other devices can reach the Dwindle as NAME.local.",
             Field::TimeServer => "An NTP server, or off to not set the clock.",
             #[cfg(feature = "apps")]
             Field::VncPassword => "Leave empty for no password. VNC uses only the first 8 characters.",
@@ -111,7 +111,7 @@ impl Field {
         }
     }
 
-    /// What the field starts with: what's set, with nothing for none, as saving nothing
+    /// The field's starting text: the current setting, with nothing for none, as saving nothing
     /// goes back to that.
     fn current(&self) -> String {
         match self {
@@ -220,12 +220,12 @@ struct Settings {
 
 #[derive(Default)]
 struct State {
-    /// Where we've come from; the last is what shows.
+    /// Where we've come from; the last is the page showing.
     stack: Vec<Page>,
     found: Vec<Found>,
     scanning: bool,
     joining: bool,
-    /// What's being typed.
+    /// The text being typed.
     input: String,
     show_passphrase: bool,
     asking: Option<Asking>,
@@ -309,7 +309,7 @@ fn scan() -> Task<Msg> {
     Task::future(async { Msg::Scanned(wifi::scan().await.map(found).map_err(|e| e.to_string())) })
 }
 
-/// Goes to `page`, and what to start for it, if anything.
+/// Goes to `page`, and returns the task to start for it, if any.
 fn open(s: &mut State, page: Page) -> Option<Task<Msg>> {
     let scans = page == Page::Wifi && wifi::status() != wifi::Status::Off;
     s.input = match &page {
@@ -344,7 +344,7 @@ impl Component for Settings {
             Msg::Back => {
                 s.stack.pop();
             }
-            // Handling a message renders, which reads what's shown afresh.
+            // Handling a message renders, which reads the page's values afresh.
             Msg::Look => return Update::task(look()),
             Msg::Scan => {
                 s.scanning = true;
@@ -722,7 +722,7 @@ fn usb_page() -> Element<Msg> {
 fn printer_page() -> Element<Msg> {
     let on = settings::get(&keys::PRINT_ENABLED);
     let said = if on {
-        format!("Devices on this network can print to {} while the Kindle is awake. Pages appear in Paper.", net::hostname())
+        format!("Devices on this network can print to {} while the Dwindle is awake. Pages appear in Paper.", net::hostname())
     } else {
         format!("Nothing on this network can print to {}.", net::hostname())
     };
@@ -754,7 +754,7 @@ fn vnc_page() -> Element<Msg> {
     .into()
 }
 
-/// What a viewer's paste or the shell's `clipboard` puts there, when it isn't a key.
+/// Said when a viewer's paste or the shell's `clipboard` puts text there that isn't a key.
 #[cfg(feature = "persistence")]
 const NO_KEY_ON_THE_CLIPBOARD: &str = "No public key on the clipboard. Paste one in a VNC viewer, or use the shell's clipboard command.";
 
@@ -792,7 +792,7 @@ fn ssh_page() -> Element<Msg> {
         checkbox("SSH", on).on_toggle(Msg::SshOn).into(),
         column([
             text(said).keep_lines(2).into(),
-            // What a client shows the first time, to check against.
+            // The fingerprint a client shows the first time, to check against.
             text(match crate::admin::ssh::host_fingerprint() {
                 Some(fingerprint) => format!("Host key {fingerprint}"),
                 None => "Host key: created when SSH first starts".to_owned(),
@@ -836,7 +836,7 @@ fn ssh_password_page(s: &State) -> Element<Msg> {
         (false, false) => "Save",
     };
     column([
-        text("You can log in with this password as well as with keys. Keys are safer, because anyone who can reach this Kindle can try to guess a password, though each wrong guess makes them wait longer.")
+        text("You can log in with this password as well as with keys. Keys are safer, because anyone who can reach this Dwindle can try to guess a password, though each wrong guess makes them wait longer.")
             .lines(5)
             .into(),
         secret_input(s, "New password", (!empty).then(|| set.clone())),
@@ -915,7 +915,7 @@ fn wifi_page(s: &State) -> Element<Msg> {
         wifi::Status::Connected { ssid, .. } => Some(ssid.as_str()),
         _ => None,
     };
-    // What's said of a remembered one besides its signal: whether it's the one joined, and
+    // The detail for a remembered one besides its signal: whether it's the one joined, and
     // its fixed address if it has one.
     let remembered_detail = |ssid: &str| {
         let mut said = vec![if joined == Some(ssid) { "joined" } else { "remembered" }.to_owned()];
@@ -951,7 +951,7 @@ fn wifi_page(s: &State) -> Element<Msg> {
         })
         .collect();
     for ssid in remembered.iter().filter(|r| !s.found.iter().any(|f| &f.ssid == *r)) {
-        // Only a look that found something says what isn't there.
+        // Only a look that found something can say a network is out of range.
         let detail = if on && !s.found.is_empty() { format!("{}, not in range", remembered_detail(ssid)) } else { remembered_detail(ssid) };
         items.push(list_item(ssid.clone()).icon(Icon::Wifi { on: true, connected: true }).detail(detail).on_press(Msg::Open(Page::Network(ssid.clone()))).key(ssid));
     }
@@ -1014,7 +1014,7 @@ fn network_page(ssid: &str) -> Element<Msg> {
 
 fn join_page(s: &State, ssid: &str) -> Element<Msg> {
     column([
-        text("The network is only saved once the Kindle has joined it.").into(),
+        text("The network is only saved once the Dwindle has joined it.").into(),
         secret_input(s, "Passphrase", Some(Msg::Join(ssid.to_owned()))),
         checkbox("Show the passphrase", s.show_passphrase).on_toggle(Msg::ShowPassphrase).into(),
         button("Join").primary().enabled((8..=63).contains(&s.input.len())).on_press(Msg::Join(ssid.to_owned())).into(),

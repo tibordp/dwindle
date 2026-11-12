@@ -1,6 +1,6 @@
 //! The widget tree. Every render builds a tree of [`Element`]s: cheap
-//! descriptions of what should be on screen. The runtime reconciles it with
-//! the retained [`Tree`], which holds what persists between renders: each
+//! descriptions of the screen's contents. The runtime reconciles it with
+//! the retained [`Tree`], which holds the data kept between renders: each
 //! widget's state (a cursor, a scroll offset, a pressed button, a
 //! component's own state) and its layout. A node keeps its state while the
 //! same kind of widget stays at the same position, or under the same key.
@@ -79,7 +79,7 @@ impl Constraints {
     }
 }
 
-/// What a widget is told. Touch positions are in its own coordinates.
+/// An event for a widget. Touch positions are in its own coordinates.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Touch(Touch),
@@ -94,7 +94,7 @@ pub enum Event {
     Menu(usize),
     /// A finger came down somewhere else: its selection is over.
     Deselect,
-    /// What it asked to paste.
+    /// The clipboard's text, which it asked to paste.
     Paste(String),
 }
 
@@ -111,9 +111,9 @@ pub enum Status {
 pub enum Phase {
     Shown,
     Hidden,
-    /// The system is about to sleep, and what's painted now stays up through it.
+    /// The system is about to sleep, and the picture painted now stays up through it.
     Sleeping,
-    /// The system is back, and what's painted now is what the screen wakes to.
+    /// The system is back, and the picture painted now is the one the screen wakes to.
     Waking,
     /// Something of the system's has opened over it, the sheet or the power menu.
     /// It's still painted, but nobody's looking at it or touching it.
@@ -121,7 +121,7 @@ pub enum Phase {
     Uncovered,
 }
 
-/// What a widget is.
+/// The interface every widget implements.
 pub trait Widget<M: 'static>: Send + 'static {
     /// Its state in the retained tree, when it first appears.
     fn state(&self) -> Box<dyn Any + Send> {
@@ -152,7 +152,7 @@ pub trait Widget<M: 'static>: Send + 'static {
         forward(self.children(), tree, cx, event)
     }
 
-    /// Runs whatever asynchronous work its subtree has waiting.
+    /// Runs the asynchronous work waiting in its subtree.
     fn poll(&self, tree: &mut Tree, cx: &mut PollCx<M>) {
         for (e, t) in self.children().iter().zip(tree.children.iter_mut()) {
             e.widget().poll(t, cx);
@@ -176,7 +176,7 @@ pub trait Widget<M: 'static>: Send + 'static {
         false
     }
 
-    /// What it wants from a keyboard, if it takes text.
+    /// Its purpose, for a keyboard, if it takes text.
     fn purpose(&self) -> Option<Purpose> {
         None
     }
@@ -450,9 +450,9 @@ pub struct PaintCx<'a> {
 }
 
 impl PaintCx<'_> {
-    /// What changed in `rect`, painted with `p`, is feedback, sent fast and cleaned up later,
-    /// as [`EventCx::feedback`] marks it, for a widget whose look changes with what it's
-    /// given rather than with an event: a terminal showing what a program writes. It only
+    /// The change in `rect`, painted with `p`, is feedback, sent fast and cleaned up later,
+    /// as [`EventCx::feedback`] marks it, for a widget whose look changes with its props
+    /// rather than with an event: a terminal showing a program's output. It only
     /// counts when the whole frame is painted, which a change of props makes it.
     pub fn feedback(&mut self, p: &Painter, rect: Rect) {
         self.marks.push((p.to_surface(rect), crate::compositor::Kind::Feedback));
@@ -476,7 +476,7 @@ pub fn paint_child<M: 'static>(e: &Element<M>, t: &Tree, cx: &mut PaintCx, p: &m
     e.widget().paint(t, cx, &mut child);
 }
 
-/// What event handling asks of the runtime.
+/// The requests event handling makes of the runtime.
 #[derive(Default)]
 pub struct Shell {
     pub now: Duration,
@@ -509,17 +509,17 @@ pub struct MenuRequest {
     pub kind: MenuKind,
 }
 
-/// What sort of menu.
+/// The kind of menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuKind {
-    /// A strip of actions over what's being worked on, side by side if they fit. A touch
+    /// A strip of actions over the item they act on, side by side if they fit. A touch
     /// the widget takes leaves it open; one that goes elsewhere closes it and carries on.
     Strip,
     /// A list of choices. A touch off it closes it and does nothing else.
     List,
 }
 
-/// What a tree asks of the clipboard, which it doesn't hold: it's shared between trees.
+/// A request a tree makes of the clipboard, which it doesn't hold: it's shared between trees.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClipboardOp {
     Copy(String),
@@ -567,7 +567,7 @@ impl<M> EventCx<'_, M> {
     }
 
     /// Opens a menu over `anchor` (in this widget's coordinates), above it if there's
-    /// room, in place of any that's open. What's chosen comes back as [`Event::Menu`].
+    /// room, in place of any that's open. The chosen item comes back as [`Event::Menu`].
     pub fn open_menu(&mut self, anchor: Rect, items: Vec<String>, kind: MenuKind) {
         self.shell.menu = Some(MenuRequest { owner: self.node, anchor: anchor.offset(self.origin.x, self.origin.y), items, kind });
     }
@@ -592,7 +592,7 @@ impl<M> EventCx<'_, M> {
         self.shell.clipboard.push(ClipboardOp::Copy(text));
     }
 
-    /// Asks for what's on the clipboard, which comes as [`Event::Paste`].
+    /// Asks for the clipboard's text, which comes as [`Event::Paste`].
     pub fn paste(&mut self) {
         self.shell.clipboard.push(ClipboardOp::Paste(self.node));
     }
@@ -615,7 +615,7 @@ impl<M> EventCx<'_, M> {
     /// Something visible changed that isn't marked as feedback or motion:
     /// the whole frame is painted again. A widget that changes how it
     /// looks while handling an event marks the change, or says so here;
-    /// otherwise nothing is painted again, or only what else was marked,
+    /// otherwise nothing is painted again, or only the other marked areas,
     /// and it doesn't show. A message published to a component says so by
     /// itself, as the component's view runs again.
     pub fn invalidate(&mut self) {

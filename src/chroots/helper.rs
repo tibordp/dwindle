@@ -1,13 +1,13 @@
-//! What runs as `dwindle chroot-helper …` in a new process, to put it in a chroot and become
-//! the program asked for. Starting a chroot, it makes a mount namespace, mounts the image from
-//! the loop device it's given and the manifest under it, and `pivot_root`s in, leaving nothing
-//! of the Kindle's in there. It makes a UTS namespace too, where the kernel has them, with the
-//! hostname and, if the chroot says one, a kernel release of its own. Joining one, it `setns`es
-//! into the namespaces it's given. Then it goes in the chroot's cgroup, becomes the user, and
-//! execs.
+//! The chroot helper, run as `dwindle chroot-helper …` in a new process to put it in a chroot
+//! and become the program asked for. Starting a chroot, it makes a mount namespace, mounts the
+//! image from the loop device it's given and the manifest under it, and `pivot_root`s in,
+//! leaving nothing of the Kindle's in there. It makes a UTS namespace too, where the kernel has
+//! them, with the hostname and, if the chroot says one, a kernel release of its own. Joining
+//! one, it `setns`es into the namespaces it's given. Then it goes in the chroot's cgroup,
+//! becomes the user, and execs.
 //!
 //! fd 3 is the loop device or the mount namespace, and fd 5 the UTS namespace when joining one
-//! that has it. fd 4 is how it tells PID 1 what went wrong: it closes at the exec, so PID 1
+//! that has it. fd 4 is how it tells PID 1 the error: it closes at the exec, so PID 1
 //! reading nothing means it ran.
 
 use std::ffi::{CString, OsStr};
@@ -23,7 +23,7 @@ use crate::sys::{self, process};
 const NAMESPACE_OR_LOOP: i32 = 3;
 const SAY: i32 = 4;
 const UTS: i32 = 5;
-/// As an app: a little behind what's on screen and in PID 1. They get no limit on memory, as
+/// As an app: a little behind the app on screen and PID 1. They get no limit on memory, as
 /// much in a distro reserves more than it uses; they go first when it runs out.
 const NICE: libc::c_int = 5;
 const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -34,7 +34,7 @@ struct Start {
     readonly: bool,
     staging: String,
     hostname: String,
-    /// What `uname -r` says in it, if not the kernel's own.
+    /// The release `uname -r` gives in it, if not the kernel's own.
     release: Option<String>,
 }
 
@@ -107,7 +107,7 @@ pub fn main(args: &[String]) -> ! {
     unsafe { libc::fcntl(SAY, libc::F_SETFD, libc::FD_CLOEXEC) };
     let Some(args) = parse(args) else { fail("the chroot helper got arguments it doesn't understand") };
     // A session of its own, with the terminal it was given as its controlling terminal, so
-    // that ^C reaches what's in front, and hanging up reaches everything.
+    // that ^C reaches the foreground process group, and hanging up reaches everything.
     if args.terminal && (unsafe { libc::setsid() } < 0 || unsafe { libc::ioctl(0, libc::TIOCSCTTY, 0) } != 0) {
         fail(format!("taking the terminal: {}", io::Error::last_os_error()));
     }
@@ -142,12 +142,12 @@ pub fn main(args: &[String]) -> ! {
 
 /// Unpacks or packs, as root, on the image alone: in a copy of the namespace with the manifest's
 /// mounts taken off, so that an archive reaches nothing of dwindle's, the store included, and
-/// what the manifest hides is there. Says how it went on stderr, and ends.
+/// the files under the manifest's mounts are there. Says how it went on stderr, and ends.
 fn work(job: Job, mounts: &[[String; 4]]) -> ! {
     if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
         fail(format!("creating a mount namespace: {}", io::Error::last_os_error()));
     }
-    // The deepest first, though taking one off takes what's under it too.
+    // The deepest first, though taking one off takes the mounts under it too.
     let mut targets: Vec<&str> = mounts.iter().map(|m| m[2].as_str()).collect();
     targets.sort_by_key(|t| std::cmp::Reverse(t.matches('/').count()));
     for target in targets {
@@ -182,7 +182,7 @@ fn enter_new(start: &Start, mounts: &[[String; 4]]) -> io::Result<()> {
     let root = Path::new(&start.staging);
     let flags = if start.readonly { libc::MS_RDONLY } else { 0 };
     // Amazon's kernel has ext3 default to data=writeback, after which a reset can leave a file
-    // just written holding whatever was in its blocks before; ordered writes the data first.
+    // just written holding its blocks' old data; ordered writes the data first.
     // And with barriers off, as they are by default, nothing makes the journal's order hold:
     // through a loop device, writes are only the image's pages in the page cache, written back
     // in any order. A barrier is a flush, which the loop device makes an fsync of the image.
@@ -289,7 +289,7 @@ fn mount_one(kind: &str, source: &str, at: &Path, readonly: bool, writable: bool
     }
 }
 
-/// A `/dev` with what programs expect and nothing of the Kindle's: no disks.
+/// A `/dev` with the devices programs expect and nothing of the Kindle's: no disks.
 fn make_dev(dev: &Path) -> io::Result<()> {
     for (name, major, minor) in [("null", 1, 3), ("zero", 1, 5), ("full", 1, 7), ("random", 1, 8), ("urandom", 1, 9), ("tty", 5, 0), ("ptmx", 5, 2)] {
         let path = dev.join(name);

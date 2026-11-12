@@ -43,7 +43,7 @@ pub(super) enum End {
     End,
 }
 
-/// What a selection is in: an editor's text, or a layout that's only read.
+/// The text a selection is in: an editor's text, or a layout that's only read.
 pub(super) trait Source {
     fn word_at(&mut self, fonts: &mut Fonts, at: Point);
     fn all(&mut self, fonts: &mut Fonts);
@@ -51,9 +51,9 @@ pub(super) trait Source {
     fn grab(&mut self, fonts: &mut Fonts, end: End);
     fn extend_to(&mut self, fonts: &mut Fonts, at: Point);
     fn clear(&mut self, fonts: &mut Fonts);
-    /// A tap: whatever's selected goes, and a cursor goes there.
+    /// A tap: the selection goes, and a cursor goes there.
     fn place(&mut self, fonts: &mut Fonts, at: Point);
-    /// What a menu is for when nothing's selected and `at` was touched.
+    /// The caret a menu opens over when nothing's selected and `at` was touched.
     fn caret(&self, at: Point) -> Rect;
     fn rects(&self) -> Vec<Rect>;
     fn selected(&self) -> Option<String>;
@@ -154,13 +154,13 @@ pub(super) struct Rules {
     /// It can be typed into, so there's Cut and Paste, and a long press on nothing
     /// still offers a menu.
     pub editable: bool,
-    /// What's in it may not leave, and can't be selected: a secret field.
+    /// Its text may not leave, and can't be selected: a secret field.
     pub no_copying: bool,
     /// It's one thing: a long press takes all of it, with no handles.
     pub whole: bool,
 }
 
-/// What came of an event.
+/// The outcome of an event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Did {
     /// Nothing to do with selecting.
@@ -171,14 +171,14 @@ pub(super) enum Did {
     /// The selection was copied, and has to go now.
     Cut,
     /// A finger that came down off the handles has moved this far across: a field slides
-    /// its text, to show what's past its edges.
+    /// its text, to show the text past its edges.
     Pan(i32),
     /// A tap, where it came down, off the handles and not long: an editor puts its cursor
     /// there, then calls [`Selecting::tapped`].
     Tap(Point),
 }
 
-/// The gesture under way, and what the menu last offered.
+/// The gesture under way, and the items the menu last offered.
 #[derive(Default)]
 pub(super) struct Selecting {
     finger: Option<u32>,
@@ -190,7 +190,7 @@ pub(super) struct Selecting {
     dragging: bool,
     /// Sliding a field's text.
     panning: bool,
-    /// The menu was open when the finger came down, so it follows what the finger did.
+    /// The menu was open when the finger came down, so it follows the finger's gesture.
     reoffer: bool,
     items: Vec<Item>,
 }
@@ -235,7 +235,7 @@ impl Selecting {
         }
     }
 
-    /// Handles what's to do with selecting. `origin` is where the text's top left is in
+    /// Handles the events to do with selecting. `origin` is where the text's top left is in
     /// the widget, and `bounds` the widget.
     pub(super) fn event<M>(&mut self, source: &mut impl Source, rules: Rules, origin: Point, bounds: Rect, cx: &mut EventCx<M>, event: &Event) -> Did {
         let local = |p: Point| Point::new(p.x - origin.x, p.y - origin.y);
@@ -395,7 +395,7 @@ pub(super) fn paint_selection(p: &mut Painter, rects: &[Rect], origin: Point, ha
     }
 }
 
-/// Applies the keys that work on a selection: returns what's to happen to it, if the
+/// Applies the keys that work on a selection: returns the edit to make, if the
 /// key was one of them.
 pub(super) fn editing_keys<M>(editor: &mut Editor, c: char, secret: bool, cx: &mut EventCx<M>) -> Option<Option<Edit>> {
     match c.to_ascii_lowercase() {

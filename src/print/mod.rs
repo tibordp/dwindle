@@ -1,5 +1,5 @@
-//! A printer on the network: anything that can print to one can print to this, and what
-//! it prints shows up on the screen. A computer finds it with mDNS and does all the work
+//! A printer on the network: anything that can print to one can print to this, and the
+//! pages it prints show up on the screen. A computer finds it with mDNS and does all the work
 //! of laying out pages, as driverless printing has it, sending them as grey rasters (IPP
 //! Everywhere and AirPrint). Pages are kept on the user store, each job in a folder of its
 //! own, and the [`APP`] shows them.
@@ -38,7 +38,7 @@ use crate::settings::{self, keys};
 use crate::sys::clock;
 use crate::{log, net, power, store, ui};
 
-/// The app that shows what's printed.
+/// The app that shows the printed pages.
 pub const APP: &str = "paper";
 const SPOOL_PREFIX: &str = ".spool-";
 
@@ -62,8 +62,8 @@ struct Size {
     y: i32,
 }
 
-/// The screen is the default, exactly: what lays itself out for the paper gets the most
-/// of it, pixel for pixel.
+/// The screen is the default, exactly: a document that lays itself out for the paper gets the
+/// most of it, pixel for pixel.
 const SIZES: [Size; 3] = [
     Size { keyword: "custom_kindle_90.77x122.6mm", x: 9077, y: 12260 },
     Size { keyword: "iso_a4_210x297mm", x: 21000, y: 29700 },
@@ -90,7 +90,7 @@ const JOB_ABORTED: i32 = 8;
 const PRINTER_IDLE: i32 = 3;
 const PRINTER_PROCESSING: i32 = 4;
 
-/// What it depends on, if it's to be there at all: it's called what the host's called.
+/// The state it depends on, if it's to be there at all: its name, which is the host's.
 pub fn state() -> Option<String> {
     settings::get(&keys::PRINT_ENABLED).then(net::hostname)
 }
@@ -119,7 +119,7 @@ pub async fn serve(hostname: String) -> io::Result<()> {
     }
 }
 
-/// What a job that went away left behind.
+/// Removes the spool files of jobs that went away.
 fn clean_spool() {
     let Some(folder) = store::path().map(|root| root.join(FOLDER)) else { return };
     let Ok(entries) = fs::read_dir(folder) else { return };
@@ -157,7 +157,7 @@ fn uuid_of(name: &str) -> String {
     format!("{}-{}-{}-{}-{}", hex(0..4), hex(4..6), hex(6..8), hex(8..10), hex(10..16))
 }
 
-/// Where this printer was reached, going by what the client called it, as it wants that
+/// Where this printer was reached, going by the host name the client used, as it wants that
 /// back, or by its name if that's not something to repeat.
 fn uri_for(host: Option<&str>, name: &str) -> String {
     let fine = |h: &&str| !h.is_empty() && h.len() <= 255 && h.bytes().all(|b| b.is_ascii_alphanumeric() || b"-.:[]".contains(&b));
@@ -251,7 +251,7 @@ impl Printer {
             }
             ipp::OP_GET_JOBS => {
                 let mut response = ipp::Response::new(ipp::STATUS_OK, asked.version, asked.id);
-                // Nothing's waiting: what's done is all there is.
+                // Nothing's waiting: the completed jobs are all there are.
                 if asked.text("which-jobs") == Some("completed") {
                     for job in self.jobs().1.iter() {
                         job_attributes(&mut response, job, &uri);
@@ -389,7 +389,7 @@ impl Printer {
     }
 }
 
-/// Whether what a job says it is, is something that can't be printed.
+/// Whether a job's declared format is one that can't be printed.
 fn format_problem(asked: &ipp::Request) -> Option<u16> {
     match asked.text("document-format") {
         None | Some(URF | PWG | ANY_FORMAT) => None,

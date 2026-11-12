@@ -1,13 +1,13 @@
 //! Chroots: Linux userlands, such as Alpine's, that programs run in beside dwindle's own, much as
 //! WSL runs distros. Each is an image, ext3 or squashfs, named in the settings under
-//! `/chroots/NAME`, with a manifest of what of dwindle's it gets mounted inside it.
+//! `/chroots/NAME`, with a manifest of the parts of dwindle's system mounted inside it.
 //!
 //! A running chroot is a mount namespace holding its image and its manifest and nothing of the
 //! Kindle's, with every process in it in a cgroup of its own. The first process [`spawn`]ed
 //! sets the namespace up, through a loop device that lets go of the image by itself; the rest
 //! join it with `setns`, from any process in the cgroup. When the last one exits, the kernel
 //! tears the namespace down and the image is free: nothing here keeps track of that. [`stop`]
-//! freezes the cgroup and kills what's in it.
+//! freezes the cgroup and kills its processes.
 //!
 //! This needs our kernel, with cgroups and `setns` for mount namespaces: see
 //! `modules/README.md`. The setting up in the new process is [`helper`]'s.
@@ -33,14 +33,14 @@ use crate::{log, store};
 /// Where the cgroup hierarchy is, with a group for each chroot under `chroots/`.
 const CGROUP: &str = "/var/run/cgroup";
 const GROUPS: &str = "/var/run/cgroup/chroots";
-/// What's made here for chroots: an empty directory for each to be mounted on in its own
+/// The files made here for chroots: an empty directory for each to be mounted on in its own
 /// namespace, which is empty in dwindle's, and the files bound into them.
 const RUN: &str = "/var/run/chroots";
 const HOSTNAME: &str = "/var/run/chroots/hostname";
 const LOCALTIME: &str = "/var/run/chroots/localtime";
 /// `loop0` is the user store's.
 const LOOPS: [&str; 7] = ["/dev/loop1", "/dev/loop2", "/dev/loop3", "/dev/loop4", "/dev/loop5", "/dev/loop6", "/dev/loop7"];
-/// What a new chroot's manifest has: everything but the store.
+/// A new chroot's manifest: everything but the store.
 const DEFAULT_MOUNTS: [(&str, bool); 7] =
     [("proc", false), ("sys", true), ("dev", false), ("tmp", false), ("resolv", true), ("hostname", true), ("localtime", true)];
 
@@ -54,7 +54,7 @@ pub struct Chroot {
     pub image: String,
     pub writable: bool,
     pub user: String,
-    /// What `uname -r` says in it: empty for the kernel's own.
+    /// The release `uname -r` gives in it: empty for the kernel's own.
     pub release: String,
     pub mounts: Vec<Mount>,
 }
@@ -68,7 +68,7 @@ pub struct Mount {
     pub readonly: bool,
 }
 
-/// What the helper does in the chroot, as root for all but running a program.
+/// The helper's job in the chroot, as root for all but running a program.
 #[derive(Clone, Copy, Debug)]
 pub enum What<'a> {
     /// Runs this, or with nothing, the user's shell.
@@ -113,13 +113,13 @@ pub fn available() -> io::Result<()> {
     Ok(())
 }
 
-/// What a chroot's kernel release can be: what fits in `uname`'s field, as one word, since
-/// scripts use it as one, in paths and comparisons. Empty is the kernel's own.
+/// Whether `release` can be a chroot's kernel release: it must fit in `uname`'s field, as one
+/// word, since scripts use it as one, in paths and comparisons. Empty is the kernel's own.
 pub fn valid_release(release: &str) -> bool {
     release.len() <= 64 && !release.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-/// What a chroot can be called: it's a directory name in several places.
+/// Whether `name` can be a chroot's name: it's a directory name in several places.
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 32
@@ -158,7 +158,7 @@ pub fn get(name: &str) -> Option<Chroot> {
     })
 }
 
-/// What's in an image.
+/// An image's filesystem.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Filesystem {
     Ext2,
@@ -231,8 +231,8 @@ pub fn remove(name: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Stops `name` and removes it, with its image if `image`. What's being made or exported can't
-/// be.
+/// Stops `name` and removes it, with its image if `image`. A chroot being made or exported
+/// can't be.
 pub fn remove_stopping(name: &str, image: bool) -> io::Result<()> {
     if jobs::busy(name) {
         return Err(io::Error::other(format!("{name} is being created or exported")));
@@ -247,7 +247,7 @@ pub fn remove_stopping(name: &str, image: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// Changes one of `name`'s settings; what it has mounted changes the next time it starts.
+/// Changes one of `name`'s settings; its mounts change the next time it starts.
 pub fn configure(name: &str, setting: &dwindle_api::chroot::Setting) -> io::Result<()> {
     use dwindle_api::chroot::Setting;
     if let Setting::Release(release) = setting
@@ -279,8 +279,8 @@ pub fn configure(name: &str, setting: &dwindle_api::chroot::Setting) -> io::Resu
     Ok(())
 }
 
-/// The chroots as the API lists them: how big, how full while running, and what they are,
-/// which is read from a running one's `/etc/os-release` and kept for when it isn't.
+/// The chroots as the API lists them: how big, how full while running, and the system each
+/// holds, which is read from a running one's `/etc/os-release` and kept for when it isn't.
 pub fn listing() -> dwindle_api::chroot::Listing {
     let chroots = all()
         .into_iter()
@@ -326,19 +326,19 @@ fn used_bytes(root: &Path) -> Option<u64> {
     Some((stats.f_blocks - stats.f_bfree) as u64 * stats.f_frsize as u64)
 }
 
-/// What `/etc/os-release` under `root` calls the system.
+/// The system's name in the `/etc/os-release` under `root`.
 fn os_release(root: &Path) -> Option<String> {
     let text = fs::read_to_string(root.join("etc/os-release")).or_else(|_| fs::read_to_string(root.join("usr/lib/os-release"))).ok()?;
     system_name(&text)
 }
 
-/// What an `os-release` calls the system: its PRETTY_NAME, or NAME and VERSION_ID.
+/// The system's name in an `os-release`: its PRETTY_NAME, or NAME and VERSION_ID.
 fn system_name(text: &str) -> Option<String> {
     let field = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).map(|v| v.trim().trim_matches('"').to_owned());
     field("PRETTY_NAME").or_else(|| Some(format!("{} {}", field("NAME")?, field("VERSION_ID").unwrap_or_default()).trim().to_owned()))
 }
 
-/// What there's room for on the store, and the archives there a chroot can be made from.
+/// The free space on the store, and the archives there a chroot can be made from.
 pub fn room() -> dwindle_api::chroot::Room {
     let store = store::path();
     let free = store.as_ref().and_then(|s| free_bytes(s).ok());
@@ -402,7 +402,7 @@ pub fn holding_store() -> Vec<String> {
     all().into_iter().filter(|c| uses_store(c) && !tasks(&c.name).is_empty()).map(|c| c.name).collect()
 }
 
-/// What the helper is to mount in a new namespace: (kind, source, target, read-only). Its
+/// The mounts the helper is to make in a new namespace: (kind, source, target, read-only). Its
 /// targets are inside the image; its sources are dwindle's.
 fn mounts(chroot: &Chroot) -> io::Result<(Vec<[String; 4]>, Vec<u32>, Vec<String>)> {
     let (mut ops, mut groups, mut env) = (Vec::new(), Vec::new(), Vec::new());
@@ -458,11 +458,12 @@ fn localtime() -> io::Result<Option<String>> {
     Ok(Some("UTC0".into()))
 }
 
-/// Starts what's asked in the chroot, with the given standard streams. A program runs as `who`,
+/// Starts `what` in the chroot, with the given standard streams. A program runs as `who`,
 /// with no command the user's shell, as a login shell; with a `terminal` type, the streams are
 /// a terminal's, which becomes the controlling terminal of a session of its own, and `TERM`.
 /// Unpacking and packing are root's, on the image alone: see [`helper`]. Starts the chroot
-/// first if nothing's running in it. Returns once it's under way, or with what kept it from it.
+/// first if nothing's running in it. Returns once it's under way, or with the error that kept
+/// it from starting.
 pub fn spawn(name: &str, who: &Who, what: What, terminal: Option<&str>, stdin: Stdio, stdout: Stdio, stderr: Stdio) -> io::Result<process::Running> {
     available()?;
     let chroot = get(name).ok_or_else(|| io::Error::other(format!("no chroot named {name}")))?;
@@ -470,7 +471,7 @@ pub fn spawn(name: &str, who: &Who, what: What, terminal: Option<&str>, stdin: S
     fs::create_dir_all(group(name))?;
 
     let mut args: Vec<String> = vec!["chroot-helper".into(), "--name".into(), name.into(), "--tasks".into(), format!("{}/tasks", group(name))];
-    // What the helper gets as fd 3: the namespace to join, or the loop device to mount; and as
+    // The helper's fd 3: the namespace to join, or the loop device to mount; and as
     // fd 5, the UTS namespace to join, if there's one.
     let (fd3, uts, starting) = match joinable(name) {
         Some((namespace, uts)) => {
@@ -607,8 +608,8 @@ fn joinable(name: &str) -> Option<(File, Option<File>)> {
 }
 
 /// Points a free loop device at the chroot's image, to let go of it by itself once nothing
-/// has it, and says what's on it. If one has it already, mounted by something that isn't the
-/// chroot's namespace (an unpacking, or a file still open in there), it's that one: two
+/// has it, and says which filesystem is on it. If one has it already, mounted by something that
+/// isn't the chroot's namespace (an unpacking, or a file still open in there), it's that one: two
 /// devices on the one image would be two filesystems writing the same blocks. Holding it open
 /// keeps it from letting go before the helper's mounted it.
 fn attach(chroot: &Chroot) -> io::Result<(&'static str, Filesystem, bool, File)> {
@@ -647,10 +648,10 @@ fn usual_image(name: &str) -> io::Result<std::path::PathBuf> {
 /// half-made image is removed.
 ///
 /// FAT has no holes in files. With `quick`, our kernel gives the image its clusters as they
-/// are, and only what ext3 reads is written, a hundredth of the image or so: the rest holds
-/// what the clusters last held, deleted files included, until ext3 writes over it. Without
+/// are, and only the blocks ext3 reads are written, a hundredth of the image or so: the rest
+/// holds the clusters' old data, deleted files included, until ext3 writes over it. Without
 /// `quick`, or on another kernel, every block is written. Elsewhere the image has holes,
-/// which read as zeros, and only what isn't zeros is written either way.
+/// which read as zeros, and only the blocks that aren't zeros are written either way.
 pub fn create(name: &str, bytes: u64, image: Option<&str>, quick: bool, mut progress: impl FnMut(u64, u64)) -> io::Result<String> {
     if !valid_name(name) {
         return Err(io::Error::other(format!("{name:?} isn't a valid name: use letters, digits, -, _ and .")));
@@ -718,12 +719,12 @@ fn write_image(layout: &dwindle_ext3::Layout, file: &mut File, quick: bool, prog
     if stats.f_type as libc::c_long != FAT_MAGIC {
         layout.write_sparse(file)?;
         progress(total, total);
-        return Ok("has holes for what's zeros");
+        return Ok("has holes for its zero blocks");
     }
     if quick {
         if unsafe { libc::fallocate(file.as_raw_fd(), NO_HIDE_STALE, 0, total as libc::off_t) } == 0 {
             layout.write_over(file, progress)?;
-            return Ok("is quick-formatted: what ext3 reads is written, and the rest holds what was there");
+            return Ok("is quick-formatted: the blocks ext3 reads are written, and the rest holds the old data");
         }
         let e = io::Error::last_os_error();
         if e.raw_os_error() != Some(libc::EOPNOTSUPP) {
@@ -736,7 +737,7 @@ fn write_image(layout: &dwindle_ext3::Layout, file: &mut File, quick: bool, prog
     Ok("has every block written")
 }
 
-/// What's free for an unprivileged user on the filesystem `path` is on.
+/// The bytes free for an unprivileged user on the filesystem `path` is on.
 fn free_bytes(path: &Path) -> io::Result<u64> {
     let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).map_err(io::Error::other)?;
     let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
@@ -758,7 +759,7 @@ pub fn stop(name: &str) -> io::Result<usize> {
     fs::write(&state, "FROZEN")?;
     let frozen = until(Duration::from_secs(2), || fs::read_to_string(&state).is_ok_and(|s| s.trim() == "FROZEN"));
     if !frozen {
-        log!("chroots: not everything in {name} froze; killing what's running in {name} anyway");
+        log!("chroots: not everything in {name} froze; killing the processes in {name} anyway");
     }
     let pids = tasks(name);
     for pid in &pids {

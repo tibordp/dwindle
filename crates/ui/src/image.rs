@@ -87,8 +87,8 @@ fn gif_size(bytes: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// The picture in `bytes`, `width` wide or as wide as it is, but no bigger than `most`
-/// (width, height) either way, and in the panel's 16 greys. What's see-through is on
-/// white paper.
+/// (width, height) either way, and in the panel's 16 greys. Transparent pixels are
+/// on white paper.
 ///
 /// The greys are dithered with Floyd–Steinberg. With 16 levels its noise is fine enough
 /// not to read as a texture, flat black and white (most line art) has no error to spread

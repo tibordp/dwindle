@@ -1,10 +1,10 @@
-//! The screen for anything on the network that speaks VNC: it sees what's on the panel, and
+//! The screen for anything on the network that speaks VNC: it sees the panel, and
 //! its pointer is a finger and its keyboard a keyboard. It's off unless turned on in Settings,
 //! and asks for a password if it's been given one.
 //!
 //! VNC's password check is weak and nothing it sends is encrypted. There's nothing to do
-//! about that and still be VNC, which is what it says in Settings, but guessing can be slowed
-//! down. What comes before the password is checked is anyone's, so it's limited in time.
+//! about that and still be VNC, as Settings says, but guessing can be slowed down. The
+//! exchange before the password is checked is open to anyone, so it's limited in time.
 //! Nothing here costs anything while it's off, and while nobody's connected it costs a copy
 //! of the screen being kept up.
 
@@ -38,7 +38,7 @@ const HANDSHAKE_WITHIN: Duration = Duration::from_secs(30);
 /// A client that's stopped taking updates is gone, as far as this goes.
 const WRITE_WITHIN: Duration = Duration::from_secs(60);
 const MOST_ENCODINGS: usize = 64;
-/// What's kept of what a client lists, and what it's allowed to paste at it.
+/// The most kept of a client's lists, and the most text it's allowed to paste at it.
 const MOST_CUT_TEXT: u32 = 1 << 20;
 /// How long a wrong password takes.
 const WRONG_PASSWORD: Duration = Duration::from_secs(1);
@@ -73,7 +73,7 @@ impl Drop for Connected {
     }
 }
 
-/// What it depends on: being on, with this password if there is one, under this name, and
+/// The state it depends on: being on, with this password if there is one, under this name, and
 /// whether it's only for here.
 pub fn state() -> Option<(String, String, bool)> {
     settings::get(&keys::VNC_ENABLED).then(|| (settings::get(&keys::VNC_PASSWORD).0.into_owned(), net::hostname(), settings::get(&keys::VNC_LOCAL_ONLY)))
@@ -123,7 +123,7 @@ struct Shared {
     attempts: Mutex<Attempts>,
 }
 
-/// Where what comes from a client goes: elsewhere when tested.
+/// Where a client's input goes: elsewhere when tested.
 struct Input {
     touch: fn(Phase, i32, i32),
     key: fn(KeyEvent),
@@ -204,7 +204,7 @@ async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, shared:
     Ok(false)
 }
 
-/// What's asked of the part sending updates.
+/// Requests for the part sending updates.
 enum Asked {
     Format(PixelFormat),
     Encodings(Vec<i32>),
@@ -259,12 +259,12 @@ fn on_screen(rect: Rect, (width, height): (i32, i32)) -> Rect {
     rect.intersect(&Rect::new(0, 0, width, height))
 }
 
-/// Sends what's changed, each time the client's asked for that. It's asked for one update at
-/// a time, so one that can't keep up gets what's changed all at once, not a backlog.
+/// Sends the changes, each time the client's asked for that. It's asked for one update at a
+/// time, so one that can't keep up gets the changes all at once, not a backlog.
 ///
-/// What's showing may be meant to be seen on its side, and a client that can take a change of
-/// size then sees it that way, which `turned` says for what's reading its pointer. What's
-/// changed is always kept track of as it is on the screen.
+/// The app showing may be meant to be seen on its side, and a client that can take a change
+/// of size then sees it that way, which `turned` says for the code reading its pointer.
+/// Changes are always kept track of as they are on the screen.
 async fn send_updates<W: AsyncWrite + Unpin>(mut writer: W, shared: &Shared, screen: (i32, i32), turned: Arc<AtomicBool>, mut asked: mpsc::Receiver<Asked>) -> io::Result<()> {
     let watcher = shared.mirror.watch();
     let mut table = PixelFormat::default().table();
@@ -301,7 +301,7 @@ async fn send_updates<W: AsyncWrite + Unpin>(mut writer: W, shared: &Shared, scr
             () = watcher.changed.notified(), if wanted => {
                 let turn = can_resize && shared.mirror.is_landscape();
                 if turn != turned.swap(turn, Ordering::SeqCst) {
-                    // All it can do next is ask for what's there, at the new size.
+                    // All it can do next is ask for the whole screen, at the new size.
                     let (width, height) = if turn { (screen.1, screen.0) } else { screen };
                     write(&mut writer, &rfb::resized(width, height)).await?;
                     wanted = false;
@@ -366,7 +366,7 @@ impl Drop for Pointer {
     }
 }
 
-/// What a client says, until it's gone. Everything here has come from whoever knew the
+/// Reads a client's messages, until it's gone. Everything here has come from whoever knew the
 /// password, which still isn't a reason to trust the numbers.
 async fn read_client<R: AsyncRead + Unpin>(mut reader: R, (width, height): (i32, i32), turned: Arc<AtomicBool>, asked: mpsc::Sender<Asked>, input: &Input) -> io::Result<()> {
     let mut pointer = Pointer { touch: input.touch, down: None };
@@ -430,8 +430,8 @@ async fn read_client<R: AsyncRead + Unpin>(mut reader: R, (width, height): (i32,
                 if copied < length as usize {
                     return Ok(());
                 }
-                // What the viewer copied, in Latin-1 as RFB has it, is on the clipboard here
-                // for anything to paste.
+                // The viewer's copied text, in Latin-1 as RFB has it, is on the clipboard here
+                // for any app to paste.
                 let _ = ui::clipboard(Some(pasted.iter().map(|&b| char::from(b)).collect())).await;
                 None
             }

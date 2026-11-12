@@ -372,8 +372,8 @@ async fn a_hold_taken_while_getting_ready_to_sleep_is_not_slept_through() {
     let rig = rig(policy(None, Some(10)));
     rig.step("screen");
     rig.h.send(Msg::Step("late".into(), Arc::new(Late(rig.h.clone(), Needs::AWAKE, Mutex::new(None)))));
-    // Idle at 10 s: the steps run, one of them takes a hold, and what was put away comes
-    // back with no sleep in between.
+    // Idle at 10 s: the steps run, one of them takes a hold, and the screen's step is undone
+    // with no sleep in between.
     rig.expect(&["screen", "sleep"], &["screen sleep", "screen wake"]).await;
     assert_eq!(rig.only(&["sleep"]), Vec::<String>::new());
     rig.stop();

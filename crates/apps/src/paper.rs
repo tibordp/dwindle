@@ -1,4 +1,4 @@
-//! Paper: what's been printed to this Kindle, a page at a time, all the jobs one after
+//! Paper: the pages printed to this Dwindle, a page at a time, all the jobs one after
 //! another. It opens on the newest job, and jumps to it when one arrives. Tap the left of
 //! the page to go back, the right to go on, and the middle for controls, which say where
 //! the page is from. Pinch to zoom by a step, and drag to look around once zoomed. Each
@@ -22,14 +22,15 @@ use dwindle_api::clock;
 use dwindle_api::system::Request;
 use dwindle_api::{print, store, system};
 
-/// The screen, which pages are made to fit. It's what they're for, so this needn't be asked.
+/// The screen, which pages are made to fit. Pages are printed for this screen, so its size
+/// needn't be asked.
 const SCREEN: (i32, i32) = (1072, 1448);
 /// How much bigger than fitting the screen each step of zooming is.
 const LEVELS: [f32; 4] = [1.0, 1.5, 2.0, 3.0];
 
 struct Paper;
 
-/// A page of what's there, turned the way it goes.
+/// A printed page, turned the way it goes.
 #[derive(Clone)]
 struct Sheet {
     source: Arc<Surface>,
@@ -42,19 +43,19 @@ struct State {
     pages: Vec<PathBuf>,
     at: usize,
     sheet: Option<Sheet>,
-    /// As it goes on the screen, and what part of the sheet that is.
+    /// As it goes on the screen, and the part of the sheet it shows.
     shown: Option<(Arc<Surface>, Rect)>,
     /// Which step of [`LEVELS`].
     level: usize,
-    /// The page and step of what's on the screen, which is what the controls say. They
+    /// The page and zoom step on the screen, which the controls show. They
     /// change with it, as one refresh: anything sent ahead of that is something for the
     /// refresh to wait for.
     showing: (usize, usize),
-    /// What's in the middle of the screen, as a share of the sheet's width and height.
+    /// The point of the sheet in the middle of the screen, as a share of its width and height.
     centre: (f32, f32),
     /// Which piece of work is the one wanted.
     loading: u64,
-    /// Goes up each time a new picture is ready, which is what makes for a refresh.
+    /// Goes up each time a new picture is ready, and each change means a refresh.
     turned: u64,
     controls: bool,
     problem: Option<String>,
@@ -73,7 +74,7 @@ enum Msg {
     Ready,
 }
 
-/// What part of a sheet shows at this level around this centre, and how big it comes out.
+/// The part of a sheet that shows at this level around this centre, and its size on screen.
 fn viewport(size: (i32, i32), level: f32, centre: (f32, f32)) -> (Rect, (i32, i32)) {
     let (w, h) = (size.0 as f32, size.1 as f32);
     let fit = (SCREEN.0 as f32 / w).min(SCREEN.1 as f32 / h).min(1.0);
@@ -90,8 +91,8 @@ fn view(source: &Surface, level: usize, centre: (f32, f32)) -> (Surface, Rect) {
     (source.scaled(rect, w, h), rect)
 }
 
-/// Keeps what's in the screen's middle within the sheet, going by how much of it shows,
-/// so that looking around starts from what's really there.
+/// Keeps the point in the screen's middle within the sheet, going by how much of the sheet
+/// shows, so that looking around starts from the part really on the screen.
 fn settled(size: (i32, i32), rect: Rect) -> (f32, f32) {
     ((rect.x as f32 + rect.w as f32 / 2.0) / size.0 as f32, (rect.y as f32 + rect.h as f32 / 2.0) / size.1 as f32)
 }
@@ -136,7 +137,7 @@ fn place_in_job(pages: &[PathBuf], at: usize) -> Option<(usize, usize)> {
     Some((pages[..at].iter().filter(of_job).count() + 1, pages.iter().filter(of_job).count()))
 }
 
-/// The screen's position, as what's under it on a sheet, in shares of the sheet.
+/// The screen's position, as the point under it on a sheet, in shares of the sheet.
 fn under(point: Point, picture: (i32, i32), rect: Rect, size: (i32, i32)) -> (f32, f32) {
     let (left, top) = ((SCREEN.0 - picture.0) / 2, (SCREEN.1 - picture.1) / 2);
     let x = rect.x as f32 + (point.x - left) as f32 * rect.w as f32 / picture.0.max(1) as f32;
@@ -145,7 +146,7 @@ fn under(point: Point, picture: (i32, i32), rect: Rect, size: (i32, i32)) -> (f3
 }
 
 impl State {
-    /// Reads the page at `at` and keeps showing what's there until that's done.
+    /// Reads the page at `at` and keeps showing the current picture until that's done.
     fn load(&mut self) -> Task<Msg> {
         self.loading += 1;
         let Some(path) = self.pages.get(self.at).cloned() else { return Task::none() };
@@ -168,7 +169,7 @@ impl State {
         })
     }
 
-    /// Works out what the sheet looks like at the level and centre now.
+    /// Works out the sheet's picture at the level and centre now.
     fn reframe(&mut self) -> Task<Msg> {
         let Some(sheet) = &self.sheet else { return Task::none() };
         self.loading += 1;
@@ -176,15 +177,15 @@ impl State {
         Task::future(async move {
             match tokio::task::spawn_blocking(move || view(&source, level, centre)).await {
                 Ok((shown, rect)) => Msg::Viewed(turn, Arc::new(shown), rect),
-                // There's what's there already.
+                // The current picture stays.
                 Err(_) => Msg::Look,
             }
         })
     }
 
     /// Has the kernel read the next page, as that's most of the wait for a page that isn't
-    /// in its cache, and going on is what's likely next. What's read is forgotten if it needs
-    /// the room.
+    /// in its cache, and going on is the likely next step. The kernel drops the read page if it
+    /// needs the room.
     fn warm_next(&self) -> Task<Msg> {
         let Some(next) = self.pages.get(self.at + 1).cloned() else { return Task::none() };
         Task::future(async move {
@@ -207,7 +208,7 @@ impl State {
         if level == self.level {
             return Task::none();
         }
-        // What's under the fingers stays there, as far as it can.
+        // The point under the fingers stays there, as far as it can.
         if let (Some(at), Some(sheet), Some((shown, rect))) = (at, &self.sheet, &self.shown) {
             let size = (sheet.source.width, sheet.source.height);
             let point = under(at, (shown.width, shown.height), *rect, size);
@@ -268,7 +269,7 @@ impl Component for Paper {
     }
 
     fn phase(&self, s: &mut State, phase: Phase) -> Update<Msg, Request> {
-        // What stays up while it sleeps is the page alone.
+        // Only the page stays up while it sleeps.
         if phase == Phase::Sleeping {
             s.controls = false;
         }
@@ -358,7 +359,7 @@ fn when_text(seconds: i64) -> String {
     format!("{}-{:02}-{:02} {:02}:{:02}", c.year, c.month, c.day, c.hour, c.minute)
 }
 
-/// What says where this page is from, and goes elsewhere.
+/// The controls: the job and date of this page, and buttons to turn pages and zoom.
 fn controls(s: &State) -> Element<Msg> {
     let (at, level) = s.showing;
     let (of_job, job_pages) = place_in_job(&s.pages, at).unwrap_or((1, 1));
@@ -422,7 +423,7 @@ mod tests {
         assert_eq!((whole.w, whole.h), a4);
         assert!(size.0 <= SCREEN.0 && size.1 <= SCREEN.1);
         let (half, zoomed) = viewport(a4, 2.0, (0.5, 0.5));
-        // It's the height that limits this one, so that's what halves.
+        // It's the height that limits this one, so the height halves.
         assert!((half.h - a4.1 / 2).abs() <= 2, "{half:?}");
         assert!(half.w < a4.0);
         assert!(zoomed.0 <= SCREEN.0 && zoomed.1 <= SCREEN.1);
@@ -490,7 +491,7 @@ mod tests {
         let mut s = with_a_sheet();
         let before = s.turned;
         let _ = s.go(1);
-        assert_eq!(s.turned, before, "still showing what's there");
+        assert_eq!(s.turned, before, "still showing the current page");
         let _ = s.zoom(true, None);
         assert_eq!(s.turned, before);
         let (shown, rect) = view(s.sheet.as_ref().unwrap().source.as_ref(), s.level, s.centre);

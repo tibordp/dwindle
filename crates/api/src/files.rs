@@ -1,4 +1,4 @@
-//! What apps do with files and needs nothing from the system.
+//! File handling for apps that needs nothing from the system.
 
 use std::io;
 use std::path::Path;

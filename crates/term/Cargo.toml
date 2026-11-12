@@ -1,6 +1,6 @@
 [package]
 name = "dwindle-term"
-description = "A terminal: what a program writes, as a grid of cells, and the widget that shows it"
+description = "A terminal: a program's output as a grid of cells, and the widget that shows the grid"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

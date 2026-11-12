@@ -2,7 +2,7 @@
 //! behaviour. The value built in a parent's view is the component's props;
 //! its [`Component::State`] lives in the retained tree at its position and
 //! persists across renders. Its own messages go to its own `update`, and
-//! only what it [`Update::emit`]s reaches the parent. When it leaves the
+//! only the outputs it [`Update::emit`]s reach the parent. When it leaves the
 //! tree, its state and its tasks go with it.
 //!
 //! The app itself is a component that emits nothing.
@@ -38,7 +38,7 @@ impl<M> Task<M> {
     }
 }
 
-/// What handling a message leads to: work to start, and outputs for the
+/// The result of handling a message: work to start, and outputs for the
 /// parent.
 pub struct Update<M, O> {
     task: Task<M>,
@@ -64,7 +64,7 @@ impl<M, O> Update<M, O> {
 pub trait Component: Send + 'static {
     type State: Default + Send + 'static;
     type Msg: Send + 'static;
-    /// What it tells its parent: the parent's message type.
+    /// The messages it sends its parent: the parent's message type.
     type Out: Send + 'static;
 
     /// When it first appears.

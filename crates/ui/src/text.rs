@@ -22,12 +22,12 @@ use crate::surface::{Grey, Painter};
 
 const ICONS: &[u8] = include_bytes!("../assets/icons.ttf");
 
-/// What kind of face text is set in; the build decides which fonts.
+/// The kind of face text is set in; the build decides which fonts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FontClass {
     Sans,
     Mono,
-    /// Only what [`crate::widgets::Icon`] shows: scripts/icons.sh makes it.
+    /// Only the icons [`crate::widgets::Icon`] names: scripts/icons.sh makes the font.
     Icons,
 }
 
@@ -99,7 +99,7 @@ impl Span {
     }
 }
 
-/// Text laid out for a width: what a text widget keeps and paints from.
+/// Text laid out for a width, which a text widget keeps and paints from.
 /// Cheap to clone: the same text at the same width is laid out once.
 #[derive(Clone)]
 pub struct TextLayout {
@@ -137,7 +137,7 @@ struct GlyphKey {
     skew: i32,
 }
 
-/// What a layout is cached by.
+/// The key a layout is cached by.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct LayoutKey {
     spans: Vec<(String, FontClass, u32, bool, bool, bool, Grey)>,
@@ -311,7 +311,7 @@ impl Fonts {
 
     /// Paints `c` in a cell of a monospace grid ([`Self::cell`]) whose top-left corner is
     /// `at`, from the glyph cache, without laying anything out: for a terminal, which draws
-    /// thousands. What the monospace face hasn't, the sans face draws if it has it.
+    /// thousands. Glyphs the monospace face lacks, the sans face draws if it has them.
     pub fn draw_cell(&mut self, painter: &mut Painter, c: char, size: f32, bold: bool, grey: Grey, at: Point) {
         if c == ' ' {
             return;
@@ -476,7 +476,7 @@ impl TextSelection {
         self.0.text_range()
     }
 
-    /// What to show it with, a rectangle a line.
+    /// The rectangles to show it with, one a line.
     pub fn rects(&self, text: &TextLayout) -> Vec<Rect> {
         rects_of(self.0.geometry(&text.layout))
     }
@@ -557,7 +557,7 @@ impl Editor {
         self.inner.selected_text().filter(|t| !t.is_empty()).map(str::to_owned)
     }
 
-    /// What to show the selection with, a rectangle a line.
+    /// The rectangles to show the selection with, one a line.
     pub fn selection_rects(&self) -> Vec<Rect> {
         rects_of(self.inner.selection_geometry())
     }

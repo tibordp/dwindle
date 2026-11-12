@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs the real shim through what it does in a throwaway root, in Docker: it really
+# Runs the real shim through its steps in a throwaway root, in Docker: it really
 # remounts, unlinks and execs, which its unit tests can't. The slots are little scripts
 # that say who they are and whether the root was left read-only.
 set -e

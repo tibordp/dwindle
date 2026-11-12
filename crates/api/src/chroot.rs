@@ -2,7 +2,7 @@
 //! looking after them: making, stopping, exporting, removing and setting them up. Running
 //! anything in a chroot is as good as root, so only the terminal imports this.
 //!
-//! What takes a while (making one, exporting one) goes on in the system as a [`Job`], whether
+//! Work that takes a while (making one, exporting one) goes on in the system as a [`Job`], whether
 //! or not whoever started it is still there, and a [`Change::Chroots`](crate::changes::Change)
 //! notice says when it moves on, as when a chroot is added, removed, started or stopped.
 
@@ -33,7 +33,7 @@ pub const DISMISS: u16 = 7;
 /// `() -> Room`, at once.
 pub const ROOM: u16 = 8;
 
-/// The chroots, and what's being done to them.
+/// The chroots, and the jobs on them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Listing {
     pub chroots: Vec<Chroot>,
@@ -47,7 +47,8 @@ pub struct Chroot {
     pub image: String,
     /// How many processes are running in it: none is stopped.
     pub processes: u32,
-    /// What it is, as its `/etc/os-release` says, as of when it last ran; empty if it hasn't.
+    /// Its distribution, as its `/etc/os-release` names it, as of when it last ran; empty if
+    /// it hasn't.
     pub system: String,
     /// How big its image is, and while it's running, how much of that's in use.
     pub size: u64,
@@ -55,9 +56,9 @@ pub struct Chroot {
     pub writable: bool,
     /// Whom a shell in it is, when nobody says: empty for root.
     pub user: String,
-    /// What `uname -r` says in it: empty for the kernel's own.
+    /// The release `uname -r` gives in it: empty for the kernel's own.
     pub release: String,
-    /// What of dwindle's it has, by source: `proc`, `store` and the rest, or a path.
+    /// dwindle's mounts in it, by source: `proc`, `store` and the rest, or a path.
     pub mounts: Vec<String>,
 }
 
@@ -67,7 +68,7 @@ pub struct Job {
     pub chroot: String,
     pub doing: Doing,
     pub done: u64,
-    /// What `done` is out of, if it's known.
+    /// The total `done` counts towards, if it's known.
     pub total: Option<u64>,
     pub failed: Option<String>,
 }
@@ -76,7 +77,7 @@ pub struct Job {
 pub enum Doing {
     /// Making its image, in bytes.
     Writing,
-    /// Fetching what goes in it, in bytes.
+    /// Fetching its root filesystem, in bytes.
     Downloading,
     /// Unpacking an archive into it, in the archive's bytes.
     Unpacking,
@@ -86,7 +87,7 @@ pub enum Doing {
     Exporting,
 }
 
-/// What a session runs.
+/// The program a session runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Session {
     /// A shell in the chroot, as its user, or as root.
@@ -103,7 +104,7 @@ pub enum Setting {
     User(String),
     /// Whether it has this of dwindle's, by source.
     Mount(String, bool),
-    /// What `uname -r` says in it, from when it next starts: empty for the kernel's own.
+    /// The release `uname -r` gives in it, from when it next starts: empty for the kernel's own.
     Release(String),
 }
 
@@ -116,12 +117,12 @@ pub struct New {
     pub size: u64,
     /// A user to make in it, and whom its shells are: empty for none, and root.
     pub user: String,
-    /// Only what ext3 reads is written to the image, leaving what was on the store under the
-    /// rest. Otherwise every block of the image is written, which takes minutes for gigabytes.
+    /// Only the blocks ext3 reads are written to the image, leaving the store's old data under
+    /// the rest. Otherwise every block of the image is written, which takes minutes for gigabytes.
     pub quick: bool,
 }
 
-/// What goes in a new chroot.
+/// The files a new chroot starts with.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Source {
     /// Alpine's minimal root filesystem, of its latest release, or edge's.
@@ -130,7 +131,7 @@ pub enum Source {
     Archive(String),
 }
 
-/// What there's room for, on the user store, where new chroots go.
+/// Room on the user store, where new chroots go.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Room {
     /// Bytes free on the store, if it's here: a computer may have it.
@@ -146,8 +147,8 @@ pub fn list() -> Result<Listing, Error> {
 }
 
 /// Starts `session` on a new pty of `cols` by `rows`, for a terminal of type `term`, and
-/// returns the pty's master: what it writes is the session's input, what it reads is its
-/// output. Closing it hangs the session up.
+/// returns the pty's master: bytes written to it are the session's input, bytes read from it
+/// are its output. Closing it hangs the session up.
 pub async fn spawn(session: Session, term: &str, cols: u16, rows: u16) -> Result<File, Error> {
     let ((), mut fds): ((), _) = client().call_taking_fds(NAME, SPAWN, &(session, term, cols, rows)).await?;
     fds.pop().map(File::from).ok_or_else(|| Error::Failed("no terminal was returned".to_owned()))

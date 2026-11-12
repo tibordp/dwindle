@@ -92,7 +92,7 @@ fn e2fsck_finds_nothing_wrong() {
     }
 }
 
-/// Fills a new file of `bytes` with what xorshift makes of `seed`.
+/// Fills a new file of `bytes` with xorshift's output from `seed`.
 fn junk(name: &str, bytes: u64, seed: u64) -> PathBuf {
     let path = temp(name);
     let _ = std::fs::remove_file(&path);
@@ -108,7 +108,7 @@ fn junk(name: &str, bytes: u64, seed: u64) -> PathBuf {
     path
 }
 
-/// Over random bytes, and over another image with its own journal, which is what FAT gives
+/// Over random bytes, and over another image with its own journal, the old data FAT gives
 /// back when a chroot's image is removed and another made the same size: e2fsck finds
 /// nothing wrong, and the journal starts where it's told.
 #[test]

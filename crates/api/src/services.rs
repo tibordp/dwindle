@@ -2,9 +2,9 @@
 //! with DNS-SD over multicast DNS.
 //!
 //! An app is advertised as a service of its own kind, `_dwindle-NAME._tcp` for an app called
-//! NAME, under the device's name, for as long as it holds what [`advertise`] returns: the
-//! system's mDNS responder answers for it. Finding others is a one-shot question from the
-//! app's own socket, which every responder answers directly.
+//! NAME, under the device's name, for as long as it holds the [`Advertised`] that
+//! [`advertise`] returns: the system's mDNS responder answers for it. Finding others is a
+//! one-shot question from the app's own socket, which every responder answers directly.
 
 #[cfg(feature = "services")]
 use std::io;
@@ -107,7 +107,7 @@ fn query(name: &str) -> Vec<u8> {
 }
 
 #[cfg(feature = "services")]
-/// A name at `at`, following pointers, and where what's after it starts.
+/// A name at `at`, following pointers, and where the rest of the packet starts.
 fn name(packet: &[u8], mut at: usize) -> Option<(String, usize)> {
     let mut labels = Vec::new();
     let mut end = None;
@@ -128,7 +128,7 @@ fn name(packet: &[u8], mut at: usize) -> Option<(String, usize)> {
 }
 
 #[cfg(feature = "services")]
-/// What a reply from `from` says of `kind`: each instance, where it is, and its lines.
+/// The answers in a reply from `from` about `kind`: each instance, where it is, and its lines.
 fn answers(packet: &[u8], kind: &str, from: IpAddr) -> Vec<Found> {
     let word = |at: usize| packet.get(at..at + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
     let (Some(flags), Some(questions)) = (word(2), word(4)) else { return Vec::new() };
@@ -193,7 +193,7 @@ fn answers(packet: &[u8], kind: &str, from: IpAddr) -> Vec<Found> {
 mod tests {
     use super::*;
 
-    /// What dwindle's responder sends a one-shot asker about a chess game on another Kindle,
+    /// The reply dwindle's responder sends a one-shot asker about a chess game on another Kindle,
     /// with the instance written out and the host's name after a pointer back into it.
     fn reply() -> Vec<u8> {
         let mut p = vec![0, 1, 0x84, 0, 0, 1, 0, 1, 0, 0, 0, 3];

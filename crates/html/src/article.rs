@@ -30,7 +30,7 @@ fn key(node: &Rc<Node>) -> *const Node {
     Rc::as_ptr(node)
 }
 
-/// What's to be read: these, in order, without what's in `dropped`.
+/// The article: these roots, in order, without the nodes in `dropped`.
 pub struct Extract {
     pub roots: Vec<Handle>,
     pub dropped: HashSet<*const Node>,
@@ -44,7 +44,7 @@ fn has_any(s: &str, words: &[&str]) -> bool {
     words.iter().any(|w| s.contains(w))
 }
 
-/// What its class and id say: more for article-like names, less for furniture.
+/// A score from its class and id: more for article-like names, less for furniture.
 fn weight(node: &Handle) -> f32 {
     let mut w = 0.0;
     for part in [attr(node, "class"), attr(node, "id")].into_iter().flatten() {
@@ -116,7 +116,7 @@ fn holds_blocks(node: &Handle) -> bool {
     })
 }
 
-/// The article in `body`, leaving out what's in `hidden`; none if there's nothing like one.
+/// The article in `body`, leaving out the nodes in `hidden`; none if there's nothing like one.
 pub fn extract(body: &Handle, hidden: &HashSet<*const Node>) -> Option<Extract> {
     // Furniture by its name goes first, unless it's in something by a better one.
     let mut skip = hidden.clone();
@@ -224,7 +224,7 @@ pub fn extract(body: &Handle, hidden: &HashSet<*const Node>) -> Option<Extract> 
         _ => vec![top.clone()],
     };
 
-    // Inside, what's mostly links, pictures or fields, or named as furniture, goes.
+    // Inside, boxes that are mostly links, pictures or fields, or named as furniture, go.
     let mut dropped = skip;
     for root in &roots {
         let mut stack = children(root);
@@ -278,7 +278,7 @@ fn clutter(node: &Handle, tag: &str, skip: &HashSet<*const Node>) -> bool {
     }
     let count = |t| counts.get(t).copied().unwrap_or(0);
     let (p, img, li, input) = (count("p"), count("img"), count("li"), count("input"));
-    // Code and data are what they are.
+    // Code and data tables are never clutter.
     if count("pre") > 0 || (tag == "table" && count("table") == 0 && density < 0.5 && text > 0) {
         return false;
     }

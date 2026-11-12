@@ -1,10 +1,10 @@
 //! An app in a process of its own, so that when it fails, it alone is gone.
 //!
 //! The binary runs itself as `dwindle app NAME WIDTH HEIGHT SOCKET BUFFER API`, and the
-//! tree runs in [`ui_task`] there as it would here. Over the socket go what it's told and
-//! what it presents, over another its calls to the system ([`crate::api`]); pixels go through
+//! tree runs in [`ui_task`] there as it would here. Over the socket go its input and
+//! its frames, over another its calls to the system ([`crate::api`]); pixels go through
 //! the buffer, memory both have mapped, from a kernel module of ours as nothing an app could
-//! truncate is otherwise to be had. It writes what's changed there and says so, and doesn't
+//! truncate is otherwise to be had. It writes the changed pixels there and says so, and doesn't
 //! write there again until it's told the pixels have been taken. Here, [`relay`] takes the place of the
 //! tree: the same input and the same messages to the host, so that the host and the
 //! compositor needn't know.
@@ -37,7 +37,7 @@ use crate::sys::{self, process};
 /// All an app gets to address. It's a limit on mistakes: failing to get memory ends it,
 /// before the kernel starts looking for something to kill.
 const ADDRESS_SPACE: libc::rlim_t = 256 << 20;
-/// A little behind what's on screen and in PID 1.
+/// A little behind PID 1, which draws the screen.
 const NICE: libc::c_int = 5;
 /// How long something asked to stop gets before it's killed.
 const STOP_WITHIN: Duration = Duration::from_secs(1);
@@ -49,7 +49,7 @@ const BUFFER_DEVICE_NAME: &str = "dwindle-buffer";
 /// `_IO('D', 0)`, in `modules/dwindle_buffer.c`: how many bytes it is, said once.
 const BUFFER_SET_SIZE: libc::c_ulong = 0x4400;
 
-/// What an app is told.
+/// Messages to an app.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 enum ToApp {
     Touch(Touch),
@@ -64,10 +64,10 @@ enum ToApp {
     Inverted(bool),
 }
 
-/// What an app says.
+/// Messages from an app.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 enum FromApp {
-    /// What's in the buffer: if it's a new frame, these parts of it are.
+    /// The buffer's contents: if it's a new frame, these parts of it are.
     Present { damage: Vec<(Rect, Kind)>, purpose: Option<Purpose> },
     Home,
     Back,
@@ -88,7 +88,7 @@ async fn read_message<T: DeserializeOwned>(from: &mut OwnedReadHalf) -> io::Resu
     wire::decode(&body).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
-/// Sends what's written on `outgoing`, in order, until it closes: closing it is closing
+/// Sends the bytes written on `outgoing`, in order, until it closes: closing it is closing
 /// this direction of the socket.
 async fn write_out(mut to: OwnedWriteHalf, mut outgoing: tmpsc::UnboundedReceiver<Vec<u8>>) {
     while let Some(bytes) = outgoing.recv().await {
@@ -105,13 +105,14 @@ struct Buffer {
     height: i32,
 }
 
-// What's in it is only ever whose turn it is, as the messages have it. Getting that wrong
-// could tear a frame, and nothing worse: it's bytes, and every rectangle's been checked.
+// Its pixels only ever belong to the side whose turn it is, as the messages have it. Getting
+// that wrong could tear a frame, and nothing worse: it's bytes, and every rectangle's been
+// checked.
 unsafe impl Send for Buffer {}
 unsafe impl Sync for Buffer {}
 
 impl Buffer {
-    /// Maps what's in `fd`, which is a screenful.
+    /// Maps the screenful of pixels in `fd`.
     fn map(fd: libc::c_int, width: i32, height: i32) -> io::Result<Buffer> {
         let length = (width * height) as usize;
         let at = unsafe { libc::mmap(std::ptr::null_mut(), length, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd, 0) };
@@ -121,7 +122,7 @@ impl Buffer {
         Ok(Buffer { at: at.cast(), width, height })
     }
 
-    /// A new one, which is what `fd` leads to.
+    /// A new one, and the `fd` it's mapped from.
     fn create(width: i32, height: i32) -> io::Result<(OwnedFd, Buffer)> {
         make_buffers_available()?;
         let device = std::fs::OpenOptions::new().read(true).write(true).open(BUFFER_DEVICE)?;
@@ -195,7 +196,7 @@ fn stream(fd: OwnedFd) -> io::Result<UnixStream> {
     UnixStream::from_std(stream)
 }
 
-/// What a request looks like from outside. An app can go home or open another app; the
+/// A request as an app outside sends it. An app can go home or open another app; the
 /// rest isn't for apps, and those that ask get nothing.
 fn request_to_message(request: Request) -> Option<FromApp> {
     match request {
@@ -209,7 +210,7 @@ fn request_to_message(request: Request) -> Option<FromApp> {
     }
 }
 
-/// What a message from an app means here, apart from presenting.
+/// The host's message for one from an app, apart from presenting.
 fn message_to_host(who: Who, message: FromApp) -> Option<Msg> {
     match message {
         FromApp::Present { .. } => None,
@@ -224,7 +225,7 @@ fn message_to_host(who: Who, message: FromApp) -> Option<Msg> {
     }
 }
 
-/// What the tree has on the other side of it, in the app's process.
+/// The tree's link to the host, in the app's process.
 struct ToHost {
     buffer: Buffer,
     outgoing: tmpsc::UnboundedSender<Vec<u8>>,
@@ -291,7 +292,7 @@ async fn run_tree(root: Element<Request>, socket: UnixStream, buffer: Buffer) {
     ui_task(root, ToHost { buffer, outgoing, waiting: false }, width, height, received, true).await;
 }
 
-/// An app's process: never comes back. `args` are what comes after `app`.
+/// An app's process: never comes back. `args` are the arguments after `app`.
 pub fn main(args: &[String]) -> ! {
     fn usage() -> ! {
         eprintln!("usage: dwindle app NAME WIDTH HEIGHT SOCKET BUFFER API");
@@ -330,7 +331,7 @@ pub fn main(args: &[String]) -> ! {
     std::process::exit(0)
 }
 
-/// What's here of an app that's running.
+/// PID 1's end of a running app.
 struct Started {
     socket: UnixStream,
     api: UnixStream,
@@ -379,17 +380,17 @@ fn make_buffers_available() -> io::Result<()> {
     sys::modules::misc_device(&sys::modules::BUFFER, BUFFER_DEVICE_NAME).map(|_| ())
 }
 
-/// The sysctls that leave no SysV IPC to be had. Nothing here uses it, and what's made with it
-/// outlives whoever made it, which no limit on an app would catch.
+/// The sysctls that leave no SysV IPC to be had. Nothing here uses it, and its objects
+/// outlive the process that made them, which no limit on an app would catch.
 pub const NO_SYSV_IPC: [(&str, &str); 3] = [("kernel/shmall", "0"), ("kernel/msgmni", "0"), ("kernel/sem", "250 32000 32 0")];
 
 /// The size of the buffer [`check_app`] gives to [`check_confinement`].
 const CHECK_SIDE: i32 = 64;
-/// What [`check_confinement`] writes to it, to see that it arrives.
+/// The pixel [`check_confinement`] writes to it, to see that it arrives.
 const CHECK_PIXEL: u8 = 0x5a;
 
-/// Tries what an app shouldn't be able to do, and says how that went, as whoever it's run as.
-/// `buffer` is a buffer's descriptor, as an app has it.
+/// Tries the actions an app shouldn't be able to take, and says how each went, as the user
+/// it's run as. `buffer` is a buffer's descriptor, as an app has it.
 pub fn check_confinement(buffer: &str) -> ! {
     fn say<T>(what: &str, result: io::Result<T>) {
         match result {
@@ -444,7 +445,7 @@ pub fn check_confinement(buffer: &str) -> ! {
     std::process::exit(0)
 }
 
-/// What [`check_confinement`] says of how app `name` is confined.
+/// The report [`check_confinement`] gives on how app `name` is confined.
 pub async fn check_app(name: &str, imports: &[&str]) -> io::Result<String> {
     use std::io::Read;
     let (file, buffer) = Buffer::create(CHECK_SIDE, CHECK_SIDE)?;
@@ -467,7 +468,7 @@ pub async fn check_app(name: &str, imports: &[&str]) -> io::Result<String> {
         // All of it, as a buffer that's lost any of its pages would take PID 1 down here.
         let mut surface = Surface::new(CHECK_SIDE, CHECK_SIDE, 0);
         buffer.read(&mut surface, buffer.bounds());
-        let what = if surface.pixels[0] == CHECK_PIXEL { "with what it wrote" } else { "without what it wrote" };
+        let what = if surface.pixels[0] == CHECK_PIXEL { "with the pixel it wrote" } else { "without the pixel it wrote" };
         out.push_str(&format!("PID 1 read back all of its buffer, {what}\n"));
         Ok(out)
     })
@@ -508,7 +509,7 @@ fn start(name: &'static str, imports: &'static [&'static str], width: i32, heigh
     Ok(Started { socket: stream(ours)?, api: stream(api_ours)?, buffer, pid, ended })
 }
 
-/// Encodes what's for an app. A new root is only for the system's own layers, and taking
+/// Encodes input for an app. A new root is only for the system's own layers, and taking
 /// pixels is only for here.
 fn input_to_message(input: Input<Request>) -> Option<ToApp> {
     match input {
@@ -523,9 +524,9 @@ fn input_to_message(input: Input<Request>) -> Option<ToApp> {
     }
 }
 
-/// Takes what an app says, until it stops saying anything or says something that doesn't
+/// Takes an app's messages, until it stops saying anything or says something that doesn't
 /// make sense. Comes back with why, for a message that doesn't. `tell` is weak as it mustn't
-/// be what keeps the socket open, when closing it is how the app is told to stop.
+/// keep the socket open, when closing it is how the app is told to stop.
 async fn hear(who: Who, mut from: OwnedReadHalf, surface: &SharedSurface, buffer: &Buffer, tell: &tmpsc::WeakUnboundedSender<Vec<u8>>, tx: &Sender<Msg>) -> Option<String> {
     loop {
         let message: FromApp = match read_message(&mut from).await {
@@ -579,7 +580,7 @@ pub(super) async fn relay(who: Who, name: &'static str, imports: &'static [&'sta
     };
     pid_shown.store(pid, Ordering::SeqCst);
     log!("ui: {name} is pid {pid}");
-    // What it holds is let go of when this ends, which is when it has.
+    // The app's handles are let go of when this ends, which is when the app has.
     tokio::spawn(crate::api::serve(name, imports, pid, api));
     let (from, to) = socket.into_split();
     let (tell, to_send) = tmpsc::unbounded_channel();

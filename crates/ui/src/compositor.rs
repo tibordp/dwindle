@@ -1,10 +1,10 @@
 //! The compositor's decisions, independent of the panel: which layer shows
-//! where, what to copy to the framebuffer, and how to refresh it.
+//! where, which pixels to copy to the framebuffer, and how to refresh it.
 //!
 //! Layers are opaque and stacked by z; the topmost visible one owns each
 //! pixel. Asking for a change sends nothing: layers present damage with an
 //! update [`Kind`], and layers come and go, and [`Compositor::commit`] then
-//! works out, with everything that changed in view, what goes to the panel.
+//! works out, with everything that changed in view, the updates to send the panel.
 //! A change that depends on layers still painting [waits](Compositor::wait_for)
 //! for them, so it all goes out together. Where updates overlap, the strongest
 //! takes the area: Full, then Content, then the fast ones.
@@ -17,7 +17,7 @@
 //!   they are redrawn at quality. Feedback that is all black and white
 //!   already, which DU shows exactly, isn't: it counts towards the tiles'
 //!   flash as a quality update does. Not while a finger is [down](Compositor::touching),
-//!   though: what it's holding would be cleaned up as it is, and what it does next
+//!   though: the control it's holding would be cleaned up as it is, and its next change
 //!   would wait for that.
 //! - Quality updates are counted per [`TILE`], once per commit; a content
 //!   update over a tile that has had [`GHOST_LIMIT`] of them flashes instead
@@ -48,7 +48,7 @@ pub const GHOST_LIMIT: u16 = 24;
 /// can't freeze the screen.
 pub const MAX_WAIT: Duration = Duration::from_secs(1);
 
-/// What kind of change an update is; the compositor picks the waveform.
+/// The kind of change an update is; the compositor picks the waveform.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Kind {
@@ -95,7 +95,7 @@ pub trait Panel {
 
 pub type LayerId = u32;
 
-/// What a layer draws into: shared between its owner, who paints, and the
+/// The surface a layer draws into: shared between its owner, who paints, and the
 /// compositor, who copies from it.
 pub type SharedSurface = Arc<Mutex<Surface>>;
 
@@ -119,7 +119,7 @@ struct Pending {
     /// On screen.
     rect: Rect,
     kind: Kind,
-    /// The layer whose painting it is; only what shows of that goes out.
+    /// The layer whose painting it is; only the visible part of that goes out.
     layer: Option<LayerId>,
 }
 
@@ -157,10 +157,10 @@ pub struct Compositor<P: Panel> {
 /// a stroke's segments overlap at their joints, and their union would be
 /// the whole stroke's bounds, slow on the panel and in everyone's way.
 ///
-/// Each in turn takes in what it can of those kept so far, and is kept: no two kept are
-/// then worth merging, and nothing's gone over again from the start, which with thousands
-/// (a terminal's every row changing) would take seconds. The last kept are looked at first,
-/// as what comes next to each other usually is.
+/// Each in turn takes in those kept so far that are worth merging with it, and is kept: no
+/// two kept are then worth merging, and nothing's gone over again from the start, which with
+/// thousands (a terminal's every row changing) would take seconds. The last kept are looked
+/// at first, as rectangles that come one after another are usually close.
 pub fn merge(rects: Vec<Rect>) -> Vec<Rect> {
     let worth = |a: &Rect, b: &Rect| a.union(b).area() * 3 <= (a.area() + b.area()) * 4;
     let mut kept: Vec<Rect> = Vec::new();
@@ -186,7 +186,7 @@ pub fn merge_at_most(rects: Vec<Rect>, most: usize) -> Vec<Rect> {
     merged.into_iter().reduce(|a, b| a.union(&b)).into_iter().collect()
 }
 
-/// What's left of `rects` outside `cover`.
+/// The parts of `rects` outside `cover`.
 fn without(rects: Vec<Rect>, cover: &[Rect]) -> Vec<Rect> {
     cover.iter().fold(rects, |rects, c| rects.iter().flat_map(|r| r.subtract(c)).collect())
 }
@@ -240,7 +240,7 @@ impl<P: Panel> Compositor<P> {
 
     /// A hidden layer covering the screen that's painted as if the device were on its
     /// side, with the screen's top edge on the right: its surface is as wide as the
-    /// screen is tall, and what's painted and touched on it is turned on the way
+    /// screen is tall, and its painting and touches are turned on the way
     /// through.
     pub fn add_landscape_layer(&mut self, z: i32) -> (LayerId, SharedSurface) {
         let (id, _) = self.add_layer(self.screen, z);
@@ -263,7 +263,7 @@ impl<P: Panel> Compositor<P> {
         }
     }
 
-    /// Shows or hides a layer; what it covers or uncovers is refreshed.
+    /// Shows or hides a layer; the area it covers or uncovers is refreshed.
     pub fn set_visible(&mut self, id: LayerId, visible: bool, kind: Kind) {
         let Some(layer) = self.layers.iter_mut().find(|l| l.id == id) else { return };
         if layer.visible == visible {
@@ -275,7 +275,7 @@ impl<P: Panel> Compositor<P> {
     }
 
     /// Shows only the top `height` rows of a layer, at most as many as its surface has: for
-    /// one whose tree is shorter at some times than others. What the change uncovers or
+    /// one whose tree is shorter at some times than others. The area the change uncovers or
     /// covers is refreshed.
     pub fn set_height(&mut self, id: LayerId, height: i32, kind: Kind) {
         let Some(layer) = self.layers.iter_mut().find(|l| l.id == id && !l.landscape) else { return };
@@ -317,7 +317,7 @@ impl<P: Panel> Compositor<P> {
         }
     }
 
-    /// A layer painted `damage` (in its own coordinates): what of it shows
+    /// A layer painted `damage` (in its own coordinates): the visible part
     /// goes to the panel at the next commit.
     pub fn present(&mut self, id: LayerId, damage: &[Rect], kind: Kind) {
         let Some(layer) = self.layers.iter().find(|l| l.id == id) else { return };
@@ -348,7 +348,7 @@ impl<P: Panel> Compositor<P> {
         waiting.until = now + MAX_WAIT;
     }
 
-    /// A layer has painted what's being waited for.
+    /// A layer has painted the frame being waited for.
     pub fn arrived(&mut self, id: LayerId) {
         if let Some(waiting) = &mut self.waiting {
             waiting.layers.retain(|l| *l != id);
@@ -383,7 +383,7 @@ impl<P: Panel> Compositor<P> {
     /// Whether a finger is on the screen. While one is, rough regions aren't cleaned up,
     /// for [`HELD`] longer at most; once the last lifts, they wait for [`SETTLE`] again.
     /// The panel takes longer over a cleanup than a press is usually held: under a finger
-    /// it would show what's held at quality, only for the release to wait until that's
+    /// it would show the held control at quality, only for the release to wait until that's
     /// done before it can change it back.
     pub fn touching(&mut self, touching: bool, now: Duration) {
         if std::mem::replace(&mut self.touching, touching) && !touching {
@@ -397,7 +397,7 @@ impl<P: Panel> Compositor<P> {
     }
 
     /// Stops waiting if that's gone on too long, cleans up rough regions that
-    /// have settled, and sends what that leaves. Returns when to call it
+    /// have settled, and sends the remaining updates. Returns when to call it
     /// again, if anything is waiting.
     pub fn tick(&mut self, now: Duration) -> Option<Duration> {
         if self.waiting.as_ref().is_some_and(|w| now >= w.until) {
@@ -435,7 +435,7 @@ impl<P: Panel> Compositor<P> {
         !self.rough.is_empty()
     }
 
-    /// What of a change shows on screen.
+    /// The visible parts of a change.
     fn showing(&self, p: &Pending) -> Vec<Rect> {
         let Some(id) = p.layer else { return vec![p.rect.intersect(&self.screen)] };
         let Some(at) = self.layers.iter().position(|l| l.id == id && l.visible) else { return Vec::new() };
@@ -446,7 +446,7 @@ impl<P: Panel> Compositor<P> {
         shown
     }
 
-    /// Sends what has changed since the last commit, as few updates as it
+    /// Sends the changes since the last commit, as few updates as it
     /// takes, unless something it depends on is still painting.
     pub fn commit(&mut self, now: Duration) {
         if self.waiting.is_some() || self.pending.is_empty() {
@@ -515,7 +515,7 @@ impl<P: Panel> Compositor<P> {
         let mut exact = false;
         if matches!(kind, Kind::Feedback | Kind::Motion) {
             // Sent as the black and white it can show. The controller
-            // takes what was last sent as what the panel shows; were it
+            // takes the pixels last sent as the panel's contents; were it
             // sent greys, the cleanup would find them unchanged and
             // skip them, leaving the black-and-white approximation up.
             let fb = self.panel.framebuffer();
@@ -620,7 +620,7 @@ mod tests {
         Duration::from_millis(n)
     }
 
-    /// What a commit at `now` sends.
+    /// The updates a commit at `now` sends.
     fn sent(c: &mut Compositor<Fake>, now: Duration) -> Vec<PanelUpdate> {
         c.commit(now);
         std::mem::take(&mut c.panel().updates)
@@ -682,7 +682,7 @@ mod tests {
         assert_eq!(take(&mut c), [full(Rect::new(0, 0, 640, 200))]);
         assert_eq!((c.panel().fb.get(5, 199), c.panel().fb.get(5, 200)), (0, 255));
         assert_eq!(c.route(Point::new(5, 250)).map(|(id, _)| id == sheet), Some(false));
-        // Taller again, as tall as its surface at most: only what changed goes out.
+        // Taller again, as tall as its surface at most: only the changed rows go out.
         c.set_height(sheet, 900, Kind::Full);
         assert_eq!(take(&mut c), [full(Rect::new(0, 200, 640, 100))]);
         assert_eq!(c.panel().fb.get(5, 299), 0);
@@ -876,8 +876,8 @@ mod tests {
         c.touching(true, ms(0));
         c.present(id, &[Rect::new(0, 0, 50, 50)], Kind::Feedback);
         take(&mut c);
-        // Nothing fast since, and it lifts long after: not at once, with what the lift
-        // does on its way.
+        // Nothing fast since, and it lifts long after: not at once, with the lift's own
+        // update on its way.
         c.touching(false, ms(1500));
         assert_eq!(c.tick(ms(1500)), Some(ms(1900)));
         assert!(take(&mut c).is_empty());
@@ -1055,7 +1055,7 @@ mod tests {
             assert!(merged.iter().any(|m| m.intersect(t) == *t), "{t:?} is lost");
         }
         assert!(merged.len() <= 34, "{}", merged.len());
-        // None of what's left is worth merging.
+        // No two of the merged rectangles are worth merging.
         for (i, a) in merged.iter().enumerate() {
             for b in &merged[i + 1..] {
                 assert!(a.union(b).area() * 3 > (a.area() + b.area()) * 4, "{a:?} {b:?}");

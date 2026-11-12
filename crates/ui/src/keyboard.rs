@@ -1,6 +1,6 @@
 //! The on-screen keyboard: full width at the bottom of the screen, laid out
 //! for the focused field's purpose. It runs as a tree of its own, in its own
-//! layer, and publishes what was typed; it never sees the text.
+//! layer, and publishes the keys typed; it never sees the text.
 //!
 //! Keys invert while held and type on release, so sliding off cancels.
 //! Backspace repeats while held. Shift capitalizes the next letter, and a
@@ -29,7 +29,7 @@ const REPEAT_EVERY: Duration = Duration::from_millis(80);
 /// Two taps on Shift within this lock it.
 const DOUBLE_TAP: Duration = Duration::from_millis(400);
 
-/// What the keyboard publishes.
+/// A message the keyboard publishes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Typed {
     Key(KeyEvent),
@@ -86,7 +86,7 @@ struct State {
     /// Ctrl and Alt, latched as Shift is, and when each was last tapped.
     ctrl: (Shift, Option<Duration>),
     alt: (Shift, Option<Duration>),
-    /// The keys as laid out: where each is, and what it does.
+    /// The keys as laid out: where each is, and its action.
     keys: Vec<(Rect, Action)>,
     /// The key under each finger that's down.
     held: Vec<(Finger, usize)>,
@@ -101,7 +101,7 @@ fn chars(s: &str) -> Row {
     s.chars().map(|c| (Action::Char(c), 1.0)).collect()
 }
 
-/// What a terminal has above the usual keys.
+/// The row a terminal has above the usual keys.
 fn terminal_row() -> Row {
     vec![
         (Action::Press(Key::Escape), 1.0),
@@ -375,7 +375,7 @@ impl Widget<Typed> for Keyboard {
     }
 }
 
-/// What tapping a key does.
+/// Carries out the action of a tapped key.
 fn act(s: &mut State, action: Action, bounds: Rect, cx: &mut EventCx<Typed>) {
     match action {
         Action::Char(c) => {

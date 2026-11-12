@@ -1,5 +1,5 @@
-//! Chess with another Dwindle on the same network: what the two say to each other, one JSON
-//! message to a line over TCP, and the connection they say it on.
+//! Chess with another Dwindle on the same network: the messages the two send each other, one
+//! JSON message to a line over TCP, and the connection they go over.
 //!
 //! The one asking connects to the other, which is advertised on the network while its Chess
 //! is looking for a game, and sends an invitation saying which side the other plays. The game
@@ -42,7 +42,7 @@ pub enum Message {
     DeclineRematch,
 }
 
-/// A connection to the other Dwindle, shared by whatever's waiting on it.
+/// A connection to the other Dwindle, shared by the tasks waiting on it.
 #[derive(Clone)]
 pub struct Link {
     reader: Arc<Mutex<BufReader<OwnedReadHalf>>>,

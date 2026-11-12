@@ -2,7 +2,7 @@
 //! links to follow and forms that ask by `GET`. Nothing on a page runs. A page's article is
 //! shown on its own where there is one, and the whole page on asking.
 //!
-//! A page goes on screen once, when it's ready: what's shown stays until then. Its pictures
+//! A page goes on screen once, when it's ready: the page on screen stays until then. Its pictures
 //! get a few seconds to arrive first; any later come all together, in one more update.
 
 use std::collections::HashMap;
@@ -30,7 +30,7 @@ use tokio::sync::{Semaphore, mpsc};
 /// Where words typed in place of an address are looked up: a page of results that works
 /// without scripts.
 const SEARCH: &str = "https://html.duckduckgo.com/html/?q=";
-/// Pages kept to go back and forward through, with what they showed.
+/// Pages kept to go back and forward through, with their contents.
 const HISTORY: usize = 30;
 /// How wide a list's numbers or bullets are.
 const MARKER: i32 = 56;
@@ -75,7 +75,7 @@ struct Entry {
 enum Page {
     Shown {
         doc: Arc<Document>,
-        /// What it was read from, to read again with or without the whole page.
+        /// The HTML it was read from, to read again with or without the whole page.
         html: Option<Arc<String>>,
         sheets: Arc<Vec<String>>,
         /// By address.
@@ -104,15 +104,15 @@ struct State {
     /// ready.
     at: Option<usize>,
     screen: Option<usize>,
-    /// What's being waited for, to say so.
+    /// A note naming the page being loaded.
     loading: Option<String>,
     /// Answers for other turns are for something no longer wanted.
     turn: u64,
     /// Pages in a row that sent the reader on.
     refreshes: u32,
-    /// Counts what's been put on screen, so that each starts afresh.
+    /// Counts the pages put on screen, so that each starts afresh.
     shown: u64,
-    /// What's typed in the fields of the page on screen, by form and field.
+    /// The text typed in the fields of the page on screen, by form and field.
     fields: HashMap<(usize, usize), String>,
     cookies: Arc<Cookies>,
     sheets: Sheets,
@@ -172,7 +172,7 @@ impl State {
         if self.history[i].page.is_some() { self.arrived() } else { self.load() }
     }
 
-    /// Fetches what's gone to, or reads the file it is.
+    /// Fetches the page gone to, or reads its file.
     fn load(&mut self) -> Task<Msg> {
         let Some(entry) = self.entry() else { return Task::none() };
         let (url, whole_page, file, form) = (entry.url.clone(), entry.whole_page, entry.file.clone(), entry.form.clone());
@@ -193,7 +193,7 @@ impl State {
         })
     }
 
-    /// What's gone to is read: on screen now if it has all its pictures, or once they've
+    /// The page gone to is read: on screen now if it has all its pictures, or once they've
     /// come or had their time.
     fn arrived(&mut self) -> Task<Msg> {
         let Some(i) = self.at else { return Task::none() };
@@ -238,8 +238,8 @@ impl State {
     }
 }
 
-/// What to fetch for what's typed: an address, with `https://` if it has none, or else
-/// words to search for.
+/// The address to fetch for the typed text: an address as typed, with `https://` if it has
+/// none, or else a search for the words.
 fn address(typed: &str) -> Option<String> {
     let typed = typed.trim();
     if typed.is_empty() {
@@ -267,7 +267,7 @@ fn host(url: &str) -> &str {
     rest.split(['/', '?', '#']).next().unwrap_or(rest)
 }
 
-/// Fetches and reads `url`: where it ended up, and what to show.
+/// Fetches and reads `url`: the final address, after redirects, and the page to show.
 async fn fetch(url: &str, form: Option<&str>, whole_page: bool, cookies: &Cookies, kept: &Sheets) -> Result<(String, Page), String> {
     let response = http::page(url, Some(cookies), form).await.map_err(|e| e.to_string())?;
     let kind = response.content_type.clone().unwrap_or_default();
@@ -350,8 +350,8 @@ async fn read(url: String, html: Arc<String>, sheets: Arc<Vec<String>>, whole_pa
     }
 }
 
-/// Fetches `wanted` (addresses, with the width the page gives them), a few at a time: what
-/// comes within [`SETTLE`], and the rest to wait for.
+/// Fetches `wanted` (addresses, with the width the page gives them), a few at a time: the
+/// pictures that come within [`SETTLE`], and the rest to wait for.
 fn pictures(turn: u64, wanted: Vec<(String, Option<u32>)>) -> Task<Msg> {
     Task::future(async move {
         let count = wanted.len();
@@ -516,7 +516,7 @@ impl Component for Browser {
                 }
                 state.refreshes = 0;
                 let entry = &mut state.history[i];
-                // Sent on elsewhere: what's there is had again by `GET`.
+                // Sent on elsewhere: the page there is fetched again by `GET`.
                 if entry.url != url {
                     entry.form = None;
                 }
@@ -660,7 +660,7 @@ fn pieces(inlines: &[Inline], base: TextStyle) -> Vec<Piece<Msg>> {
     pieces
 }
 
-/// A page on screen, and what goes with it.
+/// A page on screen, with its pictures and typed fields.
 struct Shown<'a> {
     doc: &'a Document,
     pictures: &'a HashMap<String, Picture>,

@@ -1,6 +1,6 @@
 //! A picture in the middle of the space it gets, on paper, with something over its bottom
-//! edge if wanted. What fingers do on it comes out as a [`PictureGesture`] once they've
-//! lifted, which suits a screen where what follows is one refresh, not many.
+//! edge if wanted. A gesture on it comes out as a [`PictureGesture`] once the fingers
+//! have lifted, which suits a screen where the response is one refresh, not many.
 
 use std::any::Any;
 use std::sync::Arc;
@@ -24,7 +24,7 @@ pub enum PictureGesture {
     Pinch { apart: bool, at: Point },
 }
 
-/// What fingers do on something, judged once they've all lifted: a tap, a drag, or two
+/// A gesture on something, judged once the fingers have all lifted: a tap, a drag, or two
 /// fingers going apart or together. For a widget with gestures of its own, it says too
 /// whether two fingers have been down, so that it can leave them be.
 #[derive(Default)]
@@ -44,7 +44,7 @@ fn apart(a: Point, b: Point) -> f32 {
 }
 
 impl Touches {
-    /// What `finger` did, and what that made of the gesture, once the last finger lifts.
+    /// Takes in a touch of `finger`, and returns the gesture once the last finger lifts.
     pub fn touch(&mut self, finger: Finger, at: Point, phase: TouchPhase) -> Option<PictureGesture> {
         match phase {
             TouchPhase::Down => {

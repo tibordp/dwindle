@@ -262,7 +262,7 @@ impl Socket {
         }
     }
 
-    /// Receives whatever arrives next (multicast events), waiting up to
+    /// Receives the next messages to arrive (multicast events), waiting up to
     /// `timeout`; an empty list means it timed out.
     pub fn recv(&mut self, timeout: Option<Duration>) -> io::Result<Vec<Message>> {
         let n = match self.recv_raw(timeout) {

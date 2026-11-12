@@ -75,7 +75,7 @@ impl fmt::Display for Status {
 }
 
 static STATUS: Mutex<Status> = Mutex::new(Status::Off);
-/// What the radio is asked to do; they wait for it while it's starting.
+/// Requests for the radio; they wait for it while it's starting.
 static REQUESTS: LazyLock<(Sender<Request>, Mutex<Receiver<Request>>)> = LazyLock::new(|| {
     let (tx, rx) = mpsc::channel();
     (tx, Mutex::new(rx))
@@ -306,7 +306,7 @@ impl Ipv6Setting {
     }
 }
 
-/// What a network's fixed address makes of it, if it has one: a lease that never runs out,
+/// A network's fixed address as a lease, if it has one: a lease that never runs out,
 /// with the name servers left to `/net/nameservers`.
 fn fixed(ssid: &[u8]) -> Option<Lease> {
     let name = settings::name(ssid);
@@ -721,8 +721,8 @@ impl Radio {
         }
     }
 
-    /// What was asked for didn't work out, if something was: back to what's
-    /// remembered.
+    /// The network being joined didn't work out, if there was one: back to the
+    /// remembered networks.
     fn join_failed(&mut self, why: &str) {
         let Some(network) = self.trying.take() else { return };
         log!("wifi: couldn't join {}: {why}", network.name());
@@ -1051,7 +1051,7 @@ impl Radio {
     }
 
     /// Puts the network's IPv6 addressing on the interface, if it's changed: its fixed address
-    /// and router, with what the router advertises ignored, or else SLAAC, as the kernel does
+    /// and router, with the router's advertisements ignored, or else SLAAC, as the kernel does
     /// it. Nothing, without IPv6.
     fn address_ipv6(&mut self) {
         if !net::ipv6() {
@@ -1077,7 +1077,7 @@ impl Radio {
         say("SLAAC", net::set_ipv6_conf(IFNAME, "autoconf", advertised));
         match &want {
             Ipv6Setting { address: Some(a), router } => {
-                // What the advertisements gave stays until it expires otherwise.
+                // Addresses from the advertisements stay until they expire otherwise.
                 for (ip, prefix) in net::ipv6_autoconfigured(IFNAME) {
                     say("taking a SLAAC address away", net::remove_ipv6_address(IFNAME, ip, prefix));
                 }

@@ -9,7 +9,7 @@ use std::time::Duration;
 /// costs more than staying up.
 pub const MIN_SLEEP: Duration = Duration::from_secs(5);
 /// How long a quiet wake stays up when nothing holds it, for lazy timers
-/// that came due and for whatever they start to take a hold.
+/// that came due and for the work they start to take a hold.
 pub const DARK_GRACE: Duration = Duration::from_secs(1);
 /// How long the CPU runs at full speed after someone was last here: the
 /// governor takes its time to notice a burst of work, and the screen's
@@ -79,7 +79,7 @@ pub enum Light {
     Off,
 }
 
-/// What the power light shows.
+/// The power light's state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Led {
     Off,
@@ -109,8 +109,8 @@ pub struct Plan {
     pub sleep: Option<Option<Duration>>,
     /// Keep the CPU at full speed.
     pub fast_cpu: bool,
-    /// A sleep failed and is still wanted: it's tried again at `next`, and what was made
-    /// ready for it stays so until then.
+    /// A sleep failed and is still wanted: it's tried again at `next`, and the services made
+    /// ready for it stay so until then.
     pub again: bool,
     /// When to plan again if nothing happens before.
     pub next: Option<Duration>,
@@ -257,7 +257,7 @@ impl Core {
         Ok(())
     }
 
-    /// Sleep as soon as possible, whatever holds us awake, and with
+    /// Sleep as soon as possible, despite any holds, and with
     /// `wake_after` wake fully again after that long.
     pub fn request_sleep(&mut self, now: Duration, wake_after: Option<Duration>) -> Result<(), String> {
         self.may_sleep()?;
@@ -635,8 +635,8 @@ mod tests {
         assert_eq!(core.plan(s(120)).sleep, Some(None));
         core.sleep_failed(s(120));
         assert!(core.plan(s(121)).again);
-        // Someone turns up before it's tried again: nothing's waiting to sleep, so what
-        // was made ready for it can be undone.
+        // Someone turns up before it's tried again: nothing's waiting to sleep, so the
+        // services made ready for it can be undone.
         core.activity(s(121));
         let plan = core.plan(s(122));
         assert_eq!((plan.sleep, plan.again), (None, false));

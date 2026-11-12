@@ -15,8 +15,8 @@ fi
 cd "$TREE"
 
 # Exactly the patches of the series, in its order. The tree stays between builds, with a copy
-# of what was applied to it, so a series that's changed is taken off again first, and only
-# what the patches touch is built again.
+# of the patches applied to it, so a series that's changed is taken off again first, and only
+# the files the patches touch are built again.
 APPLIED="$TREE/.dwindle-patches"
 WANTED=/tmp/wanted
 rm -rf "$WANTED"
@@ -37,7 +37,7 @@ if ! diff -r -q "$WANTED" "$APPLIED" > /dev/null 2>&1; then
     cp -r "$WANTED" "$APPLIED"
 fi
 
-# Amazon's config, with ours over it: what's set in both is ours. A comment that starts with an
+# Amazon's config, with ours over it: an option set in both is ours. A comment that starts with an
 # option's name doesn't count, only a line setting it or saying it's not set.
 OURS=$(grep -o -E '^(CONFIG_[A-Za-z0-9_]+=|# CONFIG_[A-Za-z0-9_]+ is not set)' /in/kernel.config | grep -o -E 'CONFIG_[A-Za-z0-9_]+' | sort -u)
 grep -v -E "^(# )?($(echo "$OURS" | paste -sd '|'))[ =]" /in/config-3.0.35-lab126 > .config.new
@@ -51,11 +51,11 @@ for option in $(grep -o -E '^# CONFIG_[A-Za-z0-9_]+ is not set' /in/kernel.confi
     ! grep -q "^$option=" .config || { echo "$option is set, and shouldn't be" >&2; exit 1; }
 done
 
-# Every option that isn't as Amazon has it, to read beside what was built: what
-# modules/kernel.config asked for, and whatever oldconfig made of that.
+# Every option that isn't as Amazon has it, to read beside the build: the value
+# modules/kernel.config asked for, and the value oldconfig gave it.
 {
     echo "# Every option of this kernel that isn't as in Amazon's config, as"
-    echo "# \"option: Amazon's -> ours\", with n for what's not set or not there."
+    echo "# \"option: Amazon's -> ours\", with n for an option not set or not there."
     awk '
         FNR == 1 { file++ }
         /^CONFIG_[A-Za-z0-9_]+=/ {

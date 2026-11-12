@@ -24,7 +24,7 @@ const BIGGEST_KEYS_FILE: u64 = 16 << 20;
 /// One change to the file at a time, between Settings and the shell.
 static EDITING: Mutex<()> = Mutex::new(());
 
-/// What a line says, if it's a key: anything else in the file (comments, keys with options
+/// The key on a line, if it's one: anything else in the file (comments, keys with options
 /// before them) is left alone and doesn't let anyone in.
 fn key_of(line: &str) -> Option<PublicKey> {
     let line = line.trim();
@@ -52,7 +52,7 @@ pub fn label(keys: &mut [PublicKey], comment: &str) {
     }
 }
 
-/// What a key's called: its comment, or its kind if it has none.
+/// A key's name: its comment, or its kind if it has none.
 pub fn name(key: &PublicKey) -> String {
     let comment = key.comment().as_str_lossy().trim();
     if comment.is_empty() { key.algorithm().to_string() } else { comment.to_owned() }
@@ -88,7 +88,7 @@ pub fn authorized(key: &PublicKey) -> bool {
     }
 }
 
-/// Adds those of `new` that aren't there already, after what is. Says how many that was.
+/// Adds those of `new` that aren't there already, after the keys there. Says how many that was.
 pub fn add(new: &[PublicKey]) -> io::Result<usize> {
     add_to(Path::new(AUTHORIZED_KEYS), new)
 }
@@ -203,7 +203,7 @@ pub fn from_store() -> Result<Vec<PublicKey>, String> {
 }
 
 /// Argon2id as OWASP suggests at the least: 19 MiB, two passes. On this CPU that takes a
-/// few hundred milliseconds, which is also what each guess costs.
+/// few hundred milliseconds, which is also the cost of each guess.
 const MEMORY_KIB: u32 = 19 * 1024;
 const PASSES: u32 = 2;
 const SALT_LEN: usize = 16;
@@ -234,7 +234,7 @@ impl Phc {
     }
 
     /// Whether checking against it would leave PID 1 short of memory: a hash made elsewhere
-    /// can ask for any amount, and this Kindle has 512 MiB in all. Half of what's free leaves
+    /// can ask for any amount, and this Kindle has 512 MiB in all. Half of the free memory leaves
     /// the apps theirs, rather than have the kernel stop them for it.
     fn too_big_for(&self, available_kib: u64) -> bool {
         u64::from(self.memory) > available_kib / 2
@@ -275,7 +275,7 @@ pub fn has_password() -> bool {
     settings::get(&keys::SSH_PASSWORD).0.is_some()
 }
 
-/// What memory is free now, from the kernel.
+/// The memory free now, in KiB, from the kernel.
 fn available_kib() -> Option<u64> {
     let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
     let line = meminfo.lines().find(|l| l.starts_with("MemAvailable:"))?;

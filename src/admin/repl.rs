@@ -43,7 +43,7 @@ fn crlf(text: &str) -> Vec<u8> {
     text.replace('\n', "\r\n").into_bytes()
 }
 
-/// What feeding input to a [`Session`] produced.
+/// The result of feeding input to a [`Session`].
 #[derive(Default)]
 pub struct Reply {
     /// To send back.
@@ -54,7 +54,7 @@ pub struct Reply {
     pub done: bool,
     /// The last command's exit status.
     pub status: u32,
-    /// A command to hand the terminal to, and on a terminal, what was typed after it, which
+    /// A command to hand the terminal to, and on a terminal, the bytes typed after it, which
     /// is the command's.
     pub take: Option<(Takeover, Vec<u8>)>,
 }
@@ -327,7 +327,7 @@ pub struct Session {
     editor: Editor,
     /// From a pipe: the line read so far.
     pending: Vec<u8>,
-    /// From a pipe: what came after a line that took the terminal over, for once it's back.
+    /// From a pipe: the input after a line that took the terminal over, for once it's back.
     queued: Vec<u8>,
     status: u32,
 }
@@ -497,7 +497,7 @@ pub async fn serve(term: &mut impl Terminal) -> Option<u32> {
                 return Some(reply.status);
             }
             let Some((what, typed)) = reply.take.take() else { break };
-            // From a pipe, what comes in is more lines for the prompt, not the program's.
+            // From a pipe, the input is more lines for the prompt, not the program's.
             let status = match terminal::take_over(term, what, typed, false).await {
                 Ended::Status(status) => status,
                 Ended::HungUp => return None,
@@ -544,7 +544,7 @@ mod tests {
         assert_eq!(e.text(), "");
     }
 
-    /// The history is every session's: what goes in it, one test at a time.
+    /// The history is every session's: tests that write to it go one at a time.
     static HISTORY_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[test]
@@ -599,7 +599,7 @@ mod tests {
         assert!(matches!(reply.take, Some((Takeover::Follow, _))) && reply.output.is_empty());
         let reply = s.resume(0).await;
         assert!(String::from_utf8_lossy(&reply.output).starts_with("commands:\n"));
-        // On a terminal, what was typed after it is its, less the LF that came with the CR.
+        // On a terminal, the bytes typed after it are its, less the LF that came with the CR.
         let mut s = Session::new(true);
         let reply = s.feed(b"log -f\r\nabc").await;
         let (what, typed) = reply.take.unwrap();
@@ -615,7 +615,7 @@ mod tests {
         let mut term = Scripted::new(typed);
         assert_eq!(serve(&mut term).await, Some(0));
         let shown = term.shown();
-        // Its own line in the log, as it was written, among whatever other tests write there, and
+        // Its own line in the log, as it was written, among other tests' lines, and
         // the prompt again after ^C.
         assert!(shown.contains("] shell: log -f\r\n"), "{shown:?}");
         assert!(shown.ends_with("^C\r\ndwindle> exit\r\n"), "{shown:?}");

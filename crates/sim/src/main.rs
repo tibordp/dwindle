@@ -5,7 +5,7 @@
 //! coloured by waveform (DU red, A2 orange, GL16 green, GC16 blue).
 //!
 //! `dwindle-sim --script DIR` runs a fixed sequence of input on a fake
-//! clock instead, saving what the panel shows at a few moments as PGM
+//! clock instead, saving the panel's picture at a few moments as PGM
 //! files in DIR.
 
 mod demo;
@@ -35,7 +35,7 @@ fn main() {
     }
 }
 
-/// A tree on its layer, showing what it renders.
+/// A tree on its layer, showing its rendered frames.
 struct Shown<O: 'static> {
     ui: Ui<O>,
     layer: LayerId,
@@ -49,7 +49,7 @@ impl<O: 'static> Shown<O> {
         Shown { ui: Ui::new(root, area.w, area.h), layer, area, surface }
     }
 
-    /// Renders what changed into the layer and presents it.
+    /// Renders the changed regions into the layer and presents them.
     fn present(&mut self, c: &mut Compositor<SimPanel>) {
         let damage = self.ui.render();
         let mut surface = self.surface.lock().unwrap();
@@ -71,7 +71,7 @@ struct Screen {
     c: Compositor<SimPanel>,
     app: Shown<()>,
     keyboard: Shown<Typed>,
-    /// What the keyboard is up for.
+    /// The kind of input the keyboard is up for.
     purpose: Option<Purpose>,
     /// A hardware keyboard is attached: no on-screen one.
     hardware: bool,
@@ -92,7 +92,7 @@ impl Screen {
         Screen { c, app, keyboard, purpose: None, hardware: false, on_keyboard: false }
     }
 
-    /// Runs timers and tasks, shows what changed, and moves the panel on.
+    /// Runs timers and tasks, shows the changes, and moves the panel on.
     fn step(&mut self, now: Duration) {
         self.app.ui.tick(now);
         self.keyboard.ui.tick(now);

@@ -1,7 +1,7 @@
 //! The user store: stock's partition for books and documents, a FAT filesystem for
 //! anything to keep files on. It's there except while the USB port offers it to a
 //! computer as a drive, when it can't be, as both writing to it would wreck it: so
-//! whatever uses it asks [`path`] each time, and copes with there being none. A
+//! code that uses it asks [`path`] each time, and copes with there being none. A
 //! [`Change::Store`] says when to look again. Recovery leaves it alone.
 //!
 //! Something holding files open on it keeps a computer from having it.
@@ -27,7 +27,7 @@ const MOUNT: &str = "/var/run/store";
 /// Names as UTF-8, and written out soon rather than when convenient, for a battery-powered
 /// thing that can be reset at any time.
 /// Apps get at it by being in [`GROUP`], and FAT can't change who owns what, which `quiet`
-/// stops being an error for what copies a file along with its mode.
+/// stops being an error for programs that copy a file along with its mode.
 const OPTIONS: &str = "utf8,shortname=mixed,flush,uid=0,gid=1000,fmask=0007,dmask=0007,quiet";
 /// Those who can use it, and must be as `gid=` above says: the apps importing it.
 pub const GROUP: u32 = 1000;
@@ -101,7 +101,7 @@ pub(crate) fn unmount() -> io::Result<()> {
     let mut unmounted = sys::unmount(MOUNT);
     #[cfg(feature = "apps")]
     if unmounted.as_ref().is_err_and(|e| e.raw_os_error() == Some(libc::EBUSY)) && crate::api::stop_holders(MOUNT) > 0 {
-        // They've been killed, and the kernel closes what they had as they go.
+        // They've been killed, and the kernel closes their files as they go.
         std::thread::sleep(std::time::Duration::from_millis(200));
         unmounted = sys::unmount(MOUNT);
     }

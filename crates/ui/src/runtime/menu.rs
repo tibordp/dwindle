@@ -8,7 +8,7 @@ use crate::text::{Fonts, Span, TextLayout, TextStyle};
 use crate::theme;
 use crate::widget::{MenuKind, MenuRequest, NodeId};
 
-/// Clear of the edges of what shows, and of what it's opened over.
+/// Clear of the edges of the visible area, and of the anchor it's opened over.
 const MARGIN: i32 = theme::SPACE_S;
 const GAP: i32 = theme::SPACE_L;
 /// A list is at least this wide, so that a short one is still easy to hit.
@@ -23,8 +23,8 @@ pub(super) struct OpenMenu {
     pressed: Option<usize>,
     /// Labels from the left, as in a list, rather than centred.
     left: bool,
-    /// What it was opened for, where the app was shifted to then, and what showed: to place
-    /// it again when the keyboard comes or goes.
+    /// The request it was opened for, where the app was shifted to then, and the visible
+    /// area then: to place it again when the keyboard comes or goes.
     request: MenuRequest,
     shift: i32,
     visible: Rect,
@@ -74,7 +74,7 @@ impl OpenMenu {
         OpenMenu { owner: request.owner, lets_through: !list, finger: None, area, items, pressed: None, left: list, request, shift, visible }
     }
 
-    /// The same menu, placed for what shows now and where the app is shifted to now; whether
+    /// The same menu, placed for the visible area now and where the app is shifted to now; whether
     /// that moved it.
     pub fn place_again(&mut self, fonts: &mut Fonts, visible: Rect, shift: i32) -> bool {
         if visible == self.visible && shift == self.shift {
@@ -100,7 +100,7 @@ impl OpenMenu {
         self.items.iter().position(|(_, _, r)| r.contains(at))
     }
 
-    /// Shows this item pressed: returns what has to be shown again, if that's a change.
+    /// Shows this item pressed: returns the area to show again, if that's a change.
     pub fn press(&mut self, item: Option<usize>) -> Option<Rect> {
         (self.pressed != item).then(|| {
             self.pressed = item;

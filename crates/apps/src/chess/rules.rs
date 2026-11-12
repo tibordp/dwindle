@@ -390,7 +390,7 @@ impl Position {
         self.at(m.to).is_some() || (self.at(m.from).is_some_and(|p| p.kind == Kind::Pawn) && file(m.from) != file(m.to))
     }
 
-    /// What counts for repetition: the pieces, whose move it is, castling rights, and where
+    /// The position's key for repetition: the pieces, whose move it is, castling rights, and where
     /// en passant is possible, if a pawn is there to take.
     pub fn key(&self) -> u64 {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;

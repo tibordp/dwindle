@@ -1,7 +1,7 @@
 //! A tray: a panel along the bottom of the screen, over the rest, as the on-screen keyboard
-//! is, for something that goes with what's on the screen, such as a folder's apps. A tray is
-//! as tall as what's in it, on paper with a line along its top. While a tray is up, nothing
-//! behind it answers, and a tap anywhere else sends what [`Tray::on_dismiss`] says, for the
+//! is, for something that goes with the screen's content, such as a folder's apps. A tray is
+//! as tall as its content, on paper with a line along its top. While a tray is up, nothing
+//! behind it answers, and a tap anywhere else sends the message [`Tray::on_dismiss`] gives, for the
 //! app to put the tray away by. Like a dialog, a tray belongs to the app: `tray` goes at the
 //! root of a view, and the app's state says whether there's one up.
 
@@ -57,7 +57,7 @@ impl<M: Clone + Send + 'static> Widget<M> for Tray<M> {
             return forward(&self.children, tree, cx, event);
         };
         match (cx.target(), event) {
-            // A finger that went down before the tray came up: it's over for whatever it was
+            // A finger that went down before the tray came up: it's over for the control it was
             // holding, which mustn't fire.
             (Some(t), Event::Touch(touch)) if tree.children[0].contains(t) => match touch.phase {
                 TouchPhase::Up => forward(&self.children, tree, cx, &Event::Cancel(touch.finger)),
@@ -81,7 +81,7 @@ impl<M: Clone + Send + 'static> Widget<M> for Tray<M> {
     }
 }
 
-/// What a tray's contents are drawn in: paper, with room round them and a line along the top.
+/// The frame a tray's contents are drawn in: paper, with room round them and a line along the top.
 struct Frame<M> {
     child: [Element<M>; 1],
 }

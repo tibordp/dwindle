@@ -3,14 +3,14 @@
 dwindle runs on a kernel of its own: Amazon's source for this Kindle, which they publish,
 with a short series of patches and a few changes to their config, booted from theirs by kexec.
 Everything it loads is built with it, from the same tree. Amazon's own kernel stays where it
-is, and is what recovery runs on, so three modules of ours are built for it as well.
+is, and is the kernel recovery runs on, so three modules of ours are built for it as well.
 
-What differs from stock is all in this directory, and nowhere else:
+Every difference from stock is in this directory, and nowhere else:
 
 | File | |
 |---|---|
 | `config-3.0.35-lab126` | Amazon's config, from `/proc/config.gz` on their kernel |
-| `kernel.config` | what ours changes in it, with why |
+| `kernel.config` | our changes to it, with the reasons |
 | `patches/series` | the patches to Amazon's source, in order; each says what, why and from where |
 | `dwindle_buffer.c` | a module of ours: memory for an app and PID 1 to share |
 | `dwindle_kexec.c` | a module of ours: kexec, which Amazon's kernel was built without |
@@ -20,7 +20,7 @@ What differs from stock is all in this directory, and nowhere else:
 | `Dockerfile` | the toolchain: Ubuntu 16.04's GCC 4.9, as stock used 4.9.1 |
 
 Amazon's source isn't in this repository: it's 331 MB. `kernel/` is ignored by git, and
-holds it and what's built.
+holds it and the build output.
 
 ## Building
 
@@ -45,7 +45,7 @@ modules/build.sh
 ```
 
 Both unpack the kernel into the Docker volume `dwindle-kernel`, each into a tree of its own,
-as a Mac's filesystem can't hold it. What's built is in `kernel/out`, laid out as it goes on
+as a Mac's filesystem can't hold it. The build output is in `kernel/out`, laid out as it goes on
 the Kindle's root:
 
 | In `kernel/out` | From | |
@@ -76,7 +76,7 @@ modules/build.sh
 scripts/kindle.sh update
 ```
 
-Nothing from `kernel/out` goes on the root, and `clean` removes what earlier builds put there:
+Nothing from `kernel/out` goes on the root, and `clean` removes the files earlier builds put there:
 `/boot/zImage` and `/boot/zImage.prev`, `/lib/modules/3.0.35-dwindle`, and ours in
 `/lib/modules/3.0.35-lab126/extra`.
 Built with `--no-default-features --features full` instead, for the tests or to try something
@@ -125,7 +125,7 @@ use a file through `Buffer::in_file`.
 
 The kernel has no kexec (`# CONFIG_KEXEC is not set`), but nothing kexec needs is missing from
 it, so a module can do it. It's `arch/arm/kernel/machine_kexec.c` and `relocate_kernel.S` from
-the same tree, the latter built as it is, with what isn't exported found through
+the same tree, the latter built as it is, with the symbols that aren't exported found through
 `kallsyms_lookup_name`: `setup_mm_for_reboot`, `cpu_v7_proc_fin`, `cpu_v7_reset` and
 `kernel_restart_prepare`. The CPU is single-core, so there are no others to stop.
 
@@ -135,7 +135,7 @@ indirection list `relocate_kernel.S` reads. `EXEC` shuts devices down as a reboo
 and turns off the caches, L2 included, and jumps. It doesn't come back.
 
 The ATAGs are made again in the module, as `CONFIG_ATAGS_PROC` is off and nothing kept them:
-memory, the command line, and what the bootloader told this kernel, which Lab126 exports
+memory, the command line, and the values the bootloader gave this kernel, which Lab126 exports
 (`system_serial16`, `system_rev16`, the MAC and its secret, the Bluetooth MAC, `system_bootmode`
 and `system_postmode`, `system_post`, `ddr_mfgid`), along with `system_rev` and the serial.
 
@@ -161,7 +161,7 @@ Docker volume: Amazon's tarball, the patches of `patches/series`, and Amazon's c
 <commit> <ID>`, the commit being dwindle's, `-dirty` if the tree had changes, and the ID made
 up for each build, which `kernel/out/build-id` has too. `/proc/version` says `dwindle@kindle`.
 
-### What's changed in the config
+### Changes to the config
 
 `kernel.config` has the changes and their reasons, in these groups:
 
@@ -173,18 +173,18 @@ up for each build, which `kernel/out/build-id` has too. `/proc/version` says `dw
 | Safer defaults | ext3 mounts `data=ordered` unless told otherwise |
 | Finding out what went wrong | `user_debug=`; a `power/async` file per device |
 | Modules stock doesn't have | GadgetFS |
-| Only what's used | modules for what dwindle loads and unloads itself; TUN and FUSE built in; none of what's for other Kindles on the board, the 3G modem, or looking into hardware |
+| Only the drivers in use | modules for the drivers dwindle loads and unloads itself; TUN and FUSE built in; none of the drivers for other Kindles on the board, the 3G modem, or looking into hardware |
 | Firmware in the kernel | only `firmware/`: NXP's SDMA firmware 3.6 from linux-firmware, in place of Amazon's two blobs |
 
 A chroot isn't a container, so there's nothing that limits or isolates: no PID, user, IPC or
 network namespaces, and no controllers for memory, the scheduler or devices.
 
 Each build leaves `kernel/out/kernel.config.diff`: every option that came out different from
-Amazon's, 37 of them, as `option: Amazon's -> ours`, so that what `oldconfig` made of
-`kernel.config` can be seen. Five lines there aren't from `kernel.config`. Four went with what
-they belong to: `PPP_ASYNC` and `SLHC` with PPP, `USB_SERIAL_OPTION` and `USB_SERIAL_WWAN` with
-USB serial. The fifth is `CONFIG_FB_MXC_EINK_REAGL: m -> n`, as Amazon left that code out of
-what they publish, and its option with it.
+Amazon's, 37 of them, as `option: Amazon's -> ours`, so that `oldconfig`'s handling of
+`kernel.config` can be seen. Five lines there aren't from `kernel.config`. Four went with the
+options they belong to: `PPP_ASYNC` and `SLHC` with PPP, `USB_SERIAL_OPTION` and
+`USB_SERIAL_WWAN` with USB serial. The fifth is `CONFIG_FB_MXC_EINK_REAGL: m -> n`, as Amazon left that code out of
+the source they publish, and its option with it.
 
 ### Firmware in the kernel
 
@@ -199,10 +199,10 @@ may be passed on unmodified: it keeps the layout of the script table Amazon's dr
 and adds to its end. Nothing here uses an SDMA channel while running; the only driver that
 could ask for one is the serial port's.
 
-### What's changed in the source
+### Changes to the source
 
 `patches/series` lists the patches in the order they're applied, and each says at its top
-what it does, why, and where it's from. The tree stays between builds with a copy of what was
+what it does, why, and where it's from. The tree stays between builds with a copy of the patches
 applied to it, so a series that's changed is taken off again first.
 
 | Patch | |
@@ -219,7 +219,7 @@ applied to it, so a series that's changed is taken off again first.
 | `0008-uart-rts-interrupt` | the serial console's RTS interrupt off |
 | `0009-pmic-wake-outside-spinlock` | the PMIC's interrupts can be set to wake without sleeping under a spinlock |
 
-**What stock doesn't have.** `0002` gives `setns()` the mount namespace: 3.0 has the syscall
+**Features stock doesn't have.** `0002` gives `setns()` the mount namespace: 3.0 has the syscall
 and `/proc/PID/ns`, but only for the net, UTS and IPC namespaces, of which the config has only
 UTS. With it, a process can be started in another's mount namespace, through
 `/proc/PID/ns/mnt`, rather than forked from one already there. On dwindle-black, a namespace
@@ -234,24 +234,24 @@ glibc runs on 3.0. Nothing upstream has this.
 `0010` lets a chroot's image on the store be made in a second rather than minutes. FAT has no
 holes in files, so making one big writes every byte of it, which wears the eMMC for zeros
 ext3 never reads. With the patch, `fallocate(fd, FALLOC_FL_NO_HIDE_STALE, 0, len)` on an empty
-file on FAT gives the file its clusters and its size, and the file reads as whatever the
-clusters last held. `FALLOC_FL_NO_HIDE_STALE` is mainline's reserved value 0x04, kept for
+file on FAT gives the file its clusters and its size, and the file reads as the clusters'
+last contents. `FALLOC_FL_NO_HIDE_STALE` is mainline's reserved value 0x04, kept for
 out-of-tree patches that do this on other filesystems; it never went upstream, as anyone could
 read deleted files with it. Here the flag takes `CAP_SYS_ADMIN`, works only on an empty file, and
 only alone. Amazon's kernel says `EOPNOTSUPP`, and dwindle then writes every block.
 
 **To look like the kernels software expects.**
 
-- `0004` takes out what Amazon added to `/proc/meminfo`: lines that aren't `Key: number`,
+- `0004` takes out Amazon's additions to `/proc/meminfo`: lines that aren't `Key: number`,
   which break parsers of it (rustup's, psutil's), after a walk over every page of memory on
-  each read. In their place is `MemAvailable`: free memory, and what of the page cache and
-  reclaimable slab can be had back, short of the low watermarks.
+  each read. In their place is `MemAvailable`: free memory, and the part of the page cache
+  and reclaimable slab that can be had back, short of the low watermarks.
 - `0005` adds `getrandom()` as syscall 384, with 5.6's `GRND_INSECURE`. It waits only until
   the input pool has first been credited 128 bits, which dwindle's seed sees to early in a
   boot. 376 to 383, the syscalls in between, say `ENOSYS`. Without it, crypto libraries fall
   back to `/dev/urandom`, and some (AWS-LC, in rustup) check the entropy estimate first and
   wait while it's low.
-- `0006` stops what's drawn from the input pool from spending its entropy estimate. On 3.0,
+- `0006` stops extraction from the input pool from spending its entropy estimate. On 3.0,
   which mixes in few interrupts, every read of `/dev/urandom` lowered it, so `/dev/random`
   blocked and the estimate looked low to anything that asked (`RNDGETENTCNT`). The output
   pools still run down, so they go on reseeding from the input pool.
@@ -264,7 +264,7 @@ only alone. Amazon's kernel says `EOPNOTSUPP`, and dwindle then writes every blo
 - `0008`: the serial driver enabled the RTS line's interrupt for every port. The console's has
   no such line in its platform data, and with nothing soldered on its pin floats: IRQ 58 fired
   about 60 times a second with the Kindle idle, three times the timer's 21, with no byte
-  received. With the patch it fires only for what's written to the console.
+  received. With the patch it fires only for writes to the console.
 - `0009`: asking the PMIC's critical-battery interrupt to wake the system made Amazon's
   driver take a mutex and write over I2C with a spinlock held (`BUG: scheduling while
   atomic`), which stock never met, as Wario's board leaves the charger's wakeup off. Both of
@@ -280,17 +280,17 @@ unloads some, itself:
 
 | | |
 |---|---|
-| USB | `fsl_otg_arc`, `ehci-hcd`, `arcotg_udc`, and one gadget at a time: `g_ether`, `g_serial`, `g_file_storage` or `gadgetfs-replies`. Changing what the port is means unloading one gadget and loading another, which 3.0 can only do with modules, and the stack is unloaded for a sleep with USB power and before a kexec |
+| USB | `fsl_otg_arc`, `ehci-hcd`, `arcotg_udc`, and one gadget at a time: `g_ether`, `g_serial`, `g_file_storage` or `gadgetfs-replies`. Changing the port's mode means unloading one gadget and loading another, which 3.0 can only do with modules, and the stack is unloaded for a sleep with USB power and before a kexec |
 | Wi-Fi | `cfg80211`, `ath6kl_sdio`, and `ath`, which nothing loads: the build only goes into `ath/` through it. dwindle hands the driver its firmware from `/opt/ar6k`, and a driver built into the kernel would ask for firmware before dwindle is there to answer |
 | The panel | `mxc_epdc_fb`, likewise, for its waveform |
 | Touch | `cyttsp4_i2c`, `cyttsp4_core`, `cyttsp4_mt_b`: touch takes the better part of a second to start, and as modules, that happens once USB, the way back in, is up |
 | Ours | `dwindle_buffer` and `dwindle_kexec` |
 
-What's always there and costs nothing is built in instead: TUN and FUSE. The rest of what
-Amazon's config builds as modules is for other Kindles on the same board, Wario (the Voyage's
+Drivers that are always there and cost nothing are built in instead: TUN and FUSE. The other
+modules Amazon's config builds are for other Kindles on the same board, Wario (the Voyage's
 light and proximity sensors, pressure buttons and haptics, another touchscreen), for the 3G
 models' modem (`mwan`, USB serial, PPP), or for looking into hardware (Cypress's touch tools,
-i.MX28's performance monitor, crypto's self-tests), and isn't built. Built from the same
+i.MX28's performance monitor, crypto's self-tests), and aren't built. Built from the same
 tree, the modules stock has too come out with the same imported and exported symbols as
 stock's, but for the panel's driver.
 
@@ -323,8 +323,8 @@ For a boot with more on it, the shell's `kexec built-in` takes a whole command l
   `write /sys/power/device_suspend_time_threshold 20000` logs those that take over 20 ms.
 
 **A kernel panic's text is kept**, by Lab126's own log buffer: the log is at a fixed place
-in memory (`log_pos_goal=0x8fff0000`), and each kernel that boots copies what was there to
-`/proc/printkbuf` first. A panic reboots after 10 s, and the boot that follows is Amazon's
+in memory (`log_pos_goal=0x8fff0000`), and each kernel that boots copies the log it finds there
+to `/proc/printkbuf` first. A panic reboots after 10 s, and the boot that follows is Amazon's
 kernel into recovery, where `cat /proc/printkbuf` has the panic and its backtrace until the
 next reboot. On our kernel that file has Amazon's kernel's few seconds before the kexec. The
 buffer is 32 KB, which both kernels have to agree on, so `CONFIG_LOG_BUF_SHIFT` stays as it is.
@@ -337,13 +337,13 @@ for inlined copies, and whose addresses differ by Amazon's initramfs
 same to the bit, as theirs was built with GCC 4.9.1 and this with Ubuntu's 4.9.3.
 
 One built with no initramfs at all skips Amazon's `recovery-util` too: the kernel mounts p1
-itself and runs what `init=` says. dwindle needs nothing from it, as it loads the panel's
+itself and runs the program `init=` names. dwindle needs nothing from it, as it loads the panel's
 modules and serves the panel's waveform itself, read from where the initramfs reads it, the
 FAT filesystem before p1. From `kexec` to
 dwindle answering over SSH took 7 to 9 s like that, with Wi-Fi up 5 s into the new kernel,
 where a reboot through U-Boot took 21 s, with Wi-Fi up at 11 s.
 
-### What was measured, 2026-11-10
+### Measurements, 2026-11-10
 
 On dwindle.local, with all of the above: Wi-Fi joined and up 7 s into the kernel, USB
 networking, a chroot started and joined, a full refresh of the panel in 668 ms as before, and
@@ -368,7 +368,7 @@ work out what to answer when asked, only say up front, which suits HID. OUT requ
 to userspace as usual. The comment at the top of the patch has the table's format.
 
 It also disables a gadget's endpoints when the computer goes away. When the cable's
-pulled, `arcotg_udc` doesn't end what's queued: it waits up to 15 s for the gadget to
+pulled, `arcotg_udc` doesn't end the queued requests: it waits up to 15 s for the gadget to
 disable its endpoints, as stock's gadgets do, and then stops the controller. GadgetFS
 leaves that to userspace, so a write waiting on a report stayed stuck, and closing the
 device during those 15 s turned the controller's clock off under that wait, which then

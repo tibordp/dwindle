@@ -1,12 +1,12 @@
-//! `dwindle:clock`: the time. Reading it takes no asking; what it's called here does, as
-//! the time zone is the system's.
+//! `dwindle:clock`: the time. Reading it takes no asking; the local time zone's name does,
+//! as the time zone is the system's.
 
 use std::time::Duration;
 
 use crate::client::client;
 
 pub const NAME: &str = "dwindle:clock@0.1";
-/// `(unix time) -> (offset from UTC in seconds, what the zone's called then)`, at once.
+/// `(unix time) -> (offset from UTC in seconds, the zone's name then)`, at once.
 pub const ZONE_AT: u16 = 0;
 
 fn clock(id: libc::clockid_t) -> Duration {
@@ -111,7 +111,7 @@ pub fn days_in_month(year: i32, month: u32) -> u32 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Local {
     pub civil: Civil,
-    /// What the time zone is called then: `CET`, `UTC`.
+    /// The time zone's name then: `CET`, `UTC`.
     pub zone: String,
 }
 

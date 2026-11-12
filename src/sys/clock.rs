@@ -1,6 +1,6 @@
 //! Wall-clock time. The kernel sets the system clock from `rtc0` (the PMIC's
 //! RTC) at boot; [`set`] updates both. Those and the log are UTC; [`local`] is
-//! what's shown.
+//! the time shown on screen.
 
 use std::fs::File;
 use std::io;
@@ -33,8 +33,8 @@ pub fn format(t: i64) -> String {
     format!("{} UTC", Civil::from_unix(t))
 }
 
-/// The offset from UTC in seconds at Unix time `t` in the time zone set, and what it's
-/// called then.
+/// The offset from UTC in seconds at Unix time `t` in the time zone set, and the zone's
+/// name then.
 pub fn zone_at(t: i64) -> (i32, String) {
     #[cfg(feature = "timezones")]
     return super::timezone::at(t);

@@ -1,4 +1,4 @@
-//! Notes: each is a text file, listed by its first line. What's typed is saved a
+//! Notes: each is a text file, listed by its first line. The typed text is saved a
 //! moment later, and when the app goes to the back.
 
 use std::path::{Path, PathBuf};
@@ -91,7 +91,7 @@ impl State {
         self.list = notes_in(&system::data_dir());
     }
 
-    /// Saves what's open, off the app's thread.
+    /// Saves the open note, off the app's thread.
     fn save(&mut self) -> Task<Msg> {
         let Some(path) = self.open.clone().filter(|_| self.unsaved) else { return Task::none() };
         self.unsaved = false;

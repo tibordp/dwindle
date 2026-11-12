@@ -96,7 +96,7 @@ impl Rect {
         Rect { x: self.x + d, y: self.y + d, w: self.w - 2 * d, h: self.h - 2 * d }
     }
 
-    /// What is left of this one with `hole` cut out: up to four pieces.
+    /// The parts of this one outside `hole`: up to four pieces.
     pub fn subtract(&self, hole: &Rect) -> Vec<Rect> {
         let cut = self.intersect(hole);
         if cut.is_empty() {

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Makes a release: sets the workspace's version, commits that, and tags the commit
-# vVERSION. Pushing the tag is what builds the release on GitHub (.github/workflows/release.yml).
+# vVERSION. Pushing the tag builds the release on GitHub (.github/workflows/release.yml).
 #
 #   scripts/release.sh            the next version: this month's first, YEAR.MONTH.0, or the
 #                                 one after this month's last tag

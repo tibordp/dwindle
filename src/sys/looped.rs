@@ -38,8 +38,8 @@ fn ioctl(file: &File, request: libc::c_ulong, argument: libc::c_ulong) -> io::Re
 }
 
 /// Points `device` at `backing`, from `offset` for `size_limit` bytes (0 for the rest), and
-/// returns it open. It's read-only if `backing` was opened so. `name` is what
-/// `/sys/block/loopN/loop/backing_file` says, cut to 63 bytes.
+/// returns it open. It's read-only if `backing` was opened so. `name` is the path
+/// `/sys/block/loopN/loop/backing_file` shows, cut to 63 bytes.
 pub fn attach(device: &str, backing: &File, offset: u64, size_limit: u64, flags: u32, name: &str) -> io::Result<File> {
     let looped = File::options().read(true).write(true).open(device)?;
     ioctl(&looped, SET_FD, backing.as_raw_fd() as libc::c_ulong)?;
@@ -53,7 +53,7 @@ pub fn attach(device: &str, backing: &File, offset: u64, size_limit: u64, flags:
     Ok(looped)
 }
 
-/// Lets go of what `device` points at.
+/// Lets go of the file `device` points at.
 pub fn detach(device: &str) -> io::Result<()> {
     ioctl(&File::open(device)?, CLR_FD, 0)
 }

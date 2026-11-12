@@ -7,7 +7,7 @@ use crate::text::{Span, TextLayout, TextStyle};
 use crate::theme;
 use crate::widget::{Constraints, Event, EventCx, LayoutCx, PaintCx, Size, Status, Tree, Widget, for_me};
 
-/// Which one is chosen belongs to the app, which puts what goes with it in a
+/// The chosen tab belongs to the app, which puts its content in a
 /// [`page`](super::page) of its own: that makes each change one full refresh. So it acts as
 /// the finger comes down and doesn't show a press first, which would only hold that up.
 pub struct Tabs<M> {
@@ -113,8 +113,8 @@ mod tests {
     use super::*;
     use crate::runtime::Ui;
 
-    /// What's chosen by a tap at `x` with the second of four chosen, and what went to the
-    /// panel for it.
+    /// The number of updates sent to the panel for a tap at `x`, with the second of four
+    /// chosen, and the tab the tap chooses.
     fn tapped(x: i32) -> (usize, Vec<u8>) {
         let bar = tabs(["A", "B", "C", "D"], 1).on_select(|i| i as u8);
         let mut ui = Ui::new(bar.into(), 400, 96);

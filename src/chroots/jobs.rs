@@ -1,5 +1,5 @@
-//! What takes a while to do to a chroot, done here as a job, whoever asked: making one, with
-//! what goes in it, and exporting one. Each says how far it's got, and a [`Change::Chroots`]
+//! The slow work on a chroot, done here as a job, whoever asked: making one, with its
+//! contents, and exporting one. Each says how far it's got, and a [`Change::Chroots`]
 //! notice tells whoever's watching when that's moved on, a second apart at most. One that
 //! fails is kept, saying why, until it's dismissed.
 
@@ -30,7 +30,7 @@ const TELL_EVERY: Duration = Duration::from_secs(1);
 const ALPINE: &str = "https://dl-cdn.alpinelinux.org/alpine";
 const ALPINE_FLAVOUR: &str = "alpine-minirootfs";
 
-/// What's being done, and what's failed.
+/// The jobs running, and the ones that failed.
 pub fn all() -> Vec<Job> {
     JOBS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
@@ -86,7 +86,7 @@ fn finish(name: &str, result: Result<(), String>) {
     changes::notify(Change::Chroots);
 }
 
-/// What a user in a chroot can be called, as `adduser` has it.
+/// Whether `user` is a name a user in a chroot can have, as `adduser` has it.
 fn valid_user(user: &str) -> bool {
     let mut bytes = user.bytes();
     bytes.next().is_some_and(|b| b.is_ascii_lowercase() || b == b'_')
@@ -94,8 +94,8 @@ fn valid_user(user: &str) -> bool {
         && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
-/// Makes `new`: its image, then what goes in it, then its user. What's wrong with it that can
-/// be told at once is; the rest goes on as a job, and if it fails, what was made is removed.
+/// Makes `new`: its image, then its contents, then its user. Errors that can be found at once
+/// are returned; the rest goes on as a job, and if it fails, the parts made are removed.
 pub fn create(new: New) -> io::Result<()> {
     super::available()?;
     if !super::valid_name(&new.name) {
@@ -133,7 +133,7 @@ pub fn create(new: New) -> io::Result<()> {
     Ok(())
 }
 
-/// Takes away what a failed [`create`] made: the chroot, and its image.
+/// Takes away the parts a failed [`create`] made: the chroot, and its image.
 fn undo(name: &str) {
     let Some(chroot) = super::get(name) else { return };
     let _ = super::stop(name);
@@ -219,7 +219,7 @@ fn latest(yaml: &str) -> Option<Release> {
     Some(Release { version: get("version")?, file: get("file")?, size: get("size")?.parse().ok()?, sha256: get("sha256")?.to_ascii_lowercase() })
 }
 
-/// What's downloaded, kept, telling how much there is as it comes.
+/// A download, kept, telling how much there is as it comes.
 struct Counted {
     name: String,
     bytes: Vec<u8>,
@@ -242,13 +242,13 @@ impl tokio::io::AsyncWrite for Counted {
     }
 }
 
-/// What an archive to unpack is.
+/// An archive to unpack.
 enum Feed {
     Bytes(Vec<u8>),
     File(tokio::fs::File),
 }
 
-/// What the helper's to do, as [`What`] but its own, to take to another thread.
+/// The helper's task, as [`What`] but its own, to take to another thread.
 enum Task {
     Run(Vec<String>),
     Unpack,
@@ -279,7 +279,7 @@ impl Helper {
         Ok(Helper { running, errors: pipe::Receiver::from_owned_fd(OwnedFd::from(errors))? })
     }
 
-    /// Once it's ended: what it said on its way, if it failed.
+    /// Once it's ended: its error output, if it failed.
     async fn ended(mut self, doing: &str) -> io::Result<()> {
         let mut said = Vec::new();
         let _ = self.errors.read_to_end(&mut said).await;
@@ -331,7 +331,7 @@ async fn unpack(name: &str, total: u64, feed: Feed) -> io::Result<()> {
     fed
 }
 
-/// What `name` is, from its `os-release`, kept for its card before it's ever run. It's only
+/// The system in `name`, from its `os-release`, kept for its card before it's ever run. It's only
 /// for showing, so not finding out is no failure.
 async fn learn_system(name: &str) {
     let found: io::Result<Option<String>> = async {

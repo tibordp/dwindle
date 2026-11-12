@@ -7,7 +7,7 @@
 //! answering on either with A and AAAA records alike: an asker on one is as likely to want
 //! the other.
 //!
-//! It also answers for whatever's [`advertise`]d, as DNS-SD has it (RFC 6763).
+//! It also answers for the services [`advertise`]d, as DNS-SD has it (RFC 6763).
 //!
 //! There's no probing for a name someone else on the network has.
 
@@ -36,7 +36,7 @@ const TYPE_NSEC: u16 = 47;
 const TYPE_ANY: u16 = 255;
 const CLASS_IN: u16 = 1;
 /// In a question, that a unicast answer will do; in an answer, that this
-/// record replaces what the asker has cached.
+/// record replaces the asker's cached ones.
 const TOP_BIT: u16 = 0x8000;
 const FLAGS_ANSWER: u16 = 0x8400;
 /// How long a record may be kept, in seconds, as the RFC suggests for one
@@ -51,7 +51,7 @@ const SERVICES_NAME: &str = "_services._dns-sd._udp.local";
 /// Something on offer, on this host.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Service {
-    /// What it's called, as people see it. A dot in this wouldn't survive.
+    /// Its name, as people see it. A dot in this wouldn't survive.
     pub instance: String,
     /// Like `_ipp._tcp`.
     pub kind: &'static str,
@@ -68,7 +68,7 @@ fn services() -> Vec<Service> {
     SERVICES.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// Offers this until what's returned goes away.
+/// Offers this until the returned [`Advertised`] goes away.
 pub fn advertise(service: Service) -> Advertised {
     SERVICES.lock().unwrap_or_else(|e| e.into_inner()).push(service.clone());
     changes::notify(Change::Services);
@@ -116,7 +116,7 @@ impl std::fmt::Display for Addresses {
     }
 }
 
-/// What a responder depends on; it starts again when this changes.
+/// The state a responder depends on; it starts again when this changes.
 #[derive(Clone, PartialEq)]
 pub struct State {
     addresses: Addresses,
@@ -127,7 +127,7 @@ pub struct State {
     services: Vec<Service>,
 }
 
-/// What a responder on `ifname` would answer with, if it has an address of either kind.
+/// The state a responder on `ifname` would answer from, if it has an address of either kind.
 pub fn state(ifname: &str) -> Option<State> {
     let addresses = Addresses { v4: net::address(ifname), v6: net::ipv6_addresses(ifname).unwrap_or_default() };
     (addresses.v4.is_some() || !addresses.v6.is_empty())
@@ -181,7 +181,7 @@ fn open(ifname: &str, ip: Ipv4Addr) -> std::io::Result<UdpSocket> {
     UdpSocket::from_std(socket.into())
 }
 
-/// Announces the name and what's on offer, as an address changing or the name itself
+/// Announces the name and the services on offer, as an address changing or the name itself
 /// needs, then answers questions, on IPv4, IPv6 or both, each on the one it came in on.
 async fn answer(v4: Option<&UdpSocket>, v6: Option<&UdpSocket>, interface: u32, state: &State) -> std::io::Result<()> {
     let groups = [
@@ -336,8 +336,8 @@ fn announcement(state: &State) -> Vec<u8> {
     message(count, 0, &records)
 }
 
-/// What a question about `name` gets from what's on offer: answers, and what the asker
-/// will want next, each with how many records.
+/// The records a question about `name` gets from the services on offer: answers, and the
+/// records the asker will want next, each with how many records.
 #[derive(Default)]
 struct ServiceAnswers {
     answers: Vec<u8>,
@@ -380,7 +380,7 @@ impl ServiceAnswers {
     }
 }
 
-/// What this host has on offer that answers `name` (in lower case, with dots) asked as
+/// The services this host has on offer that answer `name` (in lower case, with dots) asked as
 /// `kind`, as its responder would say it to mDNS proper; for the stub resolver, whose
 /// questions its responder doesn't answer.
 pub fn own_services(name: &str, kind: u16) -> Option<Vec<u8>> {
@@ -394,7 +394,7 @@ pub fn own_services(name: &str, kind: u16) -> Option<Vec<u8>> {
     (found.answered > 0).then(|| message(found.answered, found.extras, &[found.answers, found.extra].concat()))
 }
 
-/// A message saying what the name's addresses are, of the kind asked for, with those of the
+/// A message with the name's addresses, of the kind asked for, with those of the
 /// other kind after them: an asker for one tends to want the other next.
 fn address_records(hostname: &str, addresses: &Addresses, kind: u16) -> Vec<u8> {
     let asked = match kind {
@@ -428,7 +428,7 @@ fn only_record(hostname: &str, addresses: &Addresses) -> Vec<u8> {
     out
 }
 
-/// The answer to a message, if it's a question about this name or what's on offer. `port`
+/// The answer to a message, if it's a question about this name or the services on offer. `port`
 /// is where it came from: an asker not on the mDNS port is an ordinary DNS client or a
 /// one-shot query, which gets its question echoed and is answered directly.
 fn respond(packet: &[u8], hostname: &str, addresses: &Addresses, services: &[Service], port: u16) -> Option<Reply> {

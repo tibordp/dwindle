@@ -55,7 +55,7 @@ pub trait Any {}
 impl<T> Any for T {}
 
 into_element!(Any: Text, FitText, Space, Rule, Sketchpad, Chart, IconView, ImageView, Checkbox<M>, Flex<M>, Expand<M>, Grid<M>, Scroll<M>, Modal<M>, Meter, Corner<M>, Panel<M>, Card<M>, Trackpad<M>, Tail, Facts<M>);
-/// What a widget holding a message to send needs of it.
+/// The bounds a widget holding a message to send needs of it.
 pub trait Message: Clone + Send {}
 impl<T: Clone + Send> Message for T {}
 

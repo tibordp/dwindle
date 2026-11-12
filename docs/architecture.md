@@ -1,17 +1,17 @@
 # How dwindle fits together
 
 dwindle replaces everything Amazon runs on a Kindle Paperwhite 3 after the bootloader: the
-main build boots a kernel of its own, built from Amazon's source. This is the whole of it, from the bootloader to a finger on the screen: what the parts are,
-what each is responsible for, and how they talk. For the detail of a part, follow the
+main build boots a kernel of its own, built from Amazon's source. This is the whole of it, from the bootloader to a finger on the screen: the parts,
+each one's responsibilities, and how they talk. For the detail of a part, follow the
 links; the other documents go deeper and this one doesn't repeat them:
 
 - [ui.md](ui.md): the compositor, the toolkit and why they're the way they are.
 - [filesystem.md](filesystem.md): every path touched, partition by partition.
-- [recovery.md](recovery.md): the recovery build and what runs before us.
+- [recovery.md](recovery.md): the recovery build and Amazon's code that runs before us.
 - [../modules/README.md](../modules/README.md): building our kernel and our modules from Amazon's source.
 - [releasing.md](releasing.md): versions, releases and CI.
 
-These describe what exists. What doesn't yet is in [../TODO.md](../TODO.md).
+These describe the parts that exist. Plans not built yet are in [../TODO.md](../TODO.md).
 
 ## The machine
 
@@ -32,7 +32,7 @@ Three things about this hardware shape everything:
   spent suspended to RAM, so nothing may keep the system up without saying so, and timers
   have to be able to wake it.
 - **There's no safety net but a reboot.** With no serial port soldered on, the way back
-  from anything has to work with no help from what's broken.
+  from anything has to work with no help from the broken part.
 
 ## The whole thing on one page
 
@@ -76,25 +76,25 @@ started again, as `/proc/self/exe app NAME …`, and there's no shell, no libc u
 nothing of Amazon's above the kernel at runtime, other than the modules and firmware it
 loads.
 
-## What holds it together
+## Principles
 
 These are the decisions the rest follows from. Change one knowingly.
 
-- **Everything is declared in one place.** What runs is the table in `main.rs`, what's on
-  screen is the table in `apps/mod.rs`, and what can be set is the table in `settings/keys.rs`.
+- **Everything is declared in one place.** The services are the table in `main.rs`, the
+  apps are the table in `apps/mod.rs`, and the settings are the table in `settings/keys.rs`.
   Ordering, retries, sleep behaviour, permissions and defaults live in those tables, not
-  scattered through what they describe.
+  scattered through the code they describe.
 - **Decisions are pure and the hardware is behind a trait.** The power controller's `Core`
   and the UI's `Compositor` take time as an argument and touch nothing, so they run on a
   fake clock in tests. Threads, devices and syscalls are a thin layer around them.
-- **What's held lasts as long as a value.** A hold, a timer, a call, a listening service, a
+- **Resources last as long as a value.** A hold, a timer, a call, a listening service, a
   borrowed USB port: each ends when something's dropped. Nothing has to remember to clean
   up, and a dead process can't leave anything behind.
-- **Say what you need, not what to do.** Services and apps state needs (stay awake, keep the
-  light on, this region changed in this way). One place decides what that adds up to.
-- **What changed goes out as a notice, and you look again.** A notice says what kind of
+- **Needs, not instructions.** Services and apps state needs (stay awake, keep the
+  light on, this region changed in this way). One place adds them up and decides.
+- **A change goes out as a notice, and you look again.** A notice says what kind of
   thing changed, not how, so nobody can miss a step by falling behind.
-- **Build time decides what's there.** Recovery is the same source without some Cargo
+- **Build time decides the features.** Recovery is the same source without some Cargo
   features, not a runtime mode, so code that takes something for granted doesn't compile.
 - **Getting back takes only a reboot.** Booting a slot lasts one boot, so whatever goes
   wrong, the next boot is recovery unless something deliberately said otherwise.
@@ -121,8 +121,8 @@ a standard `/proc/meminfo` with `MemAvailable`, `getrandom()`, an entropy estima
 reading doesn't spend, and a few fixes to Amazon's code (`modules/kernel.config` and
 `modules/patches/series`), and no initramfs. Its release is `3.0.35-dwindle`, and every module
 it loads is built with it, Wi-Fi's and the panel's included: none of Amazon's, which it would
-refuse. Only what dwindle loads is built as a module, with TUN and FUSE built in and none of
-what's for other Kindles on the board, and the only firmware built in is NXP's for the SDMA
+refuse. Only the drivers dwindle loads are built as modules, with TUN and FUSE built in and none
+of the drivers for other Kindles on the board, and the only firmware built in is NXP's for the SDMA
 controller, from linux-firmware (`modules/firmware/WHENCE`). The kernel and its modules are
 built into main (the `kernel` feature), and so are ours for Amazon's kernel: on our kernel,
 modules come from the binary and nowhere else, and on another build of ours, none load, as
@@ -149,12 +149,12 @@ Reboot and Power off on the screen arm first, as does `scripts/kindle.sh update`
 plain `reboot` from the shell, a hardware reset and the screen's reboot to recovery don't, and
 so come up in recovery.
 
-**`main`** decides what this process is before anything else. Started as `app` or
+**`main`** decides this process's role before anything else. Started as `app` or
 `app-check`, it's an app, and as `chroot-helper`, it sets up a process in a chroot; neither
 returns. Otherwise it insists on being PID 1, sets a panic hook that logs and reboots, and
 starts the dead-man timer if started with `--deadman`, which the shim never does (`stay SECS`
 in the shell sets one). `boot()` then
-does, in this order, what everything else assumes:
+does, in this order, the setup everything else assumes:
 
 1. Mounts `/proc`, `/sys` and a tmpfs on `/dev`.
 2. Sets `kernel/panic` to 10 s and `panic_on_oops`, so a crash reboots rather than hangs, and
@@ -166,7 +166,7 @@ does, in this order, what everything else assumes:
    kernel (see above).
 6. Mounts p3 on `/var/local` (`persistence`): rotates the log, credits the saved entropy
    seed, since crypto would otherwise wait minutes on this kernel, and loads the settings.
-7. Mounts a tmpfs on `/var/run` for `resolv.conf`, sets up what chroots need (cgroups and
+7. Mounts a tmpfs on `/var/run` for `resolv.conf`, sets up the mounts chroots need (cgroups and
    devpts, with `chroots`), and starts the uevent thread, which makes
    nodes for hotplugged devices and answers firmware requests. On this kernel, a request
    nobody answers stalls its driver for 60 s.
@@ -181,10 +181,10 @@ starts the service table, and the main thread parks for good.
  crates/shim          /sbin/init; libc only
  crates/ui            dwindle-ui: drawing, text, widgets, runtime, compositor core; runs on a Mac
  crates/sim           a Mac window that behaves like the panel; depends only on dwindle-ui
- crates/api           dwindle-api: what apps ask of the system, the wire format, HTTPS, rasters
+ crates/api           dwindle-api: apps' requests of the system, the wire format, HTTPS, rasters
  crates/apps          dwindle-apps: the apps in processes of their own
  crates/ext3          dwindle-ext3: makes an empty ext3 filesystem, for chroot create; std only
- crates/term          dwindle-term: a terminal's state from what a program writes, its keys, and its grid widget
+ crates/term          dwindle-term: a terminal's state from a program's output, its keys, and its grid widget
  crates/html          dwindle-html: HTML read into blocks of styled, linked text, with CSS's display and an article found; knows nothing of the screen
  .  (src/)            dwindle: PID 1 and the binary
 
@@ -203,19 +203,19 @@ empty in another process.
 
 | In `src/` | |
 |---|---|
-| `main.rs` | what this process is, `boot()`, the service table |
+| `main.rs` | this process's role, `boot()`, the service table |
 | `service.rs` | running the table: retries, dependencies, stopping, the way down |
 | `sys/` | syscall wrappers, device nodes, uevents and firmware, entropy, the log, the clock, input devices, processes, the ways out |
 | `power/` | `core` decides, `controller` carries it out, `hw` is the hardware, `history` the battery's past |
 | `settings/` | the store, the schema in `keys`, watching |
 | `changes.rs` | the notices |
-| `store.rs`, `usb.rs`, `usb/` | the user store, and what the USB port is |
+| `store.rs`, `usb.rs`, `usb/` | the user store, and the USB port's mode |
 | `net/` | interfaces, DHCP both ways, Wi-Fi with its own WPA2, mDNS, SNTP, the resolver and its stub |
 | `admin/` | SSH and who may log in, the shell, its line editor and the terminals it runs on, SFTP, the serial console |
 | `print/`, `vnc/` | a network printer and a VNC server (main build) |
 | `ui/` | the host around the compositor, the panel, touch, and `child`: apps in processes |
 | `api.rs` | PID 1's side of `dwindle-api` |
-| `chroots/` | chroots, and `helper`: what a new process runs to go into one |
+| `chroots/` | chroots, and `helper`: the code a new process runs to go into one |
 | `apps/` | the table of apps, and those that stay in PID 1 |
 
 ## Builds
@@ -248,13 +248,13 @@ recovery 5.9 MB, the shim under 6 KB.
 | Kind | Runs as | Stops? | For |
 |---|---|---|---|
 | `task` | future on the runtime | yes, by dropping | network servers |
-| `keyed` | future, while a key function says something | restarted whenever the key changes | whatever depends on a setting or a state |
-| `thread` | a thread | no | what blocks: the radio, the screen, input |
+| `keyed` | future, while a key function says something | restarted whenever the key changes | services that depend on a setting or a state |
+| `thread` | a thread | no | blocking work: the radio, the screen, input |
 | `once` | a thread, to the end | no | bringing something up, with others `after` it |
 
 A service returning an error is run again after 1 s, doubling to 60 s, and starting over
 once it's run for that long. `no_retry` opts out. `after` orders them: USB comes first among
-what loads modules, as it's the way back in if the rest fails.
+the services that load modules, as it's the way back in if the rest fails.
 
 **`keyed` is the pattern most services use.** Each has a key function, looked at again on
 every `changes` notice. While it returns `Some(k)` the future runs with `k`; when `k`
@@ -283,7 +283,7 @@ and the kernel log kept, then reboot or power off. Panics and the dead-man timer
 | `settings` | the safe save, a second after a change |
 | `uevent`, `links` | kernel events |
 | `wifi` | owns the radio |
-| `reaper` | `waitpid`, passing on what became of children |
+| `reaper` | `waitpid`, passing on children's exit statuses |
 | `deadman` | looks at the dead-man deadline twice a second |
 | `app-stderr` | one for each app in a process, turning its stderr into log lines |
 
@@ -294,7 +294,7 @@ oneshot for the answer.
 
 ## Power
 
-The rule is that exactly one thread decides. Everything else says what it needs.
+The rule is that exactly one thread decides. Everything else states its needs.
 
 ```
  holds, timers, touches, button, settings ──► Controller ──► Core::plan(now) ──► Plan
@@ -318,9 +318,9 @@ The rule is that exactly one thread decides. Everything else says what it needs.
 - **Everything said is heard before anything's decided,** and once more just before
   suspending: getting ready takes a second or more, and a hold taken, a timer set, the
   button pressed again or a touch in that time is acted on rather than slept through. If
-  the sleep's off, what was put away for it comes back.
+  the sleep's off, everything put away for it comes back.
 - **Asking to sleep is answered**: `power::sleep` and `may_sleep` say why not, a critical
-  hold or a build that doesn't sleep, which is what the shell's `suspend` then says.
+  hold or a build that doesn't sleep, and the shell's `suspend` then says the same.
 - **A step** runs before a user-visible sleep and after the full wake that follows, each on
   its own thread with a 10 s limit. There are three, set by `on_sleep` in the table:
   the screen, the battery's history and the USB port. They sleep in that order, and wake in
@@ -334,7 +334,7 @@ The rule is that exactly one thread decides. Everything else says what it needs.
  idle long enough, or the button, nothing critical held
    │
    ├─ steps sleep:  screen: Phase::Sleeping to the app in front
-   │                         Asleep::Repaint → up to 500 ms to paint what stays up
+   │                         Asleep::Repaint → up to 500 ms to paint the sleeping picture
    │                         Asleep::Screen  → the sleep screen, full refresh
    │                         clean up rough regions, wait for the panel, hold it
    │                battery: record the level, and when it fell asleep
@@ -354,8 +354,8 @@ The rule is that exactly one thread decides. Everything else says what it needs.
                      the power button turns this into a full wake
 ```
 
-The `wakeup_count` handshake is what stops an event arriving just before suspend being
-slept through: writing the count back fails, and it tries again in 5 s, with the screen
+The `wakeup_count` handshake stops an event arriving just before suspend being slept
+through: writing the count back fails, and it tries again in 5 s, with the screen
 left as it is for the sleep unless someone turns up or takes a hold meanwhile, which
 calls it off. Reading the count waits for as long as a wakeup event is in progress, so
 it's read on a thread of its own and given 2 s.
@@ -384,7 +384,7 @@ shows or depends on something subscribes and looks again. A receiver that falls 
 `Lagged`, which means look at everything. Keyed services and apps both run off it, and an app
 in a process of its own gets the same notices through `dwindle:changes`.
 
-An app subscribes *before* reading what it shows, as a change between reading and listening
+An app subscribes *before* reading the state it shows, as a change between reading and listening
 would otherwise go unseen until the next look.
 
 **Settings** are dconf-style paths in one keyfile, `/var/local/dwindle/settings`. Read once
@@ -392,7 +392,7 @@ at boot; from then on memory is the truth.
 
 - Each key in `settings/keys.rs` has a type, a default and a description. Things that come in
   numbers are templates, as `/wifi/networks/*/pmk`.
-- Only what was set gets written, so a new default reaches everyone who didn't change it. A
+- Only keys that were set get written, so a new default reaches everyone who didn't change it. A
   value or key this build can't read gets a warning and stays in the file, for the build
   that wrote it.
 - `write` changes several keys as one, so nobody sees half of it. `watch` calls back for a
@@ -419,8 +419,8 @@ Most of this is [ui.md](ui.md). The shape of it:
 provides `Panel`, which is the framebuffer and a place to send updates, and input.
 
 **A tree** is a component tree running in `ui_task`: one loop that takes input, ticks
-timers and tasks, paints the whole frame, compares it with the last and presents what
-differs. It's the same loop everywhere, generic over a `Link` trait for what's on the other
+timers and tasks, paints the whole frame, compares it with the last and presents the
+difference. It's the same loop everywhere, generic over a `Link` trait for the other
 side: `Here` copies pixels into a layer and sends the host a message, `ToHost` writes to a
 shared buffer and sends one over a socket. The keyboard, the sheet, the power menu, the
 chooser and every app are all trees, so only their z-order and routing are special.
@@ -442,7 +442,7 @@ that everything goes out as one refresh and a stuck app can't freeze the screen.
 | 60 | the system sheet, the power menu |
 | 70 | the chooser |
 | 100 | the sleep screen |
-| 200 | what's said on the way down, which nothing gets past |
+| 200 | the message on the way down, which nothing gets past |
 
 ### A touch, from finger to panel
 
@@ -470,7 +470,7 @@ The CPU is held at full speed for 2 s after a touch, because the governor is slo
 burst and the answer to a touch is exactly that. Between touches, an app doesn't run unless it
 has a timer or a notice.
 
-### What a tree is told
+### A tree's phases
 
 `Phase` goes down the whole tree: `Shown`, `Hidden`, `Sleeping`, `Waking`, `Covered` and
 `Uncovered`. An app's table entry says what happens around them:
@@ -478,7 +478,8 @@ has a timer or a notice.
 - **`Hidden`**: `Keep` goes on running behind others without painting. `Stop` is gone, with all
   its state, and starts afresh next time. Most apps stop. A fresh start took about 100 ms when
   it was measured, with Sketch.
-- **`Asleep`**: `Repaint` paints what stays up during sleep, and `Screen` gets the sleep screen.
+- **`Asleep`**: `Repaint` paints the picture that stays up during sleep, and `Screen` gets the
+  sleep screen.
 
 ## Apps
 
@@ -507,17 +508,17 @@ Everything on screen is in the table in `apps/mod.rs`:
 | Paper | process | stop | repaint | changes, clock, power, print, store, system |
 | Browser | process | keep | screen | net, power |
 
-Notes, Widgets and Browser export `dwindle:open`. An empty imports list still leaves what takes no
-asking: reading the clock, its own folder, painting.
+Notes, Widgets and Browser export `dwindle:open`. An empty imports list still leaves the
+abilities that need no import: reading the clock, its own folder, painting.
 
-The launcher is first, so it's in front at boot and it's what `Request::Home` goes to. Recovery's
+The launcher is first, so it's in front at boot and `Request::Home` goes to it. Recovery's
 table has its home page there instead.
 
 Status and Settings stay in PID 1 because they read PID 1's state directly (Wi-Fi, services, the
 log, every setting), and Trackpad because it borrows the USB port. Each would need an interface
 for that first. The launcher just hasn't been moved.
 
-An app asks for what it can't do itself by emitting a `Request` from its root: `Home`, `Back`,
+An app asks for actions it can't take itself by emitting a `Request` from its root: `Home`, `Back`,
 `Open(name)`, and the system layers' own `PowerMenu`, `Reboot` and the like. Coming from another
 process, only `Home`, `Back` and `Open` get across at all.
 
@@ -545,7 +546,7 @@ same messages, which is why the host and compositor barely know.
 PID 1 sets `oom_score_adj` to -1000 for itself, so the kernel kills apps first.
 
 **Stopping** closes the socket, which ends the child's input, which ends its tree and its
-process. What hasn't gone within a second is killed. The reaper is the only thing calling
+process. A child that hasn't gone within a second is killed. The reaper is the only thing calling
 `waitpid`, since PID 1 inherits everything, so `process::spawn` registers each child under a
 lock it holds across `fork`, and the reaper hands the status to whoever's waiting.
 
@@ -555,7 +556,7 @@ by itself, so an app that can't start doesn't go round and round. Behind others,
 afresh next time. In kiosk mode it does reopen by itself, after a wait that doubles each time, from
 1 s to a minute (see [the UI](ui.md#kiosk-mode)).
 
-### What's between them
+### The channels between them
 
 Three channels, kept separate since they're different in kind:
 
@@ -567,23 +568,23 @@ Three channels, kept separate since they're different in kind:
 
 Both sockets carry postcard messages with a four-byte length in front, at most 4 MiB.
 
-**Pixels** take turns. The app writes what changed to the buffer and sends `Present` with the
+**Pixels** take turns. The app writes the changed pixels to the buffer and sends `Present` with the
 rectangles, then doesn't write there again until `Taken` comes back. Meanwhile it keeps
-painting into its own frame, and what it owes goes out together, so a slow compositor means
+painting into its own frame, and its pending changes go out together, so a slow compositor means
 fewer frames, not a queue of them. PID 1 clips every rectangle to the layer before copying.
 Getting the turns wrong could tear a frame but nothing else.
 
 **The buffer can't be taken away from PID 1.** It comes from a module of ours,
 [`dwindle_buffer`](../modules/README.md), because an app needs a writable descriptor to map it,
 and on a file that also lets it truncate: PID 1 would then get a SIGBUS reading it, and PID 1
-dying reboots the device. This kernel doesn't have memfd seals to stop that. What the module
-gives isn't a file, so there's nothing to truncate, grow or write to, and all its pages are there
+dying reboots the device. This kernel doesn't have memfd seals to stop that. The module's
+buffer isn't a file, so there's nothing to truncate, grow or write to, and all its pages are there
 for as long as anything has it open. Only root can open it, and PID 1 says its size before an
 app sees it, so an app can't get more. The module is built into main, for either
 kernel, and should the module not load, these apps say they can't start, and the rest carries
 on.
 
-**PID 1 doesn't trust what it's told.** Bad lengths and bytes that don't decode get an app killed
+**PID 1 doesn't trust an app's messages.** Bad lengths and bytes that don't decode get an app killed
 on the spot, and `Open` only works for names in the table.
 
 The same `Input` enum drives trees in both places, with `Input::Root` the exception: it only goes
@@ -591,9 +592,10 @@ to the system's own layers.
 
 ## The system API
 
-`crates/api` is what an app can ask of the system, whichever process it's in. It's shaped like
-the WebAssembly component model, without wasm: named, versioned interfaces of numbered methods,
-per-app imports and exports in a table, and handles the host tracks per connection.
+`crates/api` is the set of requests an app can make of the system, whichever process it's in.
+It's shaped like the WebAssembly component model, without wasm: named, versioned interfaces of
+numbered methods, per-app imports and exports in a table, and handles the host tracks per
+connection.
 
 ```
  ToHost::Call { id, interface: "dwindle:power@0.1", method: 0, args: <postcard> }
@@ -608,12 +610,12 @@ per-app imports and exports in a table, and handles the host tracks per connecti
 |---|---|---|
 | `dwindle:power@0.1` | `HOLD`, `SET_NEEDS`, `TIMER`, `AT_MOST` | staying awake, being woken |
 | `dwindle:changes@0.1` | `WATCH` | notices from now on |
-| `dwindle:clock@0.1` | `ZONE_AT` | what the time's called here; the time itself takes no asking |
+| `dwindle:clock@0.1` | `ZONE_AT` | the zone's offset and name at a given time; the time itself needs no call |
 | `dwindle:system@0.1` | `HOSTNAME`, `SHOW_ASLEEP` | the system as a whole |
 | `dwindle:net@0.1` | `ONLINE` | waiting for a default route |
 | `dwindle:store@0.1` | `PATH` | where the store is, if it's there |
 | `dwindle:settings@0.1` | `GET`, `SET` | only under `/NAME/` |
-| `dwindle:print@0.1` | `ENABLED` | being a printer; what's printed is files on the store |
+| `dwindle:print@0.1` | `ENABLED` | being a printer; printed pages are files on the store |
 | `dwindle:open@0.1` | `FILE` | opening a file with whichever app takes it |
 | `dwindle:services@0.1` | `ADVERTISE` | being found on the local network as `_dwindle-NAME._tcp`, under the device's name, on a port of 1024 or above, with the TXT lines given, while the handle's held |
 | `dwindle:chroot@0.1` | `LIST`, `SPAWN`, `STOP`, `REMOVE`, `CONFIGURE`, `CREATE`, `EXPORT`, `DISMISS`, `ROOM` | chroots: only Terminal imports it |
@@ -647,27 +649,27 @@ uses `crate::power` and the like directly.
 
 ## Confinement
 
-An app has only what's listed here. It isn't a security boundary to bet much on, on a 3.0 kernel
-(see the limits at the end), but it stops one app's mistakes, or what gets into one, from
+An app has only the access listed here. It isn't a security boundary to bet much on, on a 3.0 kernel
+(see the limits at the end), but it stops one app's mistakes, or an attacker who gets into one, from
 reaching the rest.
 
 | | |
 |---|---|
-| Who | its own uid and gid, an FNV-1a hash of its name into 10000..60000, the same every boot as what it owns stays. No other groups, but for the store's |
+| Who | its own uid and gid, an FNV-1a hash of its name into 10000..60000, the same every boot as its files stay. No other groups, but for the store's |
 | Its folder | `/var/local/apps/NAME`, 0700, chowned to it when that's not already so. `system::data_dir()` says where, and it's the working directory |
 | Everyone else's | `/var/local/dwindle` is 0700 root; other apps' folders are 0700 theirs |
 | Devices | nothing but `null`, `zero`, `random`, `urandom` |
 | The store | FAT, so it's all root's, group 1000, mode 0770. Only apps importing `dwindle:store` get that group |
 | The API | only its imports, or `Error::NotImported`; settings only under its own name |
-| Limits | nice 5, 256 MB of address space, first to go if memory runs out, no SysV IPC, as nothing here uses it and what's made with it outlives whoever made it |
+| Limits | nice 5, 256 MB of address space, first to go if memory runs out, no SysV IPC, as nothing here uses it and its objects outlive their creator |
 | Inherited | nothing: the environment's cleared, every other fd closed, stdin and stdout are null |
 
 `app check NAME` in the shell starts a process confined as that app would be, and has it try
-what it shouldn't be able to: read or write the eMMC, write the framebuffer, read the settings
-and host key, write to the root, sysctl and sysfs, signal PID 1, become root, remount, listen on
-a low port, make SysV memory or another buffer, truncate or grow the buffer it's given or its
-mapping of it. It prints what it was refused and what it was allowed, and PID 1 then reads all of
-the buffer back.
+the actions it shouldn't be able to take: read or write the eMMC, write the framebuffer, read
+the settings and host key, write to the root, sysctl and sysfs, signal PID 1, become root, remount,
+listen on a low port, make SysV memory or another buffer, truncate or grow the buffer it's given or
+its mapping of it. It prints which attempts were refused and which allowed, and PID 1 then reads all
+of the buffer back.
 
 ## Opening a file
 
@@ -689,10 +691,10 @@ are file extensions. An app calls `open::file(file, name)` with a file it has op
  Notes ── Request::Back ─► pop the stack, back to Files, in the same folder
 ```
 
-What goes across is the open file, so Notes, with no store group, can read that one file and
+PID 1 passes the open file itself, so Notes, with no store group, can read that one file and
 nothing else on the store. While an app is on the back stack it keeps running even if it would
-otherwise stop. Going home or straight to another app forgets the stack and stops what was being
-kept for it.
+otherwise stop. Going home or straight to another app forgets the stack and stops the apps
+kept running for it.
 
 ## The store and the USB port
 
@@ -700,7 +702,7 @@ kept for it.
 Its filesystem starts 8 KiB in, in a partition within the partition, for a computer's sake, so
 it's mounted through `/dev/loop0` at that offset. It's `flush`-mounted, `noexec` and `nosuid`,
 and recovery leaves it alone. It's there except while a computer has it, as both writing to it
-would wreck it, so whatever uses it asks where it is each time, copes with the answer being
+would wreck it, so any code using it asks where it is each time, copes with the answer being
 nothing, and looks again on `Change::Store`.
 
 **The USB port** is one thing at a time, as this kernel's gadget drivers run one at a time, and
@@ -715,7 +717,7 @@ changing means unloading one and loading another:
 | Hid | GadgetFS, with a mouse written in `usb/mouse.rs` | borrowed by Trackpad, never chosen; needs a patched module on `/var/local` |
 
 `usb::state` is a key: plugged in or not, the chosen mode, ejected or not. `usb::follow`, as a
-keyed service, brings the port to what that says. A chosen mode is the setting `/usb/mode`;
+keyed service, brings the port to that state. A chosen mode is the setting `/usb/mode`;
 recovery's lasts until reboot.
 
 **Who gets to keep the store.** Unmounting can fail with `EBUSY`, when something's holding a
@@ -739,7 +741,7 @@ if none), and `mounts/*/`, its manifest, a directory per mount with a `source`, 
 (where that source usually goes, if not given) and `readonly`. `chroot add` makes one with every
 mount but the store's:
 
-| Source | Target | What it is |
+| Source | Target | Contents |
 |---|---|---|
 | `proc` | `/proc` | a proc of its own |
 | `sys` | `/sys` | sysfs, read-only by default |
@@ -748,7 +750,7 @@ mount but the store's:
 | `resolv` | `/etc/resolv.conf` | dwindle's, so it follows Wi-Fi |
 | `hostname` | `/etc/hostname` | the Kindle's |
 | `localtime` | `/etc/localtime` | the time zone's TZif data; a zone given as a TZ string goes in `TZ` instead |
-| `store` | `/mnt/store` | the user store, with its group for what runs there |
+| `store` | `/mnt/store` | the user store, with its group for the programs running there |
 | a path | as given | any of dwindle's paths, bound |
 
 **Running is having a process in its cgroup**, `/var/run/cgroup/chroots/NAME`, with the freezer
@@ -761,7 +763,7 @@ program:
   nothing of the Kindle's in there. On 3.0 the old root is taken off through a descriptor kept
   from before, as `umount(".")` after a pivot reaches the new root. An ext3 image is mounted
   `data=ordered,barrier=1`, where this kernel's default is neither: `writeback` can leave a file
-  written just before a reset holding what its blocks had before, and without barriers the
+  written just before a reset holding its blocks' old data, and without barriers the
   journal's order doesn't hold through a loop device, whose writes are only the image's pages
   in the page cache until a flush, which it makes an `fsync` of the image. On our kernel it makes
   a UTS namespace too, with the Kindle's hostname, which the chroot can change without changing
@@ -774,7 +776,7 @@ program:
   `/etc/passwd` and `/etc/group` (a uid, or uid:gid, needs no entry there, and has home `/` and
   `/bin/sh`), with `nice` 5 and `oom_score_adj` 1000 but no limit on memory,
   and execs, in their home, with `HOME`, `USER`, `LOGNAME`, `SHELL` and `PATH`, or the user's
-  shell as a login shell if given nothing. Until the exec it can say what went wrong on a pipe
+  shell as a login shell if given nothing. Until the exec it can report an error on a pipe
   that closes at the exec, so `spawn` returns once the program is running, or with why not.
 
 **It ends by itself:** when the last process exits, the kernel takes the namespace down with
@@ -789,14 +791,14 @@ empty and the image let go of. Every chroot is stopped so before a reboot or pow
   4 GiB, and there has to be room for it. It's in PID 1, and finishes if the client goes.
   - FAT has no holes in files. By default the image is quick-formatted: our kernel's FAT gives
     it its clusters without zeroing them (`fallocate` with `FALLOC_FL_NO_HIDE_STALE`, from
-    `modules/patches`), and only what ext3 and e2fsck read is written, the inode tables in
+    `modules/patches`), and only the blocks ext3 and e2fsck read are written, the inode tables in
     full, about a hundredth of the image. A gigabyte takes about a second. The rest of the
-    image holds what the clusters last held, deleted files included, until ext3 writes over
+    image holds the clusters' old contents, deleted files included, until ext3 writes over
     it; the journal starts at a random sequence, so that an old image's journal left
     underneath never passes for the next transaction.
   - `--full`, or another kernel, which refuses the `fallocate`, writes every block, at about
     7 MiB/s: two and a half minutes a gigabyte, shown as it goes.
-  - Anywhere but FAT the image has holes, which read as zeros, and only what isn't zeros is
+  - Anywhere but FAT the image has holes, which read as zeros, and only nonzero blocks are
     written either way.
   - The Terminal app's form for a new chroot has the same choice, as a Quick format checkbox
     that starts ticked.
@@ -816,22 +818,22 @@ writing them, which it then refuses, and unpacks them as empty files.
 
 The helper does both of the last as root, run as for a program but not exec'ing: in a copy of
 the chroot's namespace with the manifest's mounts taken off, so that an archive reaches the image
-alone, never the store or `/dev`, and what the manifest hides is there to export. That leaves it
-no `/dev/urandom` either, which Rust's std falls back on for `HashMap`'s seed on a kernel
-without `getrandom`, so what runs in there doesn't use one. Joining the
-chroot passes over these helpers, which say what they are on their command line. An image some
+alone, never the store or `/dev`, and files the manifest's mounts hide are there to export.
+That leaves it no `/dev/urandom` either, which Rust's std falls back on for `HashMap`'s seed on a
+kernel without `getrandom`, so the code that runs in there doesn't use one. Joining the
+chroot passes over these helpers, which identify themselves on their command line. An image some
 loop device has already, which an unpacking can leave mounted after the chroot's own namespace
 has gone, is mounted through that device again, never a second one: two would be two
 filesystems writing the same blocks.
 
 **The Terminal app** is how chroots are used and looked after on the Kindle itself. Its home
-screen has the sessions open, and a card for each chroot: what it is (its `os-release`, read
+screen has the sessions open, and a card for each chroot: its system (its `os-release`, read
 through `/proc/PID/root` while it runs and kept in `/chroots/NAME/system`), how big and, while
 it runs, how full, with a shell as its user or as root, Stop, and Settings, Export and Remove
 behind ⋯. A session is a tab, a grid above the keyboard. It imports `dwindle:chroot`, which
 nothing else does, as running anything in a chroot is as good as root: `LIST`, `STOP`,
 `REMOVE` (stopping it first, and its image too if asked), `CONFIGURE` (writable, user, and the
-manifest's sources as toggles), `ROOM` (what's free on the store, and its archives), and
+manifest's sources as toggles), `ROOM` (the free space on the store, and its archives), and
 `SPAWN`, which starts a chroot's shell, or dwindle's prompt over a raw pty in PID 1, and answers
 with the pty's master, sent alongside the answer (`FromHost::Descriptors`).
 
@@ -844,17 +846,17 @@ SHA-256 first) or an archive on the store into it, and makes its user with `user
 BusyBox's `adduser` without it, as root. One that fails is taken away, image and all, and its
 job stays saying why until it's dismissed. An export goes to `Chroots/NAME-DATE-TIME.tar.gz`
 on the store, and is removed if it fails. PID 1 keeps nothing of a session: closing its tab closes the master
-and hangs it up, as the app ending does. The app gathers what a program writes for 40 ms,
-feeds it to `dwindle-term`'s `Term` (`xterm-256color`, with what its terminfo promises but
-wide characters and mouse reporting), and shows it with the grid widget, which draws again only
+and hangs it up, as the app ending does. The app gathers a program's output for 40 ms,
+feeds it to `dwindle-term`'s `Term` (`xterm-256color`, with every feature its terminfo promises
+but wide characters and mouse reporting), and shows it with the grid widget, which draws again only
 the rows that changed and marks them as feedback, and resizes the pty as it fits above the
 keyboard. Two fingers going apart or together on a session make the text a size bigger or
 smaller once they lift, from 16 to 48 pixels per em, for every session; the size is kept in
 `/terminal/face`. The pty is resized to match, so a program redraws at the new width, but lines
 already written aren't wrapped again.
 
-Root in a chroot is the Kindle's root, with every capability: what keeps it in there is only
-that its namespace holds nothing else. There's no PID namespace, so a chroot sees every process.
+Root in a chroot is the Kindle's root, with every capability: it stays in there only because
+its namespace holds nothing else. There's no PID namespace, so a chroot sees every process.
 Orphans come to PID 1 as any orphan does, and the reaper says nothing of them.
 
 **`chroot run` has the terminal** it's run from until the program's done, at dwindle's prompt
@@ -862,26 +864,26 @@ or as SSH's command (see [Ways in](#ways-in)):
 
 - **On a terminal** (the prompt, the serial console, `ssh -t`), it's a pty whose master stays in
   PID 1. The helper makes the slave the controlling terminal of a session of its own, owned by
-  the user and the group `tty`, so ^C reaches what's in front. `TERM` and the size are the
-  terminal's, and the size follows the client's window. It's over when the program has ended and
-  what it wrote has been sent; dropping the master then hangs up what it left behind.
+  the user and the group `tty`, so ^C reaches the foreground process group. `TERM` and the size are
+  the terminal's, and the size follows the client's window. It's over when the program has ended and
+  its output has been sent; dropping the master then hangs up any processes it left behind.
 - **Without one**, it's three pipes, stdout and stderr going back as such as they're written,
   and over until the program has ended and both have, as with OpenSSH: something it leaves in
-  the background with them open keeps it. As SSH's command, what the client sends is its stdin,
-  closed at EOF. At the prompt reading a pipe, what comes in is more lines for the prompt, so it
+  the background with them open keeps it. As SSH's command, the client's input is its stdin,
+  closed at EOF. At the prompt reading a pipe, the input is more lines for the prompt, so it
   has no stdin.
-- Signals the client sends go to the program, or on a terminal to what's in front. Hanging up
-  sends it SIGHUP, or hangs up the terminal.
+- Signals the client sends go to the program, or on a terminal to the foreground process group.
+  Hanging up sends it SIGHUP, or hangs up the terminal.
 
 ## The browser
 
 The Browser app (`crates/apps/src/browser.rs`) reads pages with `dwindle-html`, which knows
-nothing of the screen or the network: it parses with html5ever and says what the page needs
-fetched.
+nothing of the screen or the network: it parses with html5ever and lists the resources the page
+needs fetched.
 
-- **What's read.** By default only a page's article, found as Firefox's reader view finds it:
-  paragraphs score what they're in, names like `article` or `sidebar` count for or against,
-  links count against, and inside the best, what's mostly links or furniture is dropped. A page
+- **The article.** By default only a page's article, found as Firefox's reader view finds it:
+  paragraphs score their containers, names like `article` or `sidebar` count for or against,
+  links count against, and inside the best, blocks of mostly links or furniture are dropped. A page
   with nothing like one is read whole, as is any page on asking.
 - **CSS** decides only whether something shows: rules that set `display` or `visibility`, for a
   536 CSS pixel wide, monochrome, touch screen, without rules that need a pseudo-class. Style
@@ -896,8 +898,8 @@ fetched.
   or `POST` as the page or the button says; the rest of a form's fields are sent as the page
   has them. A form that sends files isn't shown. Reloading a page a form was sent to sends it
   again, unless the server sent the browser on from there.
-- **One refresh a page:** what's on screen stays until the next page has its HTML, CSS and
-  pictures, or until its pictures have had 3 s; any later come together.
+- **One refresh a page:** the current page stays on screen until the next page has its HTML,
+  CSS and pictures, or until its pictures have had 3 s; any later come together.
 - **History:** 30 pages, each coming back to where it was read to. Links to `#places` go to
   them. Cookies are kept in memory while the browser runs. `.html` files open from Files.
 - Words without a dot are searched for on DuckDuckGo's HTML results page. Plain HTTP isn't
@@ -924,9 +926,9 @@ small, because it talks directly to netlink and ioctls.
   advertisements by default, with its default route, as the kernel does it, or a fixed one,
   `/wifi/networks/<ssid>/address6` and `router6`, set on its page in Settings next to IPv4's or
   with `wifi address6`. A fixed one turns the advertisements off for the interface
-  (`accept_ra` and `autoconf`), takes what they gave away, and sets the address and default route
-  through the kernel's IPv6 ioctls. Going back to SLAAC turns IPv6 off and on again on the
-  interface, which solicits the router at once. USB has its link-local address. There's no
+  (`accept_ra` and `autoconf`), removes the addresses and route they gave, and sets the address and
+  default route through the kernel's IPv6 ioctls. Going back to SLAAC turns IPv6 off and on again on
+  the interface, which solicits the router at once. USB has its link-local address. There's no
   DHCPv6, and name servers still come from the IPv4 lease or `/net/nameservers`, which may name
   IPv6 ones.
   Listening is on one socket for both (`[::]`, with IPv4 mapped into it), or `0.0.0.0` without
@@ -934,15 +936,15 @@ small, because it talks directly to netlink and ioctls.
   listens on `127.0.0.1` and `[::1]`. SNTP and HTTPS try IPv6 addresses too, in the order
   getaddrinfo gives, which puts them first when there's a route for them.
 - **mDNS** has a responder per interface, a keyed service, answering for `NAME.local` with that
-  interface's addresses, and for whatever's `advertise`d (a returned guard, withdrawn on drop). So
-  a service appears on DNS-SD for exactly as long as it's up. It answers on IPv4 and IPv6 alike,
+  interface's addresses, and for every service `advertise`d (a returned guard, withdrawn on drop).
+  So a service appears on DNS-SD for exactly as long as it's up. It answers on IPv4 and IPv6 alike,
   with A and AAAA records whichever it's asked on, link-local addresses included, or with an
   NSEC saying there's only the other kind. A new IPv6 address, as SLAAC gives one, starts it
   again with it. A one-shot question, from a port other than 5353, is answered to the asker
   alone as ordinary DNS (RFC 6762 6.7): the question echoed, no cache-flush bit, and kept ten
   seconds. That's how an app finds others, with `dig -p 5353` as a way to look.
 - **SNTP** sets the clock and the RTC every few hours once there's a default route. Timers don't
-  care, being on boot time. The RTC and log stay UTC; only what's shown is local.
+  care, being on boot time. The RTC and log stay UTC; only the times shown are local.
 - **Name lookups** are musl's, reading `/etc/resolv.conf`, a symlink on the read-only root to
   `/var/run/resolv.conf`, which names a stub resolver in PID 1 (`net/stub.rs`, the `resolver`
   feature): 127.0.0.53, and `fd69:2a30:47ff::53` on `lo` with IPv6, over UDP and TCP. It's
@@ -955,10 +957,10 @@ small, because it talks directly to netlink and ioctls.
   nothing can be looked up, and Settings says so. `.local` names and link-local addresses'
   reverse names it asks over mDNS, one-shot, on each network: the first answer, or for a PTR
   question every answer within a second; link-local IPv6 addresses are left out, as an answer
-  can't say which network. Its own name, its own addresses backwards, and what it
-  `advertise`s it answers itself, the last from what the responder would say, as the
+  can't say which network. Its own name, its own addresses backwards, and the services it
+  `advertise`s it answers itself, the last from the responder's own records, as the
   responder doesn't answer questions asked like this about anything but the name: a list of
-  what's on offer has this host's alongside the network's. Answers are kept as long as they
+  the services on offer has this host's alongside the network's. Answers are kept as long as they
   say, an hour at most, 512 of them, and forgotten when the name servers change or on
   `dns flush`; the same question asked again meanwhile is asked once. Recovery has no stub: the file names the name
   servers themselves.
@@ -967,7 +969,8 @@ small, because it talks directly to netlink and ioctls.
   takes at most 4 MiB in 30 s, into memory, as does `page`, which asks for HTML or text to show
   and sends and keeps cookies in a jar it's given; both say where a response came from after
   redirects, and its `Content-Type`. `download` writes
-  what comes to where it's told, of any size, as long as the server doesn't go quiet for 30 s.
+  the response body to the path it's given, of any size, as long as the server doesn't go quiet for
+  30 s.
 
 Nothing on the network gets an answer while the system sleeps.
 
@@ -992,17 +995,17 @@ forwards TCP tunnels, which is how VNC gets reached when it's set to listen loca
 `ssh`, `install`, `arm`, `reboot` and so on. Most answer once they're done. `repl.rs` gives it a
 line editor on a terminal, and takes lines from a pipe; `ssh host command` runs one.
 
-**A session's terminal** (`admin/terminal.rs`) is an SSH channel or the serial tty: what comes
-in (keys or bytes, a new window size, a signal, EOF, hanging up), what goes out, and whether it's
-a terminal at all. Each SSH session is a task with its channel, running the prompt
+**A session's terminal** (`admin/terminal.rs`) is an SSH channel or the serial tty: its input
+(keys or bytes, a new window size, a signal, EOF, hanging up), its output, and whether it's a
+terminal at all. Each SSH session is a task with its channel, running the prompt
 (`repl::serve`) or a command over it, and the serial console runs the same prompt over its tty,
 so the shell knows nothing of how it's reached. A command that needs the terminal for as long
 as it runs takes it over and gives it back: `chroot run` (see [Chroots](#chroots)), and `log -f`,
 the log as it's written until ^C or hanging up. Typed after such a line, on a terminal, is the
 program's; from a pipe, the lines after it wait for it. `cat PATH` as SSH's command is sent as
 it's read, only as fast as the client takes it, so that a file can be any size; at a prompt it
-shows the first MiB. On a terminal, what reads stdin asks for it instead: `wifi join` without a
-passphrase and `ssh password` a line that isn't shown (the password twice), `ssh add` and
+shows the first MiB. On a terminal, a command that reads stdin asks for it instead: `wifi join`
+without a passphrase and `ssh password` a line that isn't shown (the password twice), `ssh add` and
 `clipboard -` lines until ^D, as a takeover too. `install`, which takes a binary, is SSH's command
 only.
 
@@ -1016,11 +1019,11 @@ its modules included, so a slot is a kernel too. `install` takes a zImage or a m
 a path, for trying something by hand. The recovery slot and the shim are deliberately
 harder: see [recovery.md](recovery.md).
 
-**VNC** on 5900 (main build, off by default) shows a `Mirror`: a copy of what's been sent to the
-panel, kept only while someone wants it, so a viewer costs the panel nothing and sees what's there.
-Its pointer becomes a finger, its keyboard goes to the app in front, and what it pastes goes on
-the clipboard. Its password check is what
-VNC has, which isn't much, so Settings says so.
+**VNC** on 5900 (main build, off by default) shows a `Mirror`: a copy of the frames sent to the
+panel, kept only while someone wants it, so a viewer costs the panel nothing and sees its picture.
+Its pointer becomes a finger, its keyboard goes to the app in front, and text it pastes goes on
+the clipboard. Its password check is
+VNC's own, which isn't much, so Settings says so.
 
 **Printing** on 631 (main build) makes it a driverless printer: IPP Everywhere and AirPrint, found
 by mDNS, with the computer laying out pages and sending PWG or URF rasters, the panel's exact
@@ -1032,7 +1035,7 @@ and a notice.
 
 ## When things go wrong
 
-| What | What happens |
+| Failure | Outcome |
 |---|---|
 | An app panics or crashes | it alone is gone; the log says how; the page offers to reopen it, or in kiosk mode it starts again by itself |
 | An app hangs in front | the compositor stops waiting for it after a second; in the system sheet, holding the app's tile offers Kill, which ends its process at once |
@@ -1049,11 +1052,11 @@ and a notice.
 
 **The log** goes to stderr, `/dev/kmsg`, a ring in memory and, on main, `boot.log`, fsynced per
 line, so it survives a hard reset. The boot before is `boot.log.1`, and the kernel's log goes to
-`dmesg.log` before an orderly exit. What a child writes to stderr arrives as `NAME: …`.
+`dmesg.log` before an orderly exit. A child's stderr arrives as `NAME: …`.
 
 ## Testing
 
-The architecture is what makes this work, since little of it needs the device:
+The architecture makes this work, since little of it needs the device:
 
 - **Pure cores on fake clocks:** `power::core` and `compositor` directly, and `power/tests.rs` for
   the controller on a backend whose clock jumps ahead whenever it would wait.
@@ -1061,7 +1064,7 @@ The architecture is what makes this work, since little of it needs the device:
   but the exec, including nonsense and rectangles off the screen. `api.rs` tests the connection.
 - **Apps with no system:** `dwindle_api::testing` is a fake host for tests of apps.
 - **On a Mac:** `dwindle-ui` tests natively, and `dwindle-sim` is a window behaving like the panel,
-  with `--script` to run input on a fake clock and save what it shows.
+  with `--script` to run input on a fake clock and save the screen.
 - **In Docker:** `scripts/test.sh` runs the main build with our kernel and without it, and
   recovery, as Linux, each in its own target. CI runs the same natively (see
   [releasing.md](releasing.md)).
@@ -1069,16 +1072,16 @@ The architecture is what makes this work, since little of it needs the device:
   `scripts/test-shim-qemu.sh` boots it as PID 1 on ARMv7 with a kernel that doesn't reboot by
   itself.
 - **On the Kindle:** `app check`, `screen dump` and `screen tap` from the shell, and `power` for
-  what's holding what.
+  the holds and their holders.
 
 ## Adding things
 
 | To add | Do |
 |---|---|
-| A service | a line in `services()`. A `keyed` one if it depends on anything that changes, and notify a `Change` when what the key reads does. Decide about recovery |
+| A service | a line in `services()`. A `keyed` one if it depends on anything that changes, and notify a `Change` when the state the key reads changes. Decide about recovery |
 | A setting | a `Key` in `settings/keys.rs` and in `ALL`. Apps' own go under `/NAME/` |
-| A notice | a variant of `Change`, sent from whatever notices |
-| An app | a line in `apps/mod.rs`, and `crates/apps` if it can run confined, with `imports` listing what it uses. `uid_of` gives it a folder |
+| A notice | a variant of `Change`, sent from the code that notices the change |
+| An app | a line in `apps/mod.rs`, and `crates/apps` if it can run confined, with `imports` listing the interfaces it uses. `uid_of` gives it a folder |
 | A method | a number and a typed function in `crates/api`, an arm in `Connection::dispatch` |
 | An interface | a module in `crates/api` with `NAME`, and arms in dispatch. A new major version is a new name |
 | A file kind | `Export { interface: open::NAME, kinds: &[…] }` on the app, then `open::next` in it |
@@ -1099,10 +1102,10 @@ Things that are the way they are for now, and aren't obvious from the rest:
 - **Importing doesn't govern the network.** Any app can open sockets, and connect anywhere or listen
   on a high port: `dwindle:net` only answers whether it's online. Likewise, the world-readable
   parts of the root and `/proc` are readable, and there's no seccomp, namespaces or cgroups.
-- **What faces the network is in PID 1.** SSH, the IPP and raster parsers, VNC and DHCP all are.
-  They're written not to trust what they read, but a bug in one of them is a bug in PID 1.
+- **The network-facing services are in PID 1.** SSH, the IPP and raster parsers, VNC and DHCP all
+  are. They're written not to trust their input, but a bug in one of them is a bug in PID 1.
 - **Status, Settings, the launcher and Trackpad are in PID 1**, as there's no interface yet for
-  what they read.
+  the state they read.
 - **Dispatch is written by hand.** Each method is a constant and a function on one side and a
   match arm on the other, with nothing checking they agree but tests.
 - **uids could collide.** They're a hash of the name. Today's 16 names don't, worked out by hand,

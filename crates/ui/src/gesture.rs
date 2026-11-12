@@ -1,6 +1,6 @@
 //! The one gesture the compositor reserves: a swipe down from the top edge
 //! opens the system sheet. A touch starting at the edge is held back from
-//! the app until it's clear what it is. A swipe is moving from the start: a
+//! the app until it's clear whether it's the swipe. A swipe is moving from the start: a
 //! finger that has stayed where it came down is the app's, and the app gets
 //! the touch so far and the rest as it comes, so a long press works there too.
 //! If it was still moving and wasn't the swipe, the app gets all of it when the
@@ -21,7 +21,7 @@ pub const TRAVEL: i32 = 150;
 pub const STILL: Duration = Duration::from_millis(150);
 pub const STILL_WITHIN: i32 = 35;
 
-/// What to do with a touch.
+/// The decision on a touch.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
     /// Nothing to do with the edge: deliver it.
@@ -80,8 +80,8 @@ impl TopEdge {
         self.held.as_ref().and_then(|h| h.until)
     }
 
-    /// A finger held back that hasn't moved by now is the app's: what it's done so far, to
-    /// deliver. What it does next passes.
+    /// A finger held back that hasn't moved by now is the app's: its touches so far, to
+    /// deliver. Its next touches pass.
     pub fn tick(&mut self, now: Duration) -> Verdict {
         match &self.held {
             Some(Held { until: Some(until), .. }) if now >= *until => Verdict::Replay(self.held.take().expect("held above").touches),

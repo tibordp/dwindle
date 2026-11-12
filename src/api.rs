@@ -1,5 +1,5 @@
-//! PID 1's side of `dwindle-api`: what apps ask of the system, kept apart for each
-//! connection, so that what an app held is let go of when it's gone.
+//! PID 1's side of `dwindle-api`: the requests apps make of the system, kept apart for each
+//! connection, so that an app's handles are let go of when it's gone.
 //!
 //! Apps in this process go through here too, on one connection, unchecked. An app in a
 //! process of its own has a socket and gets only the interfaces it imports.
@@ -46,7 +46,7 @@ pub struct Connection {
     name: &'static str,
     send: Box<dyn Fn(FromHost, Vec<OwnedFd>) + Send + Sync>,
     runtime: tokio::runtime::Handle,
-    /// What's being kept for it, until it says or it's gone.
+    /// The handles kept for it, until it says or it's gone.
     handles: Mutex<HashMap<HandleId, Box<dyn Any + Send>>>,
     /// Calls that are taking their time.
     running: Mutex<HashMap<CallId, AbortHandle>>,
@@ -316,7 +316,7 @@ impl Connection {
         })
     }
 
-    /// What a hold or a timer's called in the power report.
+    /// A hold's or a timer's name in the power report.
     fn named(&self, name: &str) -> String {
         if name == self.name { name.to_owned() } else { format!("{}: {name}", self.name) }
     }
@@ -370,7 +370,7 @@ pub fn serve_here(runtime: tokio::runtime::Handle) {
     client::install(Client::new(Box::new(move |message, fds| connection.handle(message, fds))));
 }
 
-/// Writes what's written on `outgoing`, with its files, until it closes.
+/// Writes the messages sent on `outgoing`, with their files, until it closes.
 async fn write_with_fds(mut to: OwnedWriteHalf, mut outgoing: tmpsc::UnboundedReceiver<(Vec<u8>, Vec<OwnedFd>)>) {
     while let Some((bytes, fds)) = outgoing.recv().await {
         let socket = to.as_ref().as_raw_fd();
@@ -446,9 +446,9 @@ pub fn deliver(app: &'static str, name: String, file: OwnedFd) {
 }
 
 /// Kills the apps with something open under `dir` that didn't get at it for themselves:
-/// they don't import the store, so what they have was handed to them, and they don't get
-/// to keep a computer from having it. Says how many there were. What imports the store is
-/// left to finish what it's doing, as it might be writing.
+/// they don't import the store, so the files they have were handed to them, and they don't
+/// get to keep a computer from having it. Says how many there were. An app that imports the
+/// store is left to finish its work, as it might be writing.
 pub fn stop_holders(dir: &str) -> usize {
     let registry = lock(&REGISTRY);
     let mut stopped = 0;

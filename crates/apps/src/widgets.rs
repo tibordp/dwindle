@@ -44,7 +44,7 @@ fn asking(which: Asking) -> Dialog<Msg> {
     let answer = |a: &str| Msg::Answered(a.to_owned());
     match which {
         Asking::Confirm => dialog("Everything typed into the fields above will be forgotten.")
-            .title("Forget what's typed?")
+            .title("Forget the typed text?")
             .button("Keep", answer("kept"))
             .primary("Forget", Msg::Forget),
         Asking::Notice => dialog("A dialog needs no title, and may have just the one button.").primary("OK", answer("OK")),

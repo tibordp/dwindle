@@ -1,5 +1,5 @@
 //! The two kinds of raster a computer sends a printer: PWG raster and Apple's URF. Both
-//! are a header per page, then lines packed the same way. What comes in is anyone's on
+//! are a header per page, then lines packed the same way. Input comes from anyone on
 //! the network, so nothing here trusts it: sizes are checked before anything's made of
 //! that size, and running out of input is an error like any other.
 //!
@@ -15,7 +15,7 @@ const URF_HEADER: usize = 32;
 const KEPT_MAGIC: &[u8; 4] = b"DWP1";
 
 /// A page bigger than this isn't a page: A3 at 600 dpi is about 70 million pixels, and
-/// we offer nothing near that. What gets asked for is checked against this first.
+/// we offer nothing near that. A requested size is checked against this first.
 const MOST_SIDE: u32 = 8192;
 const MOST_PIXELS: u64 = 40_000_000;
 pub const MOST_PAGES: u32 = 200;
@@ -26,7 +26,7 @@ pub enum Format {
     Urf,
 }
 
-/// What kind of raster this starts with, if it's one.
+/// The kind of raster this starts with, if it's one.
 pub fn format_of(start: &[u8]) -> Option<Format> {
     if start.starts_with(PWG_MAGIC) {
         Some(Format::Pwg)
@@ -91,7 +91,7 @@ fn read_byte(input: &mut impl Read) -> io::Result<u8> {
     Ok(byte[0])
 }
 
-/// Grey, from what a pixel was sent as.
+/// Grey, from a pixel as it was sent.
 fn grey(pixel: &[u8]) -> u8 {
     match *pixel {
         [r, g, b] => ((u32::from(r) * 77 + u32::from(g) * 150 + u32::from(b) * 29) >> 8) as u8,
@@ -230,7 +230,7 @@ fn pack_line(row: &[u8]) -> Vec<u8> {
 }
 
 /// A page kept with [`Kept`], as its size and its pixels. It may be anything by now, as it's
-/// been on the store, so it's treated as what came from the network was.
+/// been on the store, so it's treated as untrusted, as input from the network is.
 pub fn read_kept(data: &[u8]) -> io::Result<(u32, u32, Vec<u8>)> {
     let header = data.get(..12).filter(|h| h.starts_with(KEPT_MAGIC)).ok_or_else(|| invalid("not a page"))?;
     let page = Page::new(word(header, 4), word(header, 8), 0, 8)?;
@@ -308,7 +308,7 @@ pub fn pwg_header(width: u32, height: u32, bits: u32) -> Vec<u8> {
     h
 }
 
-/// A one-page grey PWG raster of `lines`, for tests of what takes one.
+/// A one-page grey PWG raster of `lines`, for tests of code that takes one.
 #[doc(hidden)]
 pub fn pwg(width: u32, height: u32, lines: &[u8]) -> Vec<u8> {
     [PWG_MAGIC.as_slice(), &pwg_header(width, height, 8), lines].concat()

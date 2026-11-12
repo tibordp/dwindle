@@ -32,7 +32,7 @@ fn device() -> io::Result<std::fs::File> {
     std::fs::OpenOptions::new().read(true).write(true).open(node)
 }
 
-/// Where RAM is, from what `/proc/iomem` says of it.
+/// Where RAM is, from `/proc/iomem`'s System RAM line.
 fn ram(iomem: &str) -> io::Result<(u32, u32)> {
     let line = iomem.lines().find(|l| l.ends_with(" : System RAM")).ok_or_else(|| io::Error::other("no System RAM in /proc/iomem"))?;
     let (from, to) = line.split(' ').next().and_then(|r| r.split_once('-')).ok_or_else(|| io::Error::other(format!("/proc/iomem: {line:?}")))?;
@@ -121,7 +121,7 @@ pub fn load(image: &[u8], cmdline: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Boots what was loaded. Only comes back if that can't start.
+/// Boots the loaded kernel. Only comes back if that can't start.
 pub fn exec() -> io::Error {
     match device() {
         Ok(device) => {

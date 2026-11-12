@@ -1,11 +1,11 @@
-//! HTML read into what a page of text shows: blocks (paragraphs, headings, lists, quotes,
+//! HTML read into a page of text: blocks (paragraphs, headings, lists, quotes,
 //! pictures, fields) of styled text, with links resolved against the page's address.
-//! Nothing runs. Of CSS, only what decides whether something shows is followed; otherwise
-//! what an element is for decides how it shows. By default only a page's article is read,
+//! Nothing runs. Of CSS, only the rules that decide whether an element shows are followed;
+//! otherwise an element's tag decides how it shows. By default only a page's article is read,
 //! found as Firefox's reader view finds it.
 //!
-//! Nothing here knows about the screen or the network: what the page needs fetched (style
-//! sheets, pictures, where forms go) is said, for whoever shows it to fetch.
+//! Nothing here knows about the screen or the network: the addresses the page needs fetched
+//! (style sheets, pictures, form targets) are listed, for the program showing the page to fetch.
 
 mod article;
 mod charset;
@@ -24,7 +24,7 @@ pub use url::Url;
 
 pub use charset::decode;
 
-/// How deep elements may nest before what's inside them is left out, so that a hostile
+/// How deep elements may nest before their contents are left out, so that a hostile
 /// page can't run the stack out.
 const DEEPEST: usize = 256;
 /// Style sheets fetched for a page, at most.
@@ -40,7 +40,7 @@ pub struct Document {
     /// From `<title>`, or else the first heading.
     pub title: String,
     pub blocks: Vec<Block>,
-    /// What links lead to, by [`Inline::link`].
+    /// Link targets, by [`Inline::link`].
     pub links: Vec<Url>,
     pub images: Vec<Image>,
     pub forms: Vec<Form>,
@@ -48,7 +48,7 @@ pub struct Document {
     pub has_article: bool,
     /// Only the article was read.
     pub partial: bool,
-    /// Where the page sends whoever reads it straight away, with a `<meta>` refresh.
+    /// The address the page sends the reader to straight away, with a `<meta>` refresh.
     pub refresh: Option<Url>,
 }
 
@@ -58,11 +58,11 @@ pub enum Block {
     List { ordered: bool, start: i64, items: Vec<Vec<Block>> },
     Quote(Vec<Block>),
     Rule,
-    /// Into [`Document::images`], with what to say if it can't be shown.
+    /// Into [`Document::images`], with the alt text to show if the picture can't be shown.
     Image { image: usize, alt: String, link: Option<usize> },
     /// Into [`Document::forms`] and that form's fields.
     Field { form: usize, field: usize },
-    /// Where a link to `#name` goes: what follows.
+    /// The target of a link to `#name`: the blocks after it.
     Anchor(String),
 }
 
@@ -99,7 +99,7 @@ pub struct Image {
     pub height: Option<u32>,
 }
 
-/// A form: what it sends, where, and how.
+/// A form: its fields, its address and its method.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Form {
     pub action: Url,
@@ -107,7 +107,7 @@ pub struct Form {
     pub fields: Vec<Field>,
 }
 
-/// A form, sent: where to, and by `POST`, what as its body.
+/// A form, sent: the address, and by `POST`, the body.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Submission {
     pub url: Url,
@@ -133,8 +133,8 @@ pub enum FieldKind {
 }
 
 impl Form {
-    /// What sending it is, with `typed` for the fields typed in (by field) and `pressed` the
-    /// button pressed, if one was.
+    /// The submission this form makes, with `typed` for the fields typed in (by field) and
+    /// `pressed` the button pressed, if one was.
     pub fn submit(&self, typed: impl Fn(usize) -> Option<String>, pressed: Option<usize>) -> Submission {
         let button = pressed.and_then(|i| match &self.fields.get(i)?.kind {
             FieldKind::Submit { action, post, .. } => Some((action.clone(), *post)),
@@ -202,7 +202,7 @@ pub fn stylesheets(html: &str, url: &Url) -> Vec<Url> {
                         self.sheets.borrow_mut().push(href);
                     }
                 }
-                // What's in these is text, not tags.
+                // The contents of these are text, not tags.
                 "script" => return TokenSinkResult::RawData(RawKind::ScriptData),
                 "style" | "textarea" | "title" | "xmp" | "iframe" | "noembed" | "noframes" => return TokenSinkResult::RawData(RawKind::Rawtext),
                 _ => {}
@@ -233,7 +233,7 @@ pub fn stylesheets(html: &str, url: &Url) -> Vec<Url> {
 /// fetched.
 pub fn read(html: &str, url: &Url, sheets: &[String], options: Options) -> Document {
     let opts = ParseOpts {
-        // Nothing runs, so what `<noscript>` holds is what to show.
+        // Nothing runs, so the contents of `<noscript>` are shown.
         tree_builder: TreeBuilderOpts { scripting_enabled: false, ..Default::default() },
         ..Default::default()
     };
@@ -244,7 +244,7 @@ pub fn read(html: &str, url: &Url, sheets: &[String], options: Options) -> Docum
         .and_then(|href| url.join(href.trim()).ok())
         .unwrap_or_else(|| url.clone());
 
-    // What the page's CSS hides, from its sheets in order and the `<style>`s in it.
+    // The rules that hide elements, from the page's sheets in order and its `<style>`s.
     let mut rules = Vec::new();
     let mut order = 0;
     for sheet in sheets {
@@ -280,7 +280,7 @@ pub fn read(html: &str, url: &Url, sheets: &[String], options: Options) -> Docum
     let mut reader = Reader { base, links: Vec::new(), images: Vec::new(), forms: Vec::new(), form: None, skip, targets };
     let mut flow = Flow::default();
     if partial {
-        // The article's own heading is often outside what's found: put it first.
+        // The article's own heading is often outside the extracted article: put it first.
         if let Some(h1) = find_visible(&body, &reader.skip, &|n| is(n, "h1"))
             && !roots.iter().any(|r| article::descends_from(&h1, r))
         {
@@ -383,7 +383,7 @@ fn find(node: &Handle, pred: &dyn Fn(&Handle) -> bool) -> Option<Handle> {
     None
 }
 
-/// As [`find`], not looking in what's in `skip`.
+/// As [`find`], not looking in the nodes in `skip`.
 fn find_visible(node: &Handle, skip: &HashSet<*const Node>, pred: &dyn Fn(&Handle) -> bool) -> Option<Handle> {
     let mut stack = vec![node.clone()];
     while let Some(n) = stack.pop() {
@@ -447,7 +447,7 @@ fn block(tag: &str) -> bool {
     )
 }
 
-/// Hidden by what it says of itself.
+/// Hidden by its own `hidden` or `aria-hidden` attribute.
 fn hidden(node: &Handle) -> bool {
     attr(node, "hidden").is_some() || attr(node, "aria-hidden").is_some_and(|v| v.eq_ignore_ascii_case("true"))
 }
@@ -513,7 +513,7 @@ struct Reader {
     forms: Vec<Form>,
     /// The form being read, if it can be sent.
     form: Option<usize>,
-    /// What's hidden, or not part of the article.
+    /// The nodes hidden, or not part of the article.
     skip: HashSet<*const Node>,
     /// Places links lead to.
     targets: HashSet<String>,
@@ -535,7 +535,7 @@ impl Reader {
         }
     }
 
-    /// What `node` is inside `flow`, read in `style`, inside link `link`.
+    /// Reads `node` into `flow`, in `style`, inside link `link`.
     fn walk(&mut self, node: &Handle, flow: &mut Flow, style: Style, link: Option<usize>, depth: usize) {
         if depth > DEEPEST {
             return;
@@ -552,7 +552,7 @@ impl Reader {
         }
         for place in [attr(node, "id"), if tag == "a" { attr(node, "name") } else { None }].into_iter().flatten() {
             if self.targets.remove(&place) {
-                // A block's place is after what came before it.
+                // A block's place is after the content before it.
                 if block(tag) {
                     flow.flush();
                 }
@@ -671,7 +671,7 @@ impl Reader {
 
     fn form(&mut self, node: &Handle, flow: &mut Flow, style: Style, link: Option<usize>, depth: usize) {
         let post = method(attr(node, "method")).unwrap_or(false);
-        // What's sent as files or plain text isn't sent at all.
+        // Forms sent as files or plain text aren't sent at all.
         let encoding = attr(node, "enctype").unwrap_or_default().trim().to_ascii_lowercase();
         let sendable = !post || encoding.is_empty() || encoding == "application/x-www-form-urlencoded";
         let action = self.action(attr(node, "action")).unwrap_or_else(|| self.base.clone());
@@ -744,7 +744,7 @@ impl Reader {
         let saved = flow.begin(None);
         let start = if ordered { attr(node, "start").and_then(|s| s.trim().parse().ok()).unwrap_or(1) } else { 1 };
         let mut items: Vec<Vec<Block>> = Vec::new();
-        // What's between items that isn't one goes with the item before it.
+        // Content between items that isn't an item goes with the item before it.
         let mut item = Flow::default();
         let mut open = false;
         for child in node.children.borrow().iter() {
@@ -815,7 +815,7 @@ impl Flow {
             if self.space {
                 self.space = false;
                 let after_break = self.line.last().is_none_or(|l| l.text.ends_with('\n'));
-                // A space goes with what came before, unless that's another link: an
+                // A space goes with the text before it, unless that text is another link: an
                 // underline doesn't reach out over the space after it.
                 let before = self.line.last().map(|l| l.link);
                 if words.is_empty() && !after_break && before.is_some_and(|l| l.is_none() || l == link) {
@@ -1023,7 +1023,7 @@ two"]);
             "<form method=post action=/login><input name=user><input type=password name=pw><input type=submit value='Log in'></form>",
             "<form method=post enctype=multipart/form-data><input type=file name=f><input type=submit value=Upload></form>",
         ));
-        assert_eq!(d.forms.len(), 2, "what's sent as files isn't sent at all");
+        assert_eq!(d.forms.len(), 2, "forms sent as files aren't sent at all");
         let form = &d.forms[0];
         assert_eq!(plain_text(&d.blocks), ["Paragraph: Find", "Field 0.1", "Field 0.3", "Field 0.4", "Field 1.0", "Field 1.1", "Field 1.2"]);
         let sent = form.submit(|i| (i == 1).then(|| "e ink & more".to_owned()), Some(3));

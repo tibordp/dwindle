@@ -183,8 +183,8 @@ impl Search {
     }
 }
 
-/// The Dwindle's move in `p`, the last of the positions whose keys are `seen`. `seed` is what
-/// the easiest level picks at random with.
+/// The Dwindle's move in `p`, the last of the positions whose keys are `seen`. `seed` seeds
+/// the easiest level's random picks.
 pub fn best_move(p: &Position, seen: &[u64], level: Level, seed: u64) -> Option<Move> {
     let roots = p.legal_moves();
     if roots.len() <= 1 {

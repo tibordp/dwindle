@@ -46,13 +46,13 @@ pub enum PadButton {
 pub enum Gesture {
     /// The pointer goes this far, in pixels of the surface.
     Move { x: i32, y: i32 },
-    /// What's under the pointer scrolls, as fingers went this far.
+    /// The content under the pointer scrolls, as fingers went this far.
     Scroll { x: i32, y: i32 },
     Press(PadButton),
     Release(PadButton),
 }
 
-/// What fingers are doing, from the first coming down until the last lifts.
+/// Recognises the fingers' gestures, from the first coming down until the last lifts.
 #[derive(Default)]
 struct Recogniser {
     /// Where each is taken to be, while it's down: it follows the finger, to within
@@ -244,7 +244,7 @@ mod tests {
         Duration::from_millis(n)
     }
 
-    /// What this comes to, each touch being (finger, x, y, phase, time).
+    /// The gestures these touches come to, each being (finger, x, y, phase, time).
     fn run(r: &mut Recogniser, touches: &[(Finger, i32, i32, TouchPhase, u64)]) -> Vec<Gesture> {
         let mut out = Vec::new();
         for &(finger, x, y, phase, at) in touches {
@@ -253,7 +253,7 @@ mod tests {
         out
     }
 
-    /// What the timer comes to at this time.
+    /// The gestures the timer comes to at this time.
     fn wait(r: &mut Recogniser, at: u64) -> Vec<Gesture> {
         let mut out = Vec::new();
         r.timer(ms(at), &mut out);

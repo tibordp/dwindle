@@ -1,14 +1,14 @@
-//! The USB port: what the Kindle is to the computer at the other end of the cable.
+//! The USB port: the device the Kindle is to the computer at the other end of the cable.
 //! The gadget drivers on this kernel run one at a time, so it's one of a network, a
 //! drive, a serial console or nothing at all, and changing means unloading one and
 //! loading another. To the computer that looks like the cable being pulled and plugged
-//! back in. What it is is a setting, kept for every time the cable goes in. A drive the
+//! back in. The mode is a setting, kept for every time the cable goes in. A drive the
 //! computer has ejected stays gone until the cable next goes in, then it's offered again.
 //! The kernel has the [user store](crate::store) mounted whenever a computer isn't being
 //! offered it.
 //!
 //! An app can also borrow the port as an input device, with [`borrow_hid`]. That's not a
-//! setting: the port goes back to what's chosen once the app lets go, and a reboot
+//! setting: the port goes back to the chosen mode once the app lets go, and a reboot
 //! forgets it.
 
 #[cfg(feature = "apps")]
@@ -37,12 +37,12 @@ use crate::{log, net, store};
 /// connects to the bus.
 const STACK: &[&Module] = &[&modules::FSL_OTG_ARC, &modules::EHCI_HCD, &modules::ARCOTG_UDC];
 
-/// What a computer gets as a drive.
+/// The partition a computer gets as a drive.
 const DRIVE: &str = store::DEVICE;
 /// As stock loads it. A Mac's eject doesn't reach the driver without these ids.
 const DRIVE_PARAMS: &str = "removable=1 vendor=0x1949 product=0x0004 release=0x0100";
 const SERIAL_PARAMS: &str = "use_acm=1 iProduct=dwindle";
-/// What the drive is backed by. Empty once the computer has ejected it, and missing
+/// The drive's backing file, in sysfs. Empty once the computer has ejected it, and missing
 /// while the modules are unloaded.
 const DRIVE_BACKING: &str = "/sys/devices/platform/fsl-usb2-udc/gadget/gadget-lun0/file";
 const BLKFLSBUF: libc::c_ulong = 0x1261;
@@ -118,9 +118,9 @@ impl settings::Type for Mode {
     }
 }
 
-/// What's loaded, readable while [`PORT`] is held through a change.
+/// The mode loaded, readable while [`PORT`] is held through a change.
 static LOADED: AtomicU8 = AtomicU8::new(Mode::Network as u8);
-/// An app has the port as HID, whatever's chosen. Written with [`PORT`] held.
+/// An app has the port as HID, over the chosen mode. Written with [`PORT`] held.
 static BORROWED: AtomicBool = AtomicBool::new(false);
 /// The cable's been out since the computer ejected the drive.
 static PULLED_SINCE_EJECT: AtomicBool = AtomicBool::new(false);
@@ -143,7 +143,7 @@ fn port() -> std::sync::MutexGuard<'static, Port> {
 }
 
 /// Loads the stack and `mode`'s gadget, or just the cable detection if it has none. The
-/// stack is logged and carried on from, as the gadget's what can tell whether it's
+/// stack is logged and carried on from, as only the gadget can tell whether it's
 /// working.
 fn load(mode: Mode) -> io::Result<()> {
     let stack = if mode.gadget().is_some() { STACK } else { &STACK[..1] };
@@ -170,7 +170,7 @@ fn load(mode: Mode) -> io::Result<()> {
     Ok(())
 }
 
-/// Unloads `mode`'s gadget and what's under it, but for `fsl_otg_arc`: the PMIC's cable
+/// Unloads `mode`'s gadget and the modules under it, but for `fsl_otg_arc`: the PMIC's cable
 /// detection holds it, and suspend works without unloading it. If the gadget won't go,
 /// everything stays as it was.
 fn unload(mode: Mode) -> io::Result<()> {
@@ -207,8 +207,8 @@ fn unload(mode: Mode) -> io::Result<()> {
     Ok(())
 }
 
-/// Puts what the computer wrote on the eMMC and forgets what's cached of the partition,
-/// so that whatever reads it next sees that.
+/// Puts the computer's writes on the eMMC and forgets the partition's cached blocks, so
+/// that the next reader sees them.
 fn flush() -> io::Result<()> {
     let drive = File::options().read(true).write(true).open(DRIVE)?;
     drive.sync_all()?;
@@ -231,7 +231,7 @@ fn check(want: Mode) -> io::Result<()> {
     Ok(())
 }
 
-/// The port as it comes up at boot: what's chosen, or a network if that doesn't work.
+/// The port as it comes up at boot: the chosen mode, or a network if that doesn't work.
 pub fn start() {
     let _port = port();
     let want = mode();
@@ -266,17 +266,17 @@ fn loaded() -> Mode {
     }
 }
 
-/// What's chosen, for whenever the cable goes in.
+/// The chosen mode, for whenever the cable goes in.
 pub fn mode() -> Mode {
     settings::get(&keys::USB_MODE)
 }
 
-/// What it is right now: what's chosen, unless an app has borrowed it.
+/// The mode right now: the chosen one, unless an app has borrowed the port.
 pub fn active() -> Mode {
     loaded()
 }
 
-/// What it should be right now.
+/// The mode the port should have right now.
 fn wanted() -> Mode {
     if BORROWED.load(Ordering::SeqCst) { Mode::Hid } else { mode() }
 }
@@ -300,7 +300,7 @@ pub fn choose(mode: Mode) -> io::Result<()> {
 #[cfg(feature = "apps")]
 pub struct Hid(());
 
-/// Makes the port a mouse until what this returns goes away, or says why it can't be, in
+/// Makes the port a mouse until the returned [`Hid`] goes away, or says why it can't be, in
 /// which case it stays as it was. It blocks for as long as the modules take.
 #[cfg(feature = "apps")]
 pub fn borrow_hid() -> io::Result<Hid> {
@@ -372,7 +372,7 @@ fn reoffer() -> io::Result<()> {
     Ok(())
 }
 
-/// What the computer wrote before ejecting the drive is there to see, and the store is
+/// The computer's writes before ejecting the drive are there to see, and the store is
 /// back here.
 fn after_eject() {
     let _port = port();
@@ -384,8 +384,8 @@ fn after_eject() {
     }
 }
 
-/// What [`follow`] goes by: whether the cable's in, what it should be, and whether it's
-/// an ejected drive.
+/// The state [`follow`] goes by: whether the cable's in, the mode it should have, and whether
+/// it's an ejected drive.
 pub fn state() -> (bool, Mode, bool) {
     (power::usb_power().unwrap_or(true), wanted(), ejected())
 }
@@ -395,7 +395,7 @@ pub fn serial_up() -> bool {
     SERIAL_UP.load(Ordering::SeqCst)
 }
 
-/// Makes the port what it should be by the time it's its turn.
+/// Gives the port the mode it should have by the time it's its turn.
 async fn settle() -> io::Result<()> {
     tokio::task::spawn_blocking(|| {
         let port = port();
@@ -412,7 +412,7 @@ fn stay_awake(mode: Mode, wanted: bool) {
     }
 }
 
-/// Makes the port what [`state`] says, for as long as that stays as it is. With a drive
+/// Gives the port the mode [`state`] says, for as long as that stays as it is. With a drive
 /// in a computer it watches for the eject, since nothing says when that happens.
 pub async fn follow((plugged, mode, was_ejected): (bool, Mode, bool)) -> io::Result<()> {
     settle().await?;
@@ -441,7 +441,7 @@ fn set(want: Mode) -> io::Result<()> {
 }
 
 /// Makes the port this, with the store going to a computer or coming back from one. On
-/// failure it goes back to what it was. Something here using the store is a failure.
+/// failure it goes back to its old mode. Something here using the store is a failure.
 fn change(port: &Port, want: Mode) -> io::Result<()> {
     let was = loaded();
     if was == want {
@@ -465,8 +465,8 @@ fn change(port: &Port, want: Mode) -> io::Result<()> {
     Ok(())
 }
 
-/// Unloads what's there and loads what's wanted, unless the port is asleep, or puts back
-/// what was there if that won't load.
+/// Unloads the old gadget and loads the wanted one, unless the port is asleep, or puts back
+/// the old one if that won't load.
 fn swap(port: &Port, was: Mode, want: Mode) -> io::Result<()> {
     if !port.asleep {
         unload(was)?;

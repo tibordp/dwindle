@@ -1,7 +1,8 @@
-//! As much CSS as decides what shows: rules that set `display` or `visibility`, the selectors they're for,
-//! and the media queries around them, for a narrow, monochrome, touch screen. Rules for what
-//! only shows on hover, focus or with a box ticked (anything with a pseudo-class) are left
-//! out, so what they'd show stays as the rest of the sheet has it.
+//! The part of CSS that decides whether elements show: rules that set `display` or
+//! `visibility`, their selectors, and the media queries around them, for a narrow, monochrome,
+//! touch screen. Rules for elements that only show on hover, focus or with a box ticked
+//! (anything with a pseudo-class) are left out, so those elements stay as the rest of the sheet
+//! has them.
 
 use std::collections::{HashMap, HashSet};
 
@@ -221,7 +222,7 @@ fn ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '-' || c == '_' || !c.is_ascii()
 }
 
-/// An identifier from the start of `s`, escapes undone, and what's after it.
+/// An identifier from the start of `s`, escapes undone, and the rest of `s`.
 fn ident(s: &str) -> (String, &str) {
     let mut out = String::new();
     let mut chars = s.char_indices().peekable();
@@ -257,7 +258,7 @@ fn ident(s: &str) -> (String, &str) {
     (out, "")
 }
 
-/// A selector this can match, from the right, and its specificity; none for what has
+/// A selector this can match, from the right, and its specificity; none for selectors with
 /// pseudo-classes or anything else this doesn't follow.
 fn parse_selector(s: &str) -> Option<(Vec<(Compound, Combinator)>, (u16, u16, u16))> {
     let mut compounds: Vec<(Compound, Combinator)> = Vec::new();
@@ -489,7 +490,7 @@ fn feature(f: &str) -> bool {
     }
 }
 
-/// Elements the rules hide, with what's in them: by where they are in memory.
+/// Elements the rules hide, with their descendants: by their addresses in memory.
 pub fn hidden(root: &Handle, rules: &[Rule]) -> HashSet<*const Node> {
     let mut by_id: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut by_class: HashMap<&str, Vec<usize>> = HashMap::new();

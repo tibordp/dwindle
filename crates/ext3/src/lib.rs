@@ -1,7 +1,7 @@
 //! Makes an empty ext3 filesystem, as `mke2fs -t ext3` would, for a chroot's image. Once it's
 //! mounted, the kernel does the rest.
 //!
-//! What it makes: 4 KiB blocks and 128-byte inodes, one inode per 16 KiB, groups of 32768
+//! Its layout: 4 KiB blocks and 128-byte inodes, one inode per 16 KiB, groups of 32768
 //! blocks, with copies of the superblock and the group descriptors in groups 0, 1 and the powers
 //! of 3, 5 and 7 (`sparse_super`). Features: `has_journal`, `ext_attr`, `dir_index`, `filetype`,
 //! `sparse_super` and `large_file`, and nothing else, as Linux 3.0's ext3 has to mount it. No
@@ -12,7 +12,7 @@
 //! [`Layout::write`], every block in order, [`Layout::write_sparse`] into a new file that
 //! reads as zeros already, or [`Layout::write_over`] into a file that holds anything. ext3
 //! and e2fsck read only the blocks that the last of these writes, and the journal starts at
-//! [`Options::journal_sequence`], so what's left in the rest is never looked at.
+//! [`Options::journal_sequence`], so the rest of the image is never looked at.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -46,7 +46,7 @@ const S_IFDIR: u16 = 0o040000;
 const S_IFREG: u16 = 0o100000;
 const FT_DIR: u8 = 2;
 
-/// What isn't worked out: who it is and when.
+/// The settings not worked out from the size: its label, ids and time.
 #[derive(Clone, Debug)]
 pub struct Options {
     /// Up to 16 bytes, as `e2label` shows it.
@@ -251,8 +251,8 @@ fn entry(block: &mut [u8], at: usize, inode: u32, name: &[u8], kind: u8, last: b
     at + length
 }
 
-/// A file's blocks, allocated with the indirect blocks before what they point to, as mke2fs
-/// does. Returns its pointers, and the indirect blocks with what's in them.
+/// A file's blocks, allocated with the indirect blocks before the blocks they point to, as
+/// mke2fs does. Returns its pointers, and the indirect blocks with their contents.
 fn map_file(data: u32, blocks: &mut Blocks) -> ([u32; 15], Vec<(u32, Box<[u8]>)>, u32) {
     const PER: u32 = (BLOCK / 4) as u32;
     assert!(data <= 12 + PER + PER * PER, "a file that big needs triple indirection");
@@ -467,7 +467,7 @@ impl Layout {
         to.flush()
     }
 
-    /// Writes what ext3 and e2fsck read, into a file of the right size that holds anything:
+    /// Writes the blocks ext3 and e2fsck read, into a file of the right size that holds anything:
     /// the blocks that aren't zeros, and the inode tables in full. Says how many bytes of how
     /// many are written, every 4 MiB or so.
     pub fn write_over(&self, to: &std::fs::File, mut progress: impl FnMut(u64, u64)) -> io::Result<()> {
@@ -495,8 +495,8 @@ impl Layout {
         to.sync_all()
     }
 
-    /// Writes only what isn't zeros, into a file that reads as zeros already, such as a new
-    /// one, which it makes the right size.
+    /// Writes only the blocks that aren't zeros, into a file that reads as zeros already,
+    /// such as a new one, which it makes the right size.
     pub fn write_sparse(&self, to: &mut std::fs::File) -> io::Result<()> {
         to.set_len(self.bytes())?;
         for (block, content) in &self.written {

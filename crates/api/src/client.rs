@@ -24,7 +24,7 @@ type Answer = Result<Vec<u8>, Error>;
 enum Waiter {
     Future(oneshot::Sender<Answer>),
     Now(mpsc::Sender<Answer>),
-    /// Nobody waits: if it failed, that's said, as what this is.
+    /// Nobody waits: if it failed, that goes to the log, under this name for the call.
     Told(String),
 }
 
@@ -109,13 +109,13 @@ impl Client {
 
     /// A call nobody waits for the answer to: something the host is told, in order with
     /// everything else said to it. If it fails, that goes to the log and no further, so
-    /// it's for what can't usefully fail.
+    /// it's for calls that can't usefully fail.
     pub fn tell(&self, interface: &str, method: u16, args: &impl Serialize) {
         self.start(Waiter::Told(format!("{interface} #{method}")), interface, method, wire::to_bytes(args), Vec::new());
     }
 
     /// A call that takes as long as it takes. It's on its way as soon as this returns, and
-    /// dropping what this returns cancels it.
+    /// dropping the returned [`Pending`] cancels it.
     pub fn call<R: DeserializeOwned>(self: &Arc<Client>, interface: &str, method: u16, args: &impl Serialize) -> Pending<R> {
         self.call_with_fds(interface, method, args, Vec::new())
     }
@@ -138,7 +138,7 @@ impl Client {
         answer.map(|r| (r, fds))
     }
 
-    /// A new handle, for a call to make what it stands for.
+    /// A new handle, for a call that makes the host keep something under it.
     pub fn handle(self: &Arc<Client>) -> Handle {
         Handle { client: self.clone(), id: self.next_handle.fetch_add(1, Ordering::Relaxed) }
     }
@@ -197,14 +197,14 @@ impl Drop for Handle {
 
 static CLIENT: OnceLock<Arc<Client>> = OnceLock::new();
 
-/// Says what the interfaces go through, once and for all.
+/// Sets the client the interfaces go through, once and for all.
 pub fn install(client: Arc<Client>) {
     if CLIENT.set(client).is_err() {
         panic!("there's already a way to the host");
     }
 }
 
-/// What the interfaces go through. There's one by the time an app runs.
+/// The client the interfaces go through. There's one by the time an app runs.
 pub fn client() -> &'static Arc<Client> {
     CLIENT.get().expect("there's no way to the host")
 }

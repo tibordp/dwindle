@@ -1,10 +1,10 @@
-//! Settings: what dwindle keeps across boots, as dconf-style paths
+//! Settings: the values dwindle keeps across boots, as dconf-style paths
 //! (`/power/dim`) in one file. It is read once at boot; from then on the
 //! copy in memory is the truth, and changes are saved a moment later,
 //! safely. Edits made to the file while dwindle runs are overwritten.
 //!
 //! Every setting is declared in [`keys`] with its type and default. Only
-//! what was set is written, so a new default reaches everyone who never
+//! the values set are written, so a new default reaches everyone who never
 //! changed it. A value this build can't read, or a key it doesn't know,
 //! gets a warning at load and the default for just that key, and stays in
 //! the file as it was, for the build that wrote it. Changes are checked
@@ -306,8 +306,8 @@ impl<T> Key<T> {
     }
 }
 
-/// A setting with its type out of the way: what the store and the shell
-/// need.
+/// A setting with its type out of the way: the interface the store and the
+/// shell need.
 pub(crate) trait Entry: Sync {
     fn path(&self) -> &'static str;
     fn doc(&self) -> &'static str;
@@ -454,14 +454,14 @@ impl Settings {
     }
 
     /// Reads `file`, if there is one, and saves there from now on. Returns
-    /// what's worth logging.
+    /// the messages worth logging.
     fn load(&self, file: &Path) -> Vec<String> {
         let schema = self.state().store.schema;
         let (store, mut notes) = match std::fs::read_to_string(file) {
             Ok(text) => Store::parse(schema, &text),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Store::new(schema), Vec::new()),
             Err(e) => {
-                // Saving would replace what may only be unreadable for now.
+                // Saving would replace a file that may only be unreadable for now.
                 return vec![format!("reading {}: {e}; nothing will be saved this boot", file.display())];
             }
         };
@@ -564,7 +564,7 @@ pub fn load(file: &Path) {
     });
 }
 
-/// Saves now what hasn't been saved yet: before a reboot or a sleep that
+/// Saves the unsaved changes now: before a reboot or a sleep that
 /// the battery might not survive.
 pub fn flush() {
     if let Err(e) = SETTINGS.save() {

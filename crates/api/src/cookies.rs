@@ -1,4 +1,4 @@
-//! Cookies, kept in memory for as long as whoever holds the jar: what sites set over
+//! Cookies, kept in memory for as long as whoever holds the jar: the ones sites set over
 //! [`crate::http::page`] and want back. Everything is over HTTPS, so `Secure` changes nothing;
 //! nothing runs, so `HttpOnly` doesn't either. Without a list of public suffixes, a cookie for
 //! a whole top-level domain is refused, but one for `co.uk` isn't.
@@ -82,7 +82,7 @@ impl Cookies {
         Cookies::default()
     }
 
-    /// What to send to `host` for `path` at `now`, as a `Cookie` header, if anything.
+    /// The `Cookie` header to send to `host` for `path` at `now`, if any.
     pub fn header(&self, host: &str, path: &str, now: i64) -> Option<String> {
         let mut jar = self.jar.lock().ok()?;
         jar.retain(|c| c.expires.is_none_or(|e| e > now));
@@ -96,7 +96,7 @@ impl Cookies {
         (!sent.is_empty()).then(|| sent.iter().map(|c| format!("{}={}", c.name, c.value)).collect::<Vec<_>>().join("; "))
     }
 
-    /// Keeps what a `Set-Cookie` from `host`, for a page at `path`, says, at `now`.
+    /// Keeps the cookie a `Set-Cookie` from `host`, for a page at `path`, sets, at `now`.
     pub fn store(&self, host: &str, path: &str, set_cookie: &str, now: i64) {
         if set_cookie.len() > LARGEST {
             return;

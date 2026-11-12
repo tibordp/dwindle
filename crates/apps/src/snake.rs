@@ -51,7 +51,7 @@ impl Dir {
 
 type Cell = (i32, i32);
 
-/// What a step did.
+/// A step's outcome.
 #[derive(Debug, PartialEq, Eq)]
 enum Step {
     Moved { head: Cell, vacated: Option<Cell>, food: Option<Cell> },

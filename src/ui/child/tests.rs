@@ -113,13 +113,13 @@ async fn a_tree_paints_takes_touches_and_asks_across_the_socket() {
         }
     }
 
-    // Closing the socket is what asks it to stop.
+    // Closing the socket asks it to stop.
     drop(tell);
     tokio::time::timeout(WAIT, app).await.expect("it should stop").unwrap();
     assert_eq!(tokio::time::timeout(WAIT, hearing).await.unwrap().unwrap(), None);
 }
 
-/// What an app's end of the socket writes to the host.
+/// Writes `bytes` to the host from an app's end of the socket.
 async fn say(socket: OwnedFd, bytes: &[u8]) {
     let (_, mut to) = stream(socket).unwrap().into_split();
     to.write_all(bytes).await.unwrap();

@@ -1,5 +1,5 @@
-//! What the battery has been doing: its level every so often and around each sleep, kept
-//! for two days, and what the last sleep cost. Looking never wakes the system: while it's
+//! The battery's history: its level every so often and around each sleep, kept for two
+//! days, and the last sleep's cost. Looking never wakes the system: while it's
 //! asleep nothing's recorded, and a chart goes straight across.
 
 use std::collections::VecDeque;
@@ -27,7 +27,7 @@ pub struct Sample {
     pub charger: bool,
 }
 
-/// What a sleep took.
+/// A sleep's length and the charge it used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Slept {
     pub took: Duration,
@@ -56,7 +56,7 @@ fn charge() -> Option<u32> {
     gauge().ok().map(|g| g.charge_mah)
 }
 
-/// What's recorded, oldest first.
+/// The recorded samples, oldest first.
 pub fn samples() -> Vec<Sample> {
     with(|h| h.samples.iter().copied().collect())
 }
@@ -86,7 +86,7 @@ fn render(samples: impl IntoIterator<Item = Sample>) -> String {
     samples.into_iter().map(|s| format!("{} {} {}\n", s.at, s.percent, u8::from(s.charger))).collect()
 }
 
-/// What can be made out of what was saved.
+/// The samples readable from the saved text.
 #[cfg_attr(not(feature = "persistence"), allow(dead_code))]
 fn parse(text: &str) -> Vec<Sample> {
     let sample = |line: &str| {
@@ -96,7 +96,7 @@ fn parse(text: &str) -> Vec<Sample> {
     text.lines().filter_map(sample).collect()
 }
 
-/// Writes down what's new. The recovery build keeps nothing, so it knows only this boot.
+/// Writes down the new samples. The recovery build keeps nothing, so it knows only this boot.
 pub fn save() {
     let text = with(|h| std::mem::take(&mut h.unsaved).then(|| render(h.samples.iter().copied())));
     #[cfg(feature = "persistence")]

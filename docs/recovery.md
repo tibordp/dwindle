@@ -4,7 +4,7 @@ A second build of dwindle, for when everything else has gone wrong: a fixed,
 known-good userspace to fall back on. It's the same code built with
 `--no-default-features`, so it needs nothing of dwindle's but its own binary.
 
-## What boots
+## The shim and its slots
 
 `/sbin/init` is the shim, `crates/shim`, small enough to read in one sitting since it
 can't be fixed in place if it's wrong:
@@ -21,7 +21,7 @@ trusted. `scripts/kindle.sh recovery` installs the recovery build as `trial`, ar
 reboots. Booted from any slot but recovery's, the recovery build's home page has a
 `Replace recovery` tile, which makes the build running then the recovery: a hard link to
 `/sbin/dwindle.recovery.new`, renamed over `/sbin/dwindle.recovery`, with a sync on either
-side. So what becomes recovery is the file that booted and was tried, not another copy of it.
+side. So the new recovery is the file that booted and was tried, not another copy of it.
 The previous recovery is kept as `/sbin/dwindle.recovery.prev`. Should the slot's file
 have been replaced since the boot, nothing changes. A recovery that doesn't work would reboot
 forever, with only a serial adapter to get out of that, as a firmware update takes getting a
@@ -46,7 +46,7 @@ build with our kernel and without it, and `scripts/kindle.sh build` builds main 
 recovery, so that shows up at once.
 
 **Adding a feature, decide whether recovery has it.** If not, put it behind a
-feature, new or existing. If so, it has to manage without whatever's left out.
+feature, new or existing. If so, it has to manage without the features left out.
 
 | Feature | Without it |
 |---|---|
@@ -62,7 +62,7 @@ feature, new or existing. If so, it has to manage without whatever's left out.
 As a backstop, `scripts/kindle.sh build` fails if the recovery binary mentions
 `/var/local` or `authorized_keys`.
 
-## What it depends on
+## Dependencies
 
 | Needs | From | If it's not there |
 |---|---|---|
@@ -72,7 +72,7 @@ As a backstop, `scripts/kindle.sh build` fails if the recovery binary mentions
 | `/etc/resolv.conf`, a symlink into `/var/run` | the root filesystem | no name lookups |
 | The waveform | nothing of ours: see below | |
 
-## The waveform, and what runs before us
+## The waveform, and Amazon's code that runs before us
 
 The panel needs nothing from dwindle. The kernel image has an initramfs linked
 into it, so it doesn't show on the command line. Its `/init` is Amazon's
@@ -106,13 +106,13 @@ ours. This is from its strings and the boot log, not from reading the code.
 
 ## The home page
 
-What it opens on, to read from across the room and act on with no computer: the
-password and how to log in, the USB and Wi-Fi addresses, then tiles for what to do
-next. `Boot dwindle` arms and reboots, `Restart recovery` reboots without arming, and
-`Power off` arms and turns off, each after asking. `USB` changes what the port is on the
+The page recovery opens on, to read from across the room and act on with no computer: the
+password and how to log in, the USB and Wi-Fi addresses, then tiles for the next step.
+`Boot dwindle` arms and reboots, `Restart recovery` reboots without arming, and
+`Power off` arms and turns off, each after asking. `USB` changes the port's mode on the
 spot, `Wi-Fi` and `Settings` open those pages. Booted from another slot, `Replace recovery`
-takes the place of `USB`, also after asking, and USB is in Settings. The log fills what's left. Everything's a
-fixed size, so nothing moves as what it shows changes.
+takes the place of `USB`, also after asking, and USB is in Settings. The log fills the rest of
+the page. Everything's a fixed size, so nothing moves as the page's contents change.
 
 ## Getting in
 
@@ -121,7 +121,7 @@ anyone, so it can't carry anyone's key.
 
 - **The host key** is made at each boot, so clients have to skip checking it.
 - **The password** is random, made at each boot, and shown on the panel. Knowing
-  it means being there. If the panel itself is what's broken, this doesn't help.
+  it means being there. If the panel itself is broken, this doesn't help.
 - **Entropy** comes from crediting the pool as it is at boot, since this kernel
   has no `getrandom` and crypto would otherwise wait minutes on `/dev/random`.
   That's weak, and accepted: it's a throwaway host key on a 3.0 kernel with no
@@ -132,7 +132,7 @@ anyone, so it can't carry anyone's key.
 `update*.bin` on it when nothing else works, which Amazon's initramfs installs on the next
 boot, or to reformat it. It can also be a serial port with the shell on it and no password, as getting
 there takes the screen or a shell already, or just charge. A drive that's been ejected
-comes back when the cable's pulled. What's chosen lasts until the next boot here, which
+comes back when the cable's pulled. The chosen mode lasts until the next boot here, which
 is a network; the main build keeps it in the `/usb/mode` setting.
 
 Wi-Fi is there, but knows no networks; the settings app joins one until the next

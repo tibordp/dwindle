@@ -46,9 +46,9 @@ fn refresh() -> io::Result<()> {
     crate::sys::write_atomic(std::path::Path::new(SEED), &seed, 0o600)
 }
 
-/// With no seed to read, credits what the pool has anyway, so that nothing
-/// waits minutes on /dev/random. This is weak early in a boot; what it protects
-/// here is a host key that's thrown away at the next one.
+/// With no seed to read, credits the pool's entropy anyway, so that nothing
+/// waits minutes on /dev/random. This is weak early in a boot; here it protects
+/// only a host key that's thrown away at the next one.
 #[cfg(not(feature = "persistence"))]
 pub fn seed_without_disk() {
     let before = entropy_avail();

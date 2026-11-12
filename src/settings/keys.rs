@@ -1,4 +1,4 @@
-//! Every setting there is: its path, type, default and what it is for. A
+//! Every setting there is: its path, type, default and purpose. A
 //! `*` in a path stands for a directory made from it, one per thing (one
 //! per Wi-Fi network), named with [`super::name`].
 
@@ -25,7 +25,7 @@ pub const USB_SLEEP: Key<Option<Duration>> = Key::new(
 );
 
 pub const USB_MODE: Key<crate::usb::Mode> =
-    Key::new("/usb/mode", crate::usb::Mode::Network, "what a computer sees on the USB port when plugged in: network, drive, serial or charge");
+    Key::new("/usb/mode", crate::usb::Mode::Network, "how a computer sees the USB port when plugged in: network, drive, serial or charge");
 
 pub const WIFI_PMK: Key<Option<[u8; 32]>> =
     Key::new("/wifi/networks/*/pmk", None, "WPA2 key, as wpa_passphrase prints keys; set by `wifi join`").secret();
@@ -66,7 +66,7 @@ pub const TIME_ZONE: Key<Zone> = Key::new("/time/zone", Zone(Cow::Borrowed("UTC"
 pub const WEATHER_PLACE: Key<Option<super::Place>> = Key::new("/weather/place", None, "place for the Weather app, as latitude longitude name (46.05 14.51 Ljubljana), or nowhere");
 
 #[cfg(feature = "apps")]
-pub const PRINT_ENABLED: Key<bool> = Key::new("/print/enabled", true, "whether others on the network can print to the Kindle; what's printed shows in Paper");
+pub const PRINT_ENABLED: Key<bool> = Key::new("/print/enabled", true, "whether others on the network can print to the Dwindle; the printed pages show in Paper");
 
 #[cfg(feature = "apps")]
 pub const VNC_ENABLED: Key<bool> = Key::new("/vnc/enabled", false, "whether others on the network can see and use the screen over VNC");

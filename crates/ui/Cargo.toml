@@ -17,5 +17,5 @@ swash = "0.2"
 zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
 
 [features]
-# What crosses between processes can be sent.
+# The types that cross between processes can be sent.
 serde = ["dep:serde"]

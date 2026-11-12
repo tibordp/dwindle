@@ -1,8 +1,8 @@
-//! What a program on a terminal sees: a grid of cells, a cursor, and the modes it's set, as
-//! `xterm-256color` describes them. Bytes go in through [`Term::feed`]; what changed is
-//! marked by row for whoever draws it.
+//! The screen a program on a terminal sees: a grid of cells, a cursor, and the modes it's set,
+//! as `xterm-256color` describes them. Bytes go in through [`Term::feed`]; changed rows are
+//! marked for the widget that draws them.
 //!
-//! What's here is what xterm-256color's terminfo promises, and the requests programs make
+//! This covers the features xterm-256color's terminfo promises, and the requests programs make
 //! of it: scroll regions, inserting and deleting, attributes and 256 colours and truecolour,
 //! the alternate screen, the DEC line-drawing set, the cursor and keypad modes, bracketed
 //! paste, titles, and answers to the device attribute and cursor position requests. Every
@@ -60,7 +60,7 @@ pub enum Mouse {
     All,
 }
 
-/// What a program can set.
+/// The modes a program can set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Modes {
     pub autowrap: bool,
@@ -112,14 +112,14 @@ struct Saved {
     shifted: bool,
 }
 
-/// The state: what's on the screen and what the program's set.
+/// The state: the screen's contents and the modes the program's set.
 pub struct Screen {
     pub cols: usize,
     pub rows: usize,
     lines: Vec<Line>,
     /// The main screen's lines while the alternate one is up.
     main: Option<Vec<Line>>,
-    /// What's scrolled off the top of the main screen, oldest first.
+    /// Lines scrolled off the top of the main screen, oldest first.
     pub scrollback: VecDeque<Line>,
     pub scrollback_most: usize,
     pub col: usize,
@@ -197,7 +197,7 @@ impl Screen {
         std::mem::take(&mut self.scrolled)
     }
 
-    /// What the program asked to be told: to write back to it.
+    /// Answers to the program's requests: to write back to it.
     pub fn take_responses(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.responses)
     }
@@ -219,7 +219,7 @@ impl Screen {
 
     /// A new size, as the window's changed: lines are cut or filled out on the right, and
     /// rows go from the bottom while they're blank below the cursor, and then into the
-    /// scrollback from the top, so the cursor stays where it was among what's around it.
+    /// scrollback from the top, so the cursor stays where it was among the lines around it.
     pub fn resize(&mut self, cols: usize, rows: usize) {
         let (cols, rows) = (cols.max(1), rows.max(1));
         if (cols, rows) == (self.cols, self.rows) {
@@ -267,8 +267,8 @@ impl Screen {
         }
     }
 
-    /// Up by `n` within the scroll region: what goes off the top of the main screen's whole
-    /// height goes into the scrollback.
+    /// Up by `n` within the scroll region: lines going off the top of the main screen's whole
+    /// height go into the scrollback.
     fn scroll_up(&mut self, n: usize) {
         let n = n.min(self.bottom - self.top + 1);
         for _ in 0..n {
@@ -808,12 +808,12 @@ impl Term {
         Term { parser: vte::Parser::new(), screen: Screen::new(cols, rows), on_resize: None }
     }
 
-    /// What's called with the new columns and rows when the size changes.
+    /// Sets the function called with the new columns and rows when the size changes.
     pub fn on_resize(&mut self, f: impl FnMut(usize, usize) + Send + 'static) {
         self.on_resize = Some(Box::new(f));
     }
 
-    /// What the program wrote.
+    /// Feeds in the program's output.
     pub fn feed(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.screen, bytes);
     }

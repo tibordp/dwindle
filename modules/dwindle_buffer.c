@@ -3,8 +3,8 @@
  * Memory for an app and PID 1 to share, which an app can't take away.
  *
  * A file on a tmpfs can be truncated by anyone with a writable descriptor, which an app needs
- * to map it, and reading what's been truncated is a SIGBUS for whoever's reading. Later
- * kernels have memfd seals for that, but this one doesn't. What's here isn't a regular file, so
+ * to map it, and reading a truncated page is a SIGBUS for whoever's reading. Later
+ * kernels have memfd seals for that, but this one doesn't. This buffer isn't a regular file, so
  * ftruncate() doesn't apply, and its pages are all there from the start.
  *
  * Only root can open one. It gets a size once, with SET_SIZE, before being handed over.

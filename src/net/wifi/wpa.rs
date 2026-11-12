@@ -207,7 +207,7 @@ pub struct Handshake {
     spa: [u8; 6],
     /// Our RSN element, exactly as sent in the association request.
     our_ie: Vec<u8>,
-    /// What the AP advertised; message 3 must agree.
+    /// The AP's advertised RSN element; message 3 must agree.
     ap_rsn: Rsn,
     snonce: [u8; 32],
     anonce: Option<[u8; 32]>,
@@ -408,7 +408,7 @@ mod tests {
         );
     }
 
-    /// RFC 3394 AES key wrap: what the AP does to key data.
+    /// RFC 3394 AES key wrap, which the AP applies to key data.
     fn aes_wrap(kek: &[u8; 16], plain: &[u8]) -> Vec<u8> {
         let cipher = Aes128::new(&Array::from(*kek));
         let n = plain.len() / 8;

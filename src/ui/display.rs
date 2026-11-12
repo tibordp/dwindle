@@ -134,8 +134,8 @@ const _: () = assert!(size_of::<UpdateData>() == 72);
 const _: () = assert!(size_of::<UpdateMarkerData>() == 8);
 
 /// The waveforms the driver is to choose between if it has to send an update again, for
-/// what's black and white and for what has greys. An update that changes pixels another is
-/// still changing waits for that one, and is then sent with the waveform chosen by what's in
+/// black-and-white updates and for those with greys. An update that changes pixels another is
+/// still changing waits for that one, and is then sent with the waveform chosen by the pixels in
 /// it, from these two: left unsaid they're DU and GC16, so a cleanup that met the press
 /// before it, as most do, went out as GC16 and a stroke as DU. Said, each goes out as it
 /// was asked for: a fast one as itself, a full refresh as GC16, anything else as GL16.

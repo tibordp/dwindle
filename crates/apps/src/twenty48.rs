@@ -80,8 +80,8 @@ impl Dir {
 }
 
 /// Slides a line's tiles towards its start, merging equal neighbours: a tile made by a
-/// merge doesn't merge again in the same move. Returns the line and what the merges add
-/// to the score.
+/// merge doesn't merge again in the same move. Returns the line and the points the merges
+/// add to the score.
 fn slide(line: [u32; SIDE]) -> ([u32; SIDE], u32) {
     let mut out = [0; SIDE];
     let mut placed = 0;
@@ -316,7 +316,7 @@ struct Swipe {
 
 #[derive(Default)]
 struct BoardState {
-    /// What the last frame showed.
+    /// The cells the last frame showed.
     drawn: Option<Cells>,
     /// The cells that differ from the frame before, to go out fast.
     changed: Vec<(usize, usize)>,
@@ -348,7 +348,7 @@ impl Widget<Msg> for Board {
                 paint_tile(cx.fonts, p, cell_rect(tile, r, c), value);
             }
         }
-        // Black and white only, so that what changes goes out fast and needs no cleaning up.
+        // Black and white only, so that changes go out fast and need no cleaning up.
         p.threshold(Rect::new(0, 0, tree.size.w, tree.size.h));
         for &(r, c) in &s.changed {
             cx.feedback(p, cell_rect(tile, r, c));
@@ -664,7 +664,7 @@ mod tests {
         assert_eq!(ui.output(), vec![Msg::Move(Dir::Left), Msg::Move(Dir::Up)], "once a swipe, and a tap is none");
     }
 
-    /// Writes what the game looks like as PGM files where `TWENTY48_SCREENS` says, to look
+    /// Writes pictures of the game as PGM files where `TWENTY48_SCREENS` says, to look
     /// at: `cargo test --lib -- --ignored twenty48_screens`.
     #[test]
     #[ignore]

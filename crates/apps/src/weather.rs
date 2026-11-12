@@ -1,6 +1,6 @@
 //! The weather somewhere, from Open-Meteo, whose free API needs no key: now, the next
 //! day by the hour and the week by the day. The place comes from searching their
-//! place names and stays chosen, and what was last fetched is kept, so there's something
+//! place names and stays chosen, and the last forecast fetched is kept, so there's something
 //! to show with no network. The layout stays the same whatever it's showing.
 //!
 //! While the system sleeps it stays up, without the controls, and wakes the system once
@@ -37,7 +37,7 @@ fn saved_file() -> std::path::PathBuf {
 fn saved_place() -> Option<Place> {
     settings::get(PLACE).and_then(|text| Place::parse(&text).ok().flatten())
 }
-/// How long what's fetched is good for. Their current conditions change every 15 minutes.
+/// How long a fetched forecast is good for. Their current conditions change every 15 minutes.
 const FRESH_FOR: Duration = Duration::from_secs(30 * 60);
 const RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
 /// How often it wakes the system to fetch while asleep, and how late that may be, to
@@ -60,7 +60,7 @@ const FIELDS: &str = "current=temperature_2m,apparent_temperature,relative_humid
                       &timezone=auto";
 const SEARCH: &str = "https://geocoding-api.open-meteo.com/v1/search";
 
-/// What Open-Meteo answers. Anything but `current` may have gaps, as null. Times are
+/// Open-Meteo's answer. Anything but `current` may have gaps, as null. Times are
 /// the place's own, as text.
 #[derive(Debug, Deserialize)]
 struct Forecast {
@@ -97,7 +97,7 @@ struct Daily {
     sunset: Vec<Option<String>>,
 }
 
-/// What's kept: the answer as it came, for where and when.
+/// The kept forecast: the answer as it came, with its place and time.
 #[derive(Serialize, Deserialize)]
 struct Saved {
     latitude: f64,
@@ -153,7 +153,7 @@ impl Found {
     }
 }
 
-/// What a WMO weather code means: a word and a picture.
+/// The meaning of a WMO weather code: a word and a picture.
 fn described(code: u8, day: bool) -> (&'static str, Icon) {
     match code {
         0 => ("Clear", if day { Icon::Sun } else { Icon::Moon }),
@@ -246,7 +246,7 @@ struct State {
     /// Counts searches, the same way.
     searches: u64,
     looking: bool,
-    /// What the last search came to.
+    /// The outcome of the last search.
     note: Option<String>,
 }
 
@@ -259,7 +259,7 @@ enum Msg {
     Due(u64),
     /// An hour went by, and this may be holding the system up.
     Hour(Arc<Wake>),
-    /// What was fetched during an hourly wake is on the panel.
+    /// The forecast fetched during an hourly wake is on the panel.
     ShownAsleep,
     OpenSearch,
     Back,
@@ -475,7 +475,7 @@ fn forecast_page(s: &State) -> Element<Msg> {
 }
 
 fn status(s: &State) -> String {
-    // Asleep, this may stay up for hours: how old it is says what matters.
+    // Asleep, this may stay up for hours: the forecast's age matters most.
     if !s.asleep {
         if s.fetching {
             return "Updating…".to_owned();
@@ -497,7 +497,7 @@ fn status(s: &State) -> String {
     }
 }
 
-/// Everything between the header and the footer: as tall as what's left, with the
+/// Everything between the header and the footer: as tall as the remaining space, with the
 /// days taking up the slack.
 fn forecast(f: &Forecast) -> Element<Msg> {
     expand(column([now(&f.current, &f.daily), rule().into(), hours(&f.hourly), rule().into(), expand(days(&f.daily)).into()]).spacing(theme::SPACE_S)).into()
@@ -665,7 +665,7 @@ mod tests {
         assert_eq!(status(&s), "Couldn't update: no network");
     }
 
-    /// Writes what the screens look like as PGM files where `WEATHER_SCREENS` says,
+    /// Writes the screens as PGM files where `WEATHER_SCREENS` says,
     /// to look at: `cargo test --lib -- --ignored weather_screens`.
     #[test]
     #[ignore]

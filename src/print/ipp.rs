@@ -1,4 +1,4 @@
-//! IPP's encoding (RFC 8010), as much as a printer needs: reading what's asked, in which
+//! IPP's encoding (RFC 8010), as much as a printer needs: reading requests, in which
 //! nothing is taken on trust, and writing answers.
 
 /// Tags that start a group of attributes.
@@ -55,7 +55,7 @@ pub struct Request {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Parsed {
-    /// What's asked, and where the document after it starts.
+    /// The request, and where the document after it starts.
     Done(Request, usize),
     /// It's so far fine, but there isn't all of it yet.
     NeedMore,
@@ -114,7 +114,7 @@ pub fn parse(bytes: &[u8]) -> Parsed {
             }
         }
         // More of the same attribute, like the rest of a collection, isn't of interest,
-        // and a name is what makes one to look at.
+        // and a name marks one to look at.
         if name_len > 0 && !matches!(tag, TAG_MEMBER | TAG_COLLECTION_END) {
             request.attributes.push(Attribute { name: name.clone(), value: value.to_vec() });
         }
@@ -253,7 +253,7 @@ impl Response {
     }
 }
 
-/// What's in a collection.
+/// A collection's members.
 pub struct Members<'a>(&'a mut Response);
 
 impl Members<'_> {
@@ -281,7 +281,7 @@ impl Members<'_> {
 mod tests {
     use super::*;
 
-    /// What a client would send, with these attributes and a document after them.
+    /// The request a client would send, with these attributes and a document after them.
     pub(super) fn request(operation: u16, attributes: &[(u8, &str, &[u8])], document: &[u8]) -> Vec<u8> {
         let mut out = vec![2, 0];
         out.extend_from_slice(&operation.to_be_bytes());

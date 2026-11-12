@@ -1,5 +1,6 @@
 //! The apps that run in processes of their own. Nothing here can name anything of PID 1's:
-//! all they get of the system comes through `dwindle-api`, and only what they import.
+//! everything they use of the system comes through `dwindle-api`, and only the parts they
+//! import.
 
 pub mod browser;
 pub mod calculator;
@@ -34,7 +35,7 @@ const SETTLE: Duration = Duration::from_millis(300);
 /// `msg`, at the next half minute or after a change, whichever comes first.
 ///
 /// Changes count from this call, not from when the task starts, so call it before
-/// reading what's shown: one coming after the read then isn't missed.
+/// reading the state shown: one coming after the read then isn't missed.
 pub fn later<M: Send + 'static>(timer: &'static str, msg: M) -> Task<M> {
     let change = next_change();
     Task::future(async move {

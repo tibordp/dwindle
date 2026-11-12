@@ -4,7 +4,7 @@ use dwindle_ui::input::{Key, KeyEvent, KeyState};
 
 use crate::screen::Modes;
 
-/// What `key` sends, with the modes the program has set; nothing for a release.
+/// The bytes `key` sends, with the modes the program has set; nothing for a release.
 pub fn encode(key: &KeyEvent, modes: &Modes) -> Vec<u8> {
     if key.state != KeyState::Pressed {
         return Vec::new();

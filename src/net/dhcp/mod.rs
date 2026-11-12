@@ -19,7 +19,7 @@ const BOOTREQUEST: u8 = 1;
 const BOOTREPLY: u8 = 2;
 /// Replies broadcast: the client has no address to unicast to yet.
 const BROADCAST: u16 = 0x8000;
-/// What BOOTP relays expect at least; shorter ones are padded.
+/// The length BOOTP relays expect at least; shorter ones are padded.
 const MIN_LEN: usize = 300;
 
 const DISCOVER: u8 = 1;

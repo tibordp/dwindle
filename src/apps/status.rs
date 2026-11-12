@@ -1,6 +1,6 @@
-//! The status page: what the device, its battery, its network and its services are up to,
+//! The status page: the state of the device, its battery, its network and its services,
 //! and the tail of the log, a tab each. Only the tab showing is looked at: every half
-//! minute, and as soon as what it shows changes.
+//! minute, and as soon as anything on it changes.
 
 use std::path::Path;
 use std::time::Duration;
@@ -21,7 +21,7 @@ use crate::{changes, net::{self, wifi}, power::{self, backlight}, store, sys::{s
 /// Changes tend to come in bursts (USB coming up is a link, an address
 /// and a charger change); wait this long for the rest before looking.
 const SETTLE: Duration = Duration::from_millis(300);
-/// Log lines to look through for what fits under the status.
+/// Log lines to look through for the ones that fit under the status.
 const LOG_LINES: usize = 60;
 
 /// Which binary this is, to be told from across the room.
@@ -50,7 +50,7 @@ struct Status;
 struct View {
     tab: usize,
     facts: Vec<(&'static str, String)>,
-    /// What's too long for a row, under the rest: what's gone wrong, addresses.
+    /// Facts too long for a row, under the rest: errors, addresses.
     notes: Vec<String>,
     battery: Vec<history::Step>,
     log: Vec<String>,
@@ -90,7 +90,7 @@ pub(super) fn recent_log() -> Vec<String> {
 /// `msg`, at the next half minute or after a change, whichever comes first.
 ///
 /// Changes count from this call, not from when the task starts, so call it before
-/// reading what's shown: one coming after the read then isn't missed.
+/// reading the facts shown: one coming after the read then isn't missed.
 pub(super) fn later<M: Send + 'static>(timer: &'static str, msg: M) -> Task<M> {
     let change = next_change();
     Task::future(async move {
@@ -127,7 +127,7 @@ enum Msg {
     Link(Option<wifi::LinkDetails>),
 }
 
-/// What's shown is read at once; only the Wi-Fi link's details come later, from the radio.
+/// The facts shown are read at once; only the Wi-Fi link's details come later, from the radio.
 fn ask_radio(tab: usize) -> Task<Msg> {
     if tab == NETWORK { Task::future(async { Msg::Link(wifi::link().await) }) } else { Task::none() }
 }
@@ -310,7 +310,7 @@ fn kernel(release: &str, version: &str) -> String {
     }
 }
 
-/// What's gone through `name`, in and out, in bytes or in packets.
+/// The traffic through `name`, in and out, in bytes or in packets.
 fn traffic(name: &str, packets: bool) -> String {
     net::traffic(name).map_or("none".to_owned(), |t| match packets {
         false => format!("{} in, {} out", size_text(t.rx_bytes), size_text(t.tx_bytes)),
@@ -318,7 +318,7 @@ fn traffic(name: &str, packets: bool) -> String {
     })
 }
 
-/// What's been lost on `name`, if anything has.
+/// Errors and drops on `name`, if there are any.
 fn losses(label: &str, name: &str) -> Option<String> {
     let t = net::traffic(name)?;
     let counts = [(t.rx_errors, "errors in"), (t.tx_errors, "errors out"), (t.rx_dropped, "dropped in"), (t.tx_dropped, "dropped out")];
@@ -330,7 +330,7 @@ fn losses(label: &str, name: &str) -> Option<String> {
 const STACKED: &[&str] = &["IPv6"];
 
 /// An interface's IPv6 addresses, a global one and a link-local one, a line each: always two
-/// lines, so that what's under them stays put, or none without IPv6 in the kernel.
+/// lines, so that the lines under them stay put, or none without IPv6 in the kernel.
 fn ipv6_lines(name: &str) -> String {
     let Some(addresses) = net::ipv6_prefixes(name) else { return "not in this kernel".to_owned() };
     let (local, global): (Vec<_>, Vec<_>) = addresses.iter().partition(|(a, _)| a.segments()[0] & 0xffc0 == 0xfe80);
@@ -424,7 +424,7 @@ fn services() -> (Vec<(&'static str, String)>, Vec<String>) {
         }));
         rows.push(("VNC", crate::vnc::state().map_or("off".to_owned(), |(_, _, local_only)| {
             let clients = crate::vnc::clients();
-            format!("on, {}, {clients} connected", if local_only { "this Kindle only" } else { "all interfaces" })
+            format!("on, {}, {clients} connected", if local_only { "this Dwindle only" } else { "all interfaces" })
         })));
     }
     let reports = service::reports();
@@ -436,7 +436,7 @@ fn services() -> (Vec<(&'static str, String)>, Vec<String>) {
     (rows, notes)
 }
 
-/// On one line with the service: what it's doing, and whether to look further down.
+/// On one line with the service: its state, and whether to look further down.
 fn service_state(state: &State, lasted: Duration, failures: u32) -> String {
     let doing = match state {
         State::Failed(_) => state.to_string(),

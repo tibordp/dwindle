@@ -1,4 +1,4 @@
-//! What is set, as text, and the file it is kept in: dconf's keyfile form,
+//! The values set, as text, and the file they're kept in: dconf's keyfile form,
 //! one section per directory.
 //!
 //! ```text
@@ -44,7 +44,7 @@ impl Store {
         self.schema.iter().copied().find(|e| matches(e.path(), path))
     }
 
-    /// Reads a settings file. Whatever is wrong with a line gets a warning
+    /// Reads a settings file. A problem with a line gets a warning
     /// and costs only that line; values are kept even when they are
     /// unknown or don't read.
     pub fn parse(schema: Schema, text: &str) -> (Store, Vec<String>) {
@@ -101,7 +101,7 @@ impl Store {
         self.values.get(path).map(String::as_str)
     }
 
-    /// What is set in `dir` or under it.
+    /// The values set in `dir` or under it.
     pub fn set_under<'a>(&'a self, dir: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
         self.values.iter().filter(move |(p, _)| under(p, dir)).map(|(p, v)| (p.as_str(), v.as_str()))
     }

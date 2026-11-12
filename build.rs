@@ -3,7 +3,7 @@
 //!
 //! With the `apps` feature, THIRD-PARTY.md gzipped, as `$OUT_DIR/third-party.md.gz`.
 //!
-//! With the `kernel` feature, also our kernel and every module dwindle loads, from what
+//! With the `kernel` feature, also our kernel and every module dwindle loads, from the files
 //! `modules/build-kernel.sh` and `modules/build.sh` left in `kernel/out`, as
 //! `$OUT_DIR/kernel.rs`: a constant for each, which the code names, so that dwindle doesn't
 //! build without every module its code loads. A file that's missing, or a module built for
@@ -30,8 +30,8 @@ fn main() {
         None => "unknown".to_owned(),
     };
     println!("cargo:rustc-env=DWINDLE_BUILD={build}");
-    // A commit moves HEAD's ref and the index; a change to the tree is a change to what's built.
-    // Only what's there: cargo takes a path that isn't as changed, every time. packed-refs
+    // A commit moves HEAD's ref and the index; a change to the tree is a change to the build.
+    // Only the paths that exist: cargo takes a path that isn't as changed, every time. packed-refs
     // comes and goes with git's housekeeping, which changes .git/refs as it does.
     for path in [".git/HEAD", ".git/index", ".git/refs", ".git/packed-refs", "src", "crates", "modules", "Cargo.toml", "Cargo.lock", "build.rs"] {
         if Path::new(path).exists() {
@@ -115,7 +115,7 @@ fn kernel() -> Result<(), String> {
     fs::write(&dest, code).map_err(|e| format!("{}: {e}", dest.display()))
 }
 
-/// Every `.ko` under `dir`. A change to any of them, or to what's in `dir`, runs this again.
+/// Every `.ko` under `dir`. A change to any of them, or to `dir`'s entries, runs this again.
 fn walk(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
     println!("cargo:rerun-if-changed={}", dir.display());
     for entry in fs::read_dir(dir)? {
@@ -130,7 +130,8 @@ fn walk(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
     Ok(())
 }
 
-/// `file`'s path, for `include_bytes!`, if `file` is there. `script` is what builds `file`.
+/// `file`'s path, for `include_bytes!`, if `file` is there. `script` names the script that builds
+/// `file`.
 fn path(file: &Path, script: &str) -> Result<String, String> {
     println!("cargo:rerun-if-changed={}", file.display());
     if !file.is_file() {
@@ -139,7 +140,7 @@ fn path(file: &Path, script: &str) -> Result<String, String> {
     Ok(file.to_string_lossy().into_owned())
 }
 
-/// What a module's `.modinfo` says it's for.
+/// The vermagic in a module's `.modinfo`: the kernel the module is built for.
 fn vermagic(image: &[u8]) -> Option<String> {
     let key = b"vermagic=";
     let at = image.windows(key.len()).position(|w| w == key)? + key.len();

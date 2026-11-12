@@ -104,7 +104,7 @@ impl Surface {
         let columns = spans(rect.w, out.width);
         let rows = spans(rect.h, out.height);
         let mut sums = vec![0u32; columns.len()];
-        // What to multiply each column's sum by, in 65536ths, for each height a row can
+        // The factor to multiply each column's sum by, in 65536ths, for each height a row can
         // have: there are only ever two of those.
         let mut scales: Vec<(usize, Vec<u32>)> = Vec::with_capacity(2);
         let width = out.width as usize;

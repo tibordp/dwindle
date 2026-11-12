@@ -235,7 +235,7 @@ impl Nl80211 {
         })
     }
 
-    /// What the driver knows of the link to `bssid` now: the signal, in dBm, and the rate it
+    /// The link to `bssid` as the driver reports it now: the signal, in dBm, and the rate it
     /// sends at, in kbit/s.
     pub fn station(&mut self, ifindex: u32, bssid: &[u8; 6]) -> io::Result<(Option<i32>, Option<u32>)> {
         let replies = self.request(CMD_GET_STATION, false, Attrs::new().u32(ATTR_IFINDEX, ifindex).bytes(ATTR_MAC, bssid))?;

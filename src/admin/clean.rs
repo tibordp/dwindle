@@ -1,6 +1,6 @@
-//! Clears the disk of what stock and the jailbreak left: everything on the
-//! root and `/var/local` but what `docs/filesystem.md` lists. Without being
-//! told to delete, it only says what would go.
+//! Clears the disk of the files stock and the jailbreak left: everything on the
+//! root and `/var/local` but the paths `docs/filesystem.md` lists. Without being
+//! told to delete, it only lists the files that would go.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -11,21 +11,21 @@ use std::path::{Path, PathBuf};
 
 use crate::sys;
 
-/// What stays, with everything inside it. Directories on the way to these
-/// stay too.
+/// The paths that stay, with everything inside them. Directories on the way to
+/// these stay too.
 const KEEP: &[&str] = &[
-    // What's there for the first process before it has mounted its own `/dev`.
+    // Device nodes for the first process before it has mounted its own `/dev`.
     "/dev/console",
     "/dev/null",
-    // What Amazon's initramfs looks for on the root, which runs on every boot,
-    // updates included.
+    // Files Amazon's initramfs looks for on the root. The initramfs runs on
+    // every boot, updates included.
     "/PRE_GM_DEBUGGING_FEATURES_ENABLED__REMOVE_AT_GMC",
     "/etc/version.txt",
-    // What musl reads.
+    // Files musl reads.
     "/etc/hosts",
     "/etc/resolv.conf",
     "/etc/services",
-    // What boots, and what the kernel asks for.
+    // The boot files, and the firmware and modules the kernel asks for.
     "/boot",
     "/etc/dwindle.slot",
     "/lib/firmware",
@@ -39,14 +39,14 @@ const KEEP: &[&str] = &[
     "/var/local/lost+found",
 ];
 
-/// Where something's mounted. The folder has to be there, but what's under the
-/// mount can't be reached by anything.
+/// Where something's mounted. The folder has to be there, but the files under
+/// the mount can't be reached by anything.
 const MOUNT_POINTS: &[&str] = &["/dev", "/proc", "/sys", "/var/local", "/var/run"];
 
 /// Slots, each with its `.prev`.
 const SLOTS: &str = "/sbin/dwindle.";
 
-/// What's in a kept folder but left over from before.
+/// Paths in a kept folder that earlier builds left behind.
 const LEFTOVERS: &[&str] = &[
     // The waveform's copy, from before it was read from where Amazon keeps it.
     "/lib/firmware/dwindle",
@@ -93,7 +93,7 @@ fn stays_on_root(path: &str) -> bool {
 }
 
 /// The root at [`UNDERNEATH`], for as long as this lasts. A bind mount doesn't
-/// bring along what's mounted on what it binds.
+/// bring along the mounts under the folder it binds.
 struct Underneath;
 
 impl Underneath {
@@ -117,10 +117,10 @@ impl Drop for Underneath {
 
 #[derive(Default)]
 struct Plan {
-    /// What goes, each before the folder it's in.
+    /// The entries that go, each before the folder it's in.
     going: Vec<Going>,
     bytes: u64,
-    /// What stays and is setuid or setgid.
+    /// The setuid or setgid files that stay.
     setuid: Vec<String>,
 }
 
@@ -161,7 +161,7 @@ impl Plan {
         Ok(anything_stays)
     }
 
-    /// What goes from the root, seen at `root`, and `/var/local`, seen at `state`.
+    /// The entries that go from the root, seen at `root`, and `/var/local`, seen at `state`.
     fn of(root: &Path, state: &Path) -> io::Result<Plan> {
         let mut plan = Plan::default();
         plan.walk(root, "", fs::symlink_metadata(root)?.dev(), stays_on_root)?;
@@ -169,7 +169,7 @@ impl Plan {
         Ok(plan)
     }
 
-    /// Removes it all, carrying on past what it can't, and says what that was.
+    /// Removes every entry, carrying on past failures, and returns the failures.
     fn carry_out(&self) -> Vec<String> {
         let remove = |going: &Going| if going.is_dir { fs::remove_dir(&going.path) } else { fs::remove_file(&going.path) };
         let remove = |going: &Going| {
@@ -177,7 +177,7 @@ impl Plan {
                 if e.kind() != io::ErrorKind::PermissionDenied {
                     return Err(e);
                 }
-                // What won't go may just be marked, or be in a folder that is.
+                // An entry that won't go may just be marked, or be in a folder that is.
                 let _ = unlock(&going.path);
                 if let Some(folder) = going.path.parent() {
                     let _ = unlock(folder);
@@ -189,8 +189,9 @@ impl Plan {
     }
 }
 
-/// Clears what stops even root from changing `path`, which is how the jailbreak
-/// keeps its files through stock's updates. A link can't have it, and isn't opened.
+/// Clears the immutable and append-only flags, which stop even root from changing `path`:
+/// they're how the jailbreak keeps its files through stock's updates. A link can't have
+/// them, and isn't opened.
 fn unlock(path: &Path) -> io::Result<()> {
     const IMMUTABLE_OR_APPEND_ONLY: libc::c_int = 0x10 | 0x20; // FS_IMMUTABLE_FL, FS_APPEND_FL
     let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
@@ -205,7 +206,7 @@ fn unlock(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether what boots is there and is ours, as stock would be gone with nothing
+/// Whether the boot binaries are there and are ours, as stock would be gone with nothing
 /// to replace it.
 fn can_boot_without_stock(base: &Path) -> io::Result<()> {
     for path in ["sbin/init", "sbin/dwindle.recovery"] {
@@ -222,7 +223,7 @@ fn megabytes(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / 1e6)
 }
 
-/// Says what would go, or with `delete`, removes it.
+/// Lists the entries that would go, or with `delete`, removes them.
 pub fn run(delete: bool) -> io::Result<String> {
     can_boot_without_stock(Path::new("/"))?;
     let _underneath = Underneath::mount()?;

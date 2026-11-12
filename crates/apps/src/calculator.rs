@@ -1,4 +1,4 @@
-//! A calculator: what's typed is shown as an expression, and `=` works it out with
+//! A calculator: the input is shown as an expression, and `=` works it out with
 //! the usual precedence.
 
 use dwindle_ui::component::{Component, Update, component};
@@ -19,7 +19,7 @@ struct Calculator;
 #[derive(Default)]
 struct State {
     expression: String,
-    /// What `=` came to, until the next key.
+    /// The result of `=`, until the next key.
     result: Option<Result<String, &'static str>>,
 }
 
@@ -127,7 +127,7 @@ impl Parser<'_> {
     }
 }
 
-/// As few digits as it takes, up to what a double can be trusted with.
+/// As few digits as it takes, up to the digits a double can be trusted with.
 fn format_number(value: f64) -> String {
     let size = value.abs();
     if size != 0.0 && !(1e-6..1e12).contains(&size) {
@@ -150,8 +150,8 @@ impl Component for Calculator {
     }
 
     fn view(&self, state: &State) -> Element<&'static str> {
-        // The answer takes the big line, with what it answers above; until then, what's
-        // being typed has it.
+        // The answer takes the big line, with its expression above; until then, the
+        // expression being typed has it.
         let (above, big) = match &state.result {
             Some(Ok(value)) => (state.expression.as_str(), value.as_str()),
             Some(Err(why)) => (state.expression.as_str(), *why),

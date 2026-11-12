@@ -1,4 +1,4 @@
-//! The controller thread: feeds what the rest of the system says (holds,
+//! The controller thread: feeds the rest of the system's messages (holds,
 //! timers, activity, the button) into [`Core`], and carries out its plans
 //! on a [`Backend`]: the hardware, or a fake one in tests.
 
@@ -44,14 +44,14 @@ pub(crate) enum Msg {
     Stop,
 }
 
-/// What the controller does things with.
+/// The hardware the controller acts on, or a fake in tests.
 pub(crate) trait Backend: Send + 'static {
     /// Time since boot, suspended time included.
     fn now(&self) -> Duration;
     /// The next message, or `None` once `until` has passed.
     fn wait(&mut self, rx: &Receiver<Msg>, until: Option<Duration>) -> Option<Msg>;
-    /// What has to be done before a sleep that takes a moment itself: what's to be on disk.
-    /// The controller looks once more at what it's been told after this, and then suspends.
+    /// Work before a sleep that takes a moment itself: getting state on disk. The controller
+    /// looks once more at the messages sent to it after this, and then suspends.
     fn prepare(&mut self) {}
     /// Suspends until the power button, or the alarm `after` from now.
     /// Returns whether the alarm woke us.
@@ -67,7 +67,7 @@ pub(crate) trait Backend: Send + 'static {
     fn light_preference(&self) -> u32;
 }
 
-/// What the controller publishes for others to read without asking it.
+/// The state the controller publishes for others to read without asking it.
 #[derive(Default)]
 pub(crate) struct Shared {
     pub low_latency: AtomicBool,
@@ -160,7 +160,7 @@ pub(crate) struct Controller<B: Backend> {
     light: Option<u32>,
     /// Whether the sleep steps ran and the wake steps haven't yet.
     steps_down: bool,
-    /// The power light may not show what it should: the supply changed, or
+    /// The power light may show the wrong state: the supply changed, or
     /// a sleep may have reset it.
     led_stale: bool,
 }
@@ -190,14 +190,14 @@ impl<B: Backend> Controller<B> {
 
     pub fn run(mut self) {
         loop {
-            // One thing said is usually followed by more (a hold, what it needs, its
+            // One message is usually followed by more (a hold, its needs, its
             // limit): all of it, and then one decision.
             if !self.hear() {
                 return;
             }
             let plan = self.plan();
-            // Awake for good, and nothing waiting to sleep: whatever was put away for a
-            // sleep comes back, whether it happened or not.
+            // Awake for good, and nothing waiting to sleep: the sleep steps are undone,
+            // whether the sleep happened or not.
             if plan.sleep.is_none() && !plan.again && self.steps_down && self.core.awake() == Awake::Full {
                 self.wake_steps();
             }
@@ -226,7 +226,7 @@ impl<B: Backend> Controller<B> {
         }
     }
 
-    /// Holds past their limit let go, timers that are due fired, and what to do now.
+    /// Holds past their limit let go, timers that are due fired, and the plan for now.
     fn plan(&mut self) -> Plan {
         let now = self.backend.now();
         self.core.set_usb_power(now, self.backend.usb_power());

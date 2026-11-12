@@ -1,12 +1,12 @@
 //! Chess: two players on one Dwindle, one against the Dwindle, or two Dwindles on the same
 //! network.
 //!
-//! The rules are [`rules`], the Dwindle's play [`engine`], and what two Dwindles say to each
-//! other [`peer`]. Here is what's on the screen: the board, whose move it is, the last few
+//! The rules are [`rules`], the Dwindle's play [`engine`], and the messages two Dwindles send
+//! each other [`peer`]. Here is the screen: the board, whose move it is, the last few
 //! moves, and the game's buttons. A move is a tap on a piece and a tap where it goes. A game
 //! on one Dwindle is saved after every move; one between two isn't.
 //!
-//! Whoever isn't at the screen is told moves and sends them back in UCI's notation, so
+//! The player not at the screen is told moves and sends them back in UCI's notation, so
 //! another such player (Lichess, say) is one more kind of [`Mode`].
 
 mod engine;
@@ -78,7 +78,7 @@ fn color_named(name: &str) -> Option<Color> {
     }
 }
 
-/// What's saved: the game as its moves from the start, and who's playing it.
+/// The saved game: its moves from the start, and its players.
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 struct Saved {
     /// `"two"`, or the Dwindle's level: `"easy"`, `"medium"`, `"hard"`.
@@ -94,7 +94,7 @@ fn saved_path() -> PathBuf {
 }
 
 impl Saved {
-    /// What's saved of a game on one Dwindle: none of a game between two.
+    /// The saved form of a game on one Dwindle; none for a game between two.
     fn of(mode: Mode, game: &Game, turned: bool) -> Option<Saved> {
         let (against, you) = match mode {
             Mode::TwoPlayers => ("two", Color::White),
@@ -136,7 +136,7 @@ impl Saved {
     }
 }
 
-/// What the screen shows.
+/// The screen on show: the menu, the lobby or the board.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen {
     /// Choosing whom to play.
@@ -188,12 +188,12 @@ struct State {
     turned: bool,
     /// The piece tapped, to be moved.
     selected: Option<Square>,
-    /// A pawn's move to the last rank, waiting on what it becomes.
+    /// A pawn's move to the last rank, waiting on the choice of piece.
     promoting: Option<(Square, Square)>,
     /// Leaving a game under way is being asked about.
     leaving: bool,
-    /// Counts the times the game or the network screen changed, so that what was on its way
-    /// for an older one is thrown away.
+    /// Counts the times the game or the network screen changed, so that results on their way
+    /// for an older one are thrown away.
     generation: u64,
     /// Keeps the system up while the Dwindle thinks.
     thinking: Option<Hold>,
@@ -255,7 +255,7 @@ enum Msg {
     Answered(u64, Result<(Link, bool), String>),
     Invited(u64, Link, String, Color),
     AnswerInvitation(bool),
-    /// What the other Dwindle said, or that it's gone.
+    /// A message from the other Dwindle, or none once it's gone.
     Heard(u64, Option<Message>),
 }
 
@@ -711,7 +711,7 @@ impl Component for Chess {
 
     fn view(&self, state: &State) -> Element<Msg> {
         // Each screen a page of its own, so that going to another is one full refresh, which
-        // clears what the last one left.
+        // clears the last screen's ghosting.
         match state.screen {
             Screen::Menu => page(1, menu(state)),
             Screen::Lobby => page(2, lobby(state)),
@@ -729,8 +729,8 @@ fn sides(state: &State) -> Element<Msg> {
     tabs(["Play white", "Play black"], chosen).on_select(|i| Msg::You(if i == 0 { Color::White } else { Color::Black })).into()
 }
 
-/// One way to play, as the menu offers it: an icon, what it's called and what it is, what
-/// there is to choose, and the button that starts it, at the bottom right.
+/// One way to play, as the menu offers it: an icon, its name and description, its choices,
+/// and the button that starts it, at the bottom right.
 fn way_to_play(icon: Icon, name: &str, about: &str, choices: Vec<Element<Msg>>, start: Element<Msg>) -> Element<Msg> {
     let mut items: Vec<Element<Msg>> = vec![
         row([
@@ -863,7 +863,7 @@ fn status(state: &State) -> String {
     }
 }
 
-/// What a piece is worth, in pawns.
+/// A piece's worth, in pawns.
 fn worth(kind: Kind) -> i32 {
     match kind {
         Kind::Pawn => 1,
@@ -874,7 +874,7 @@ fn worth(kind: Kind) -> i32 {
     }
 }
 
-/// What `side` is up by: the other side's pieces it has more of than the other has of its
+/// The material `side` is up by: the other side's pieces it has more of than the other has of its
 /// own, most valuable first, and how many points ahead it is, if it is.
 fn material(position: &rules::Position, side: Color) -> (Vec<Piece>, i32) {
     let count = |color: Color, kind: Kind| position.board.iter().flatten().filter(|p| p.color == color && p.kind == kind).count() as i32;
@@ -952,7 +952,7 @@ fn board_page(state: &State) -> Element<Msg> {
     let opponent = state.opponent.as_ref();
     let asking = if state.promoting.is_some() {
         Some(
-            dialog("Choose what the pawn becomes.")
+            dialog("Choose the piece the pawn becomes.")
                 .title("Promotion")
                 .button("Knight", Msg::Promote(Some(Kind::Knight)))
                 .button("Bishop", Msg::Promote(Some(Kind::Bishop)))
@@ -998,7 +998,7 @@ struct Board {
     check: Option<Square>,
 }
 
-/// What a square shows, to tell which changed.
+/// A square's contents, to tell which squares changed.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Look {
     piece: Option<Piece>,
@@ -1012,7 +1012,7 @@ struct Look {
 struct Shown {
     /// The square under a finger, as it went down.
     touched: Option<Square>,
-    /// What each square showed last, the way up, and the size.
+    /// Each square's last contents, the way up, and the size.
     looks: Option<([Look; 64], bool, Size)>,
     /// The squares that differ from the frame before, to go out fast.
     changed: Vec<Square>,
@@ -1066,7 +1066,7 @@ fn icon_of(kind: Kind, filled: bool) -> Icon {
 }
 
 /// A piece around `c`: a black one filled in, a white one an outline filled with paper, so
-/// that what's under it doesn't show through.
+/// that the square under it doesn't show through.
 fn paint_piece(fonts: &mut dwindle_ui::text::Fonts, p: &mut Painter, piece: Piece, c: Point, size: f32) {
     if piece.color == Color::White {
         icon_of(piece.kind, true).draw(fonts, p, c, size, theme::PAPER);
@@ -1142,7 +1142,7 @@ impl Widget<Msg> for Board {
                 cx.fonts.draw(p, &t, Point::new(r.x + 6, r.y + 2));
             }
         }
-        // Black and white only, so that what changes goes out fast and needs no cleaning up.
+        // Black and white only, so that changes go out fast and need no cleaning up.
         p.threshold(Rect::new(0, 0, size.w, size.h));
         let shown: &Shown = tree.state();
         for &s in &shown.changed {

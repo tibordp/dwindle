@@ -7,7 +7,7 @@
 //! the pages. Tapping a tile brings its app to the front; holding one offers to close
 //! the app, or to kill an app in a process of its own.
 //!
-//! These ask for what they can't do themselves, and [`crate::ui`] does it.
+//! These ask for the actions they can't take themselves, and [`crate::ui`] takes them.
 
 use dwindle_ui::component::{Component, Task, Update, component};
 use dwindle_ui::theme;
@@ -134,7 +134,7 @@ impl Component for Sheet {
     }
 }
 
-/// What the sheet shows, over its bottom edge.
+/// The sheet's contents, over its bottom edge.
 fn content(page: &Page, apps: &[OpenApp]) -> Element<Msg> {
     let (on, connected) = match &page.wifi {
         None | Some(Status::Off) | Some(Status::Failed(_)) => (false, false),
@@ -247,7 +247,7 @@ pub fn power_menu() -> Element<Request> {
 }
 
 fn power_dialog() -> Dialog<Request> {
-    dialog("Restart the Kindle, or turn it off.")
+    dialog("Restart the Dwindle, or turn it off.")
         .title("Power")
         .button("Reboot", Request::Reboot)
         .button("Power off", Request::PowerOff)

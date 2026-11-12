@@ -1,4 +1,4 @@
-//! Files: what's on the user store, and only that. Hold a file or folder to rename, copy,
+//! Files: the user store's contents, and nothing else. Hold a file or folder to rename, copy,
 //! move or delete it. A file goes to whichever app takes its kind, and failing that, text can
 //! be read here. Whenever a computer has the store, there's nothing here but saying so.
 
@@ -32,8 +32,8 @@ struct Entry {
     modified: Option<i64>,
 }
 
-/// What's in `dir`: folders first, then by name whatever its case. Names starting with
-/// a dot are what computers leave behind, and only shown if asked for.
+/// The entries in `dir`: folders first, then by name whatever its case. Names starting with
+/// a dot are files computers leave behind, and only shown if asked for.
 fn list(dir: &Path, hidden: bool) -> io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
     for entry in std::fs::read_dir(dir)? {
@@ -50,8 +50,8 @@ fn list(dir: &Path, hidden: bool) -> io::Result<Vec<Entry>> {
     Ok(entries)
 }
 
-/// Why this can't be a file's name, if it can't. It's what keeps everything inside the
-/// store, as names are all that's ever added to a path.
+/// Why this can't be a file's name, if it can't. This check keeps everything inside the
+/// store, as names are the only parts ever added to a path.
 fn name_problem(name: &str) -> Option<&'static str> {
     if name.trim().is_empty() {
         Some("Enter a name.")
@@ -95,8 +95,8 @@ fn copy_all(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Puts what's at `from` in the folder `dir`, under its own name unless that's taken:
-/// nothing is ever written over. Either all of it gets there, or none.
+/// Puts the file or folder at `from` in the folder `dir`, under its own name unless that's
+/// taken: nothing is ever written over. Either all of it gets there, or none.
 fn paste(from: &Path, dir: &Path, moving: bool) -> io::Result<()> {
     let name = from.file_name().and_then(|n| n.to_str()).ok_or_else(|| io::Error::other(format!("{} has no name", from.display())))?;
     if dir.starts_with(from) {
@@ -118,7 +118,7 @@ fn remove(path: &Path) -> io::Result<()> {
     if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) }
 }
 
-/// Renames what's at `from`, unless that would write over something else. A file system
+/// Renames the entry at `from`, unless that would write over something else. A file system
 /// that ignores case says the name's taken when only its case changes.
 fn rename(from: &Path, name: &str) -> io::Result<()> {
     let to = from.with_file_name(name);
@@ -192,9 +192,9 @@ struct State {
     input: String,
     held: Option<Held>,
     asking: Option<Asking>,
-    /// What's being done, which waits for nothing else.
+    /// The operation under way, which waits for nothing else.
     busy: Option<&'static str>,
-    /// Each time what's on screen is another page altogether.
+    /// Counts each time the screen shows another page altogether.
     turned: u64,
     /// Which listing is the one wanted.
     listing: u64,
@@ -261,7 +261,7 @@ impl State {
         self.turned += 1;
     }
 
-    /// Reads the folder again, and what's left of it if the folder's gone.
+    /// Reads the folder again, or the nearest folder above it if the folder's gone.
     fn read(&mut self) -> Task<Msg> {
         let Some(root) = store::path() else { return Task::none() };
         self.listing += 1;
@@ -423,7 +423,7 @@ impl Component for Files {
                 s.asking = None;
                 let Some(root) = root else { return Update::none() };
                 let path = root.join(&s.dir).join(&entry.name);
-                // What's picked up shouldn't be what's gone.
+                // The held file or folder shouldn't be the deleted one.
                 if s.held.as_ref().is_some_and(|h| h.path.starts_with(s.dir.join(&entry.name))) {
                     s.held = None;
                 }
@@ -482,7 +482,7 @@ fn heading(title: String, back: Option<Msg>) -> Element<Msg> {
     row([back.into(), expand(text(title).style(style).lines(1)).into()]).spacing(theme::SPACE_M).into()
 }
 
-/// What's said when a computer has the store.
+/// The message shown when a computer has the store.
 fn away() -> Element<Msg> {
     column([
         text("Files").style(theme::title()).into(),

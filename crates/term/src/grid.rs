@@ -1,10 +1,10 @@
 //! The widget showing a [`Term`]: its cells in the monospace face, as greys or, for the
-//! fastest refreshes, black and white, and what's typed on it as bytes for the program.
+//! fastest refreshes, black and white, and the keys typed on it as bytes for the program.
 //!
 //! It keeps a picture of the grid and draws again only the rows whose cells or cursor
-//! changed, marking them as feedback, so what a program writes goes out as fast updates
-//! that are cleaned up once the screen is still. It sizes itself above whatever covers the
-//! bottom of the screen and resizes the terminal to match, so it goes at the bottom.
+//! changed, marking them as feedback, so a program's output goes out as fast updates
+//! that are cleaned up once the screen is still. It sizes itself above the on-screen
+//! keyboard and resizes the terminal to match, so it goes at the bottom.
 //! Dragging turns pages of the scrollback; a long press offers Paste; two fingers going
 //! apart or together ask for a bigger or smaller face, once they've lifted.
 
@@ -34,8 +34,8 @@ pub struct Grid<M> {
     on_zoom: Option<fn(bool) -> M>,
 }
 
-/// The terminal `term`, in a monospace face of `size` pixels per em. What's typed on it
-/// goes out through `on_input`.
+/// The terminal `term`, in a monospace face of `size` pixels per em. Keys typed on it
+/// go out through `on_input`.
 pub fn grid<M>(term: Arc<Mutex<Term>>, on_input: fn(Vec<u8>) -> M) -> Grid<M> {
     Grid { term, size: 25.0, monochrome: false, on_input, on_zoom: None }
 }
@@ -62,7 +62,7 @@ impl<M: 'static> From<Grid<M>> for dwindle_ui::widget::Element<M> {
     }
 }
 
-/// What one row of the picture shows.
+/// The contents of one row of the picture.
 #[derive(Clone, PartialEq)]
 struct Row {
     cells: Vec<Cell>,
@@ -73,7 +73,7 @@ struct Row {
 struct State {
     picture: Option<Surface>,
     cell: Option<CellSize>,
-    /// What the picture's rows show, as drawn with `drawn_with`.
+    /// The contents of the picture's rows, as drawn with `drawn_with`.
     rows: Vec<Option<Row>>,
     drawn_with: (u32, bool),
     /// Rows drawn again at the last layout, for paint to mark.
@@ -101,7 +101,7 @@ impl<M: 'static> Widget<M> for Grid<M> {
 
     fn layout(&self, tree: &mut Tree, cx: &mut LayoutCx, c: Constraints) -> Size {
         let cell = cx.fonts.cell(self.size);
-        // Above whatever covers the bottom of the screen, which it goes down to: less than it's
+        // Above the on-screen keyboard, which it goes down to: less than it's
         // given, even if told to fill it, or it would be shifted up into view whole.
         // With no bound, as in a row of its own, it's 24 rows, as terminals are by default.
         let most = if c.max.h > 16 * 1024 { 24 * cell.height } else { c.max.h };
@@ -114,8 +114,8 @@ impl<M: 'static> Widget<M> for Grid<M> {
         term.resize(cols, rows);
         let screen = &mut term.screen;
         let s: &mut State = tree.state_mut();
-        // Lines that went into the scrollback while looking back move it on, so what's
-        // shown stays put.
+        // Lines that went into the scrollback while looking back move it on, so the shown
+        // lines stay put.
         let scrolled = screen.take_scrolled();
         if s.back > 0 {
             s.back = (s.back + scrolled).min(screen.scrollback.len());
@@ -258,7 +258,7 @@ impl<M: 'static> Widget<M> for Grid<M> {
     }
 }
 
-/// Typing shows what's happening now, wherever the scrollback was.
+/// Typing shows the live screen, wherever the scrollback was.
 fn back_to_now<M>(s: &mut State, cx: &mut EventCx<M>) {
     if s.back > 0 {
         s.back = 0;

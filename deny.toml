@@ -1,4 +1,4 @@
-# What cargo-deny checks of the dependencies, in CI: that every one is under a licence
+# The checks cargo-deny makes of the dependencies, in CI: that every one is under a licence
 # dwindle's GPL-3.0-or-later can be distributed with, and that none is a known advisory.
 
 [graph]

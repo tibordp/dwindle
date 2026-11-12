@@ -1,6 +1,6 @@
 //! Notices that something a screen might show has changed: services call
 //! [`notify`], and whoever shows it [`subscribe`]s and looks again. A
-//! notice says only what kind of thing changed, not how.
+//! notice names only the kind of thing that changed, not how.
 
 use std::sync::LazyLock;
 

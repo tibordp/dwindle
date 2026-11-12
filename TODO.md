@@ -1,7 +1,7 @@
 # To do
 
-What isn't built yet. The documents in `docs/` describe what exists; plans go here. This isn't
-in any order, and being here doesn't mean it's decided.
+Features not built yet. The documents in `docs/` describe the parts that exist; plans go here.
+This isn't in any order, and being here doesn't mean it's decided.
 
 ## Toolkit
 
@@ -56,8 +56,8 @@ in any order, and being here doesn't mean it's decided.
 - **Lichess**, as one more opponent in Chess beside two players at one Dwindle, the Dwindle
   itself, and another Dwindle:
   an OAuth token, the Board API's stream of a game's events as NDJSON, and moves sent back in
-  UCI's notation, as the other opponents' are. `dwindle-api`'s HTTP client limits what a server
-  sends in time and size, so a stream that stays open for a whole game needs a way of reading
+  UCI's notation, as the other opponents' are. `dwindle-api`'s HTTP client limits a server's
+  response in time and size, so a stream that stays open for a whole game needs a way of reading
   the body as it comes.
 - **For the toolkit, from writing them:** `PaintCx` can mark a change as feedback but not as
   motion, so a board drawn from its props gets DU rather than A2; the long press's delay isn't
@@ -66,7 +66,8 @@ in any order, and being here doesn't mean it's decided.
 
 ## Chroots
 
-What there is, and how it works, is in [docs/architecture.md](docs/architecture.md#chroots).
+The chroots as built, and how they work, are described in
+[docs/architecture.md](docs/architecture.md#chroots).
 
 ### After the foundation
 
@@ -76,8 +77,8 @@ What there is, and how it works, is in [docs/architecture.md](docs/architecture.
 
 ## The terminal
 
-What there is is in [docs/architecture.md](docs/architecture.md#chroots): tabs of chroot shells
-and dwindle's prompt, over the terminal keyboard. Still to come, portrait only throughout:
+The terminal as built is in [docs/architecture.md](docs/architecture.md#chroots): tabs of chroot
+shells and dwindle's prompt, over the terminal keyboard. Still to come, portrait only throughout:
 
 - **Unpacking into a chroot that's there**, from the store, as `chroot import` does; for now the
   Terminal makes a new one from an archive.
@@ -86,7 +87,7 @@ and dwindle's prompt, over the terminal keyboard. Still to come, portrait only t
 - **The Terminal's settings:** scrollback length, black and white only for the fastest
   refreshes (the grid has it, nothing sets it), and which chroot a new tab opens in. The text
   size is set by pinching.
-- **Wrapping lines again** when the terminal gets narrower or wider, for what's already been
+- **Wrapping lines again** when the terminal gets narrower or wider, for the text already
   written outside full-screen programs; for now they're cut.
 - **Mouse reporting,** so that a tap is a click in `htop` or `mc`.
 - **Wide characters** taking two cells, and italic slanted.
@@ -95,7 +96,7 @@ and dwindle's prompt, over the terminal keyboard. Still to come, portrait only t
 
 ## The browser
 
-What there is is in [docs/architecture.md](docs/architecture.md#the-browser). Still to come:
+The browser as built is in [docs/architecture.md](docs/architecture.md#the-browser). Still to come:
 
 - **Choosing in a form's lists, boxes and buttons:** for now those are sent as the page has
   them. Forms that send files.
@@ -126,7 +127,8 @@ What there is is in [docs/architecture.md](docs/architecture.md#the-browser). St
   swap header written and `swapon`, behind a setting.
 - **Waking sooner.** 0.92 s of a wake is the kernel resuming devices one after another: the
   eMMC 322 ms, then Wi-Fi's card and its firmware. `power/async` on the eMMC's devices would
-  have them side by side. Not tried: what it could break is the order things suspend in.
+  have them side by side. Not tried: resuming them side by side could break the order things
+  suspend in.
 - **Saying that the last boot was a panic**, where it's seen: in recovery, from
   `/proc/printkbuf`. Changing the recovery slot on a device waits for approval.
 - **Addresses without the MAC in them:** the global address is EUI-64, so every server reached
@@ -136,5 +138,5 @@ What there is is in [docs/architecture.md](docs/architecture.md#the-browser). St
   address a hash of a secret, the network and the prefix. Rather than temporary addresses
   (`CONFIG_IPV6_PRIVACY`), which suit something that mostly connects out, not a server.
 - **Bit for bit:** Amazon's kernel built with GCC 4.9.1 and their build strings, to show that
-  what's booted is theirs but for what's changed.
+  the booted kernel is theirs but for our changes.
 

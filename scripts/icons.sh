@@ -154,7 +154,7 @@ if filled:
         for table in font["cmap"].tables:
             if table.isUnicode():
                 table.cmap[point] = glyph
-    # The glyph table puts what's added to it in its own order, which the font takes.
+    # The glyph table puts the glyphs added to it in its own order, which the font takes.
     font.setGlyphOrder(list(font["glyf"].glyphOrder))
     points.update(filled)
 

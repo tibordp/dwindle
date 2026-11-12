@@ -2,9 +2,9 @@
 /*
  * Boots another kernel from this one, which was built without kexec.
  *
- * It's arch/arm/kernel/machine_kexec.c, with only what it needs of kernel/kexec.c, and
- * relocate_kernel.S from the same tree. What isn't exported is found with
- * kallsyms_lookup_name. The ATAGs are made again here from what the bootloader gave this
+ * It's arch/arm/kernel/machine_kexec.c, with only the parts of kernel/kexec.c it needs,
+ * and relocate_kernel.S from the same tree. Symbols that aren't exported are found with
+ * kallsyms_lookup_name. The ATAGs are made again here from the tags the bootloader gave this
  * kernel, Lab126's own included, as nothing kept them.
  *
  * /dev/dwindle-kexec, for root alone: LOAD takes a zImage, the command line and where RAM is,
@@ -30,7 +30,7 @@
 extern unsigned int __machine_arch_type;
 extern unsigned int ddr_mfgid;
 
-/* What relocate_kernel.S has, beside its code, and is copied along with it. */
+/* The variables relocate_kernel.S has beside its code, copied along with it. */
 extern const unsigned char relocate_new_kernel[];
 extern const unsigned int relocate_new_kernel_size;
 extern unsigned long kexec_start_address;
@@ -70,7 +70,7 @@ static DEFINE_MUTEX(lock);
 
 /*
  * Says how far it got, in a log that outlives a reset: Lab126's kernel keeps it at a fixed
- * place in RAM and shows the last boot's in /proc/printkbuf. What's still in a cache when the
+ * place in RAM and shows the last boot's in /proc/printkbuf. Log text still in a cache when the
  * watchdog resets never gets there, so it's flushed out each time, L2 too while it's on.
  */
 #define mark(fmt, ...) do { \
@@ -85,13 +85,13 @@ static DEFINE_MUTEX(lock);
 
 static unsigned int pages_held;
 
-/* What's loaded: every page it holds, the first indirection page, and where it starts. */
+/* The loaded image: every page it holds, the first indirection page, and where it starts. */
 static LIST_HEAD(held);
 static unsigned long first_indirection;
 static unsigned long mem_start;
 static bool loaded;
 
-/* Where what's loaded goes, which nothing it's loaded in may be. */
+/* Where the loaded image goes, which no page holding it may be in. */
 static unsigned long avoid_from, avoid_to;
 
 static void let_go(void)
@@ -184,7 +184,7 @@ static struct tag *next_tag(struct tag *t, u32 kind, size_t words)
 	return t;
 }
 
-/* What the bootloader told this kernel, as it would tell the next. */
+/* The ATAGs the bootloader gave this kernel, as it would give the next. */
 static size_t make_atags(void *into, const char *cmdline, size_t cmdline_size, u32 start, u32 size)
 {
 	struct tag *t = into;
@@ -300,7 +300,7 @@ out:
 static void boot(void)
 {
 	LIST_HEAD(refused);
-	/* The code that copies has to be out of the way of what it copies too. */
+	/* The code that copies has to be out of the way of the pages it copies too. */
 	struct page *control = a_page(&refused);
 	struct page *page, *next;
 	unsigned long control_at;

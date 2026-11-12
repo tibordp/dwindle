@@ -6,7 +6,7 @@ use crate::client::client;
 use crate::wire::Error;
 
 pub const NAME: &str = "dwindle:net@0.1";
-/// `(within) -> String`, once there's a network, with what the interface is called.
+/// `(within) -> String`, once there's a network, with the interface's name.
 pub const ONLINE: u16 = 0;
 
 /// Waits up to `within` for there to be a network.

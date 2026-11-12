@@ -1,6 +1,6 @@
 [package]
 name = "dwindle-shim"
-description = "/sbin/init on the Kindle: chooses what boots"
+description = "/sbin/init on the Kindle: chooses the slot to boot"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

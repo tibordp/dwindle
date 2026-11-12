@@ -15,18 +15,18 @@ use super::status::later;
 use crate::sys::clock;
 use crate::ui::Request;
 
-/// What this app is called.
+/// This app's name.
 pub const NAME: &str = "launcher";
 const COLUMNS: usize = 4;
 const CLOCK: f32 = 140.0;
 
-/// An app, as the launcher shows it: what it's called, what to show and what to show it as.
+/// An app, as the launcher shows it: its name, its label and its icon.
 pub type Tile = (&'static str, &'static str, Icon);
 
-/// A folder: what it's called, what to show it as, and the names of the apps in it.
+/// A folder: its name, its icon, and the names of the apps in it.
 pub type Folder = (&'static str, Icon, &'static [&'static str]);
 
-/// What's on the launcher, in order.
+/// The launcher's entries, in order.
 enum Entry {
     App(Tile),
     Folder(&'static str, Icon, Vec<Tile>),

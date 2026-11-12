@@ -7,7 +7,7 @@
 //! - `widget`, `component`, `widgets`, `runtime`: the toolkit, with
 //!   components that keep their own state, and the runtime that runs one
 //!   as an app.
-//! - `theme`, `input`: the look, and what input looks like.
+//! - `theme`, `input`: the look, and input events.
 //! - `image`: pictures from PNG, JPEG, WebP and GIF files, in the panel's greys.
 //! - `keyboard`: the on-screen keyboard.
 //! - `gesture`: the swipe that opens the system sheet.

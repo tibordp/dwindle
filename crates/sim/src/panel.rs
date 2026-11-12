@@ -34,7 +34,7 @@ pub struct Shown {
 
 pub struct SimPanel {
     fb: Surface,
-    /// What the panel shows.
+    /// The panel's current picture.
     pub screen: Surface,
     pending: Vec<Pending>,
     pub recent: Vec<Shown>,

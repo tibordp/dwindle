@@ -45,7 +45,7 @@ pub fn memory() -> io::Result<Memory> {
     parse_meminfo(&std::fs::read_to_string("/proc/meminfo")?).ok_or_else(|| io::Error::other("unexpected /proc/meminfo"))
 }
 
-/// What can't be had back on asking counts as used: not the page cache.
+/// Memory that can't be had back on asking counts as used: not the page cache.
 fn parse_meminfo(text: &str) -> Option<Memory> {
     let field = |name: &str| -> Option<u64> {
         let line = text.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(':'))?;
@@ -92,7 +92,7 @@ pub fn load_module(path: &Path, params: &str) -> io::Result<()> {
     load_module_image(&std::fs::read(path)?, params)
 }
 
-/// Loads a kernel module from what's in memory. It being there already is fine.
+/// Loads a kernel module from an image in memory. It being there already is fine.
 pub fn load_module_image(image: &[u8], params: &str) -> io::Result<()> {
     let params = cstr(params);
     let ret = unsafe { libc::syscall(libc::SYS_init_module, image.as_ptr(), image.len(), params.as_ptr()) };
@@ -155,9 +155,9 @@ pub fn kernel_log() -> io::Result<String> {
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-/// Names what the next boot runs, once: see `crates/shim`.
+/// Names the slot the next boot runs, once: see `crates/shim`.
 const SLOT_FILE: &str = "/etc/dwindle.slot";
-/// What's in the main slot.
+/// The slot file's name for the main slot.
 pub const MAIN_SLOT: &str = "main";
 
 pub fn uname_release() -> String {
@@ -207,7 +207,7 @@ pub fn armed() -> bool {
     Path::new(SLOT_FILE).exists()
 }
 
-/// What a boot that isn't armed runs: see `crates/shim`.
+/// The binary a boot that isn't armed runs: see `crates/shim`.
 pub const RECOVERY: &str = "/sbin/dwindle.recovery";
 
 /// Where the binary running now was started from, when that isn't the recovery slot.
@@ -230,7 +230,7 @@ fn file_id(meta: &std::fs::Metadata) -> (u64, u64) {
 
 /// Puts the binary running now in the recovery slot, as a hard link, so that the bytes that
 /// become recovery are the ones that booted, with nothing copied or sent again. The previous
-/// recovery is kept as `.prev`, as `install` keeps what it replaces.
+/// recovery is kept as `.prev`, as `install` keeps the binary it replaces.
 pub fn become_recovery() -> io::Result<()> {
     let running = std::fs::File::open("/proc/self/exe")?;
     let path = std::fs::read_link("/proc/self/exe")?;

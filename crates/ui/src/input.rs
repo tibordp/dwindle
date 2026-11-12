@@ -1,4 +1,4 @@
-//! What input looks like, from any source: touches per finger, and key
+//! Input events, from any source: touches per finger, and key
 //! events, whether from the on-screen keyboard, a USB keyboard or VNC.
 
 use crate::geom::Point;
@@ -22,7 +22,7 @@ pub struct Touch {
     pub phase: TouchPhase,
 }
 
-/// What a key means.
+/// The meaning of a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Key {
@@ -63,7 +63,7 @@ pub enum KeyState {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct KeyEvent {
     pub key: Key,
-    /// What it types, with shift and accents applied.
+    /// The character it types, with shift and accents applied.
     pub text: Option<char>,
     pub modifiers: Modifiers,
     pub state: KeyState,
@@ -82,7 +82,7 @@ impl KeyEvent {
     }
 }
 
-/// What a widget taking text wants from a keyboard: the on-screen keyboard
+/// The purpose of a widget taking text, for a keyboard: the on-screen keyboard
 /// picks its layout from this, and never sees the text itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -95,6 +95,6 @@ pub enum Purpose {
     Pin,
     Terminal,
     /// An IPv4 address, with a prefix length or several of them: digits, dots, a slash and a
-    /// comma. Last, as what's sent to apps numbers them.
+    /// comma. Last, as the encoding sent to apps numbers them.
     Address,
 }

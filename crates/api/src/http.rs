@@ -1,10 +1,10 @@
 //! Fetching over HTTPS, the only way out to the internet there is: rustls with
 //! webpki's roots for the connection, hyper for HTTP/1.1 on it. One connection
-//! per request. It trusts what's in the binary and checks certificates against
+//! per request. It trusts the roots in the binary and checks certificates against
 //! the clock, so a clock far enough off fails here, saying so.
 //!
 //! Dropping the future drops the connection, so an app that goes away takes its
-//! requests with it. What a server sends is limited in time and size, but for
+//! requests with it. A server's response is limited in time and size, but for
 //! [`download`], which writes it out as it comes and only minds the server going
 //! quiet.
 
@@ -36,15 +36,15 @@ const CONNECT_WITHIN: Duration = Duration::from_secs(10);
 /// Addresses to try out of those a name gives.
 const TRIES: usize = 3;
 const REDIRECTS: usize = 5;
-/// The most a response may be; memory is what it would otherwise cost.
+/// The most a response may be, as it's kept in memory.
 const MOST: usize = 4 << 20;
 /// A download, however big, as long as the server keeps sending.
 const DOWNLOAD_WITHIN: Duration = Duration::from_secs(60 * 60);
 /// How long a server may say nothing in the middle of a response.
 const QUIET_WITHIN: Duration = Duration::from_secs(30);
 const AGENT: &str = concat!("dwindle/", env!("CARGO_PKG_VERSION"));
-/// What's asked for: anything, for an app's own requests, and for a page to show, what a
-/// page can be shown as.
+/// The `Accept` headers: anything, for an app's own requests, and for a page to show, the
+/// types a page can be shown as.
 const ANYTHING: &str = "*/*";
 const PAGES: &str = "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5";
 
@@ -64,12 +64,12 @@ pub struct Response {
     pub body: Vec<u8>,
     /// Where it came from in the end, after redirects.
     pub url: String,
-    /// What the server says it is, as `Content-Type` has it.
+    /// Its media type, as the server's `Content-Type` has it.
     pub content_type: Option<String>,
 }
 
 impl Response {
-    /// The body if the server says all's well, and otherwise what it said as an error.
+    /// The body if the server says all's well, and otherwise the server's reply as an error.
     pub fn ok(self) -> io::Result<Vec<u8>> {
         if (200..300).contains(&self.status) {
             Ok(self.body)
@@ -91,7 +91,7 @@ pub async fn get(url: &str) -> io::Result<Response> {
 }
 
 /// Fetches `url` as [`get`] does, asking for something to show: HTML, or else text. With
-/// `cookies`, it sends what's kept there for each address on the way, and keeps what's set.
+/// `cookies`, it sends the cookies kept there for each address on the way, and keeps new ones.
 /// With `form`, it sends that by `POST` (as `application/x-www-form-urlencoded`), as far as
 /// a redirect that says to go on with `GET`.
 pub async fn page(url: &str, cookies: Option<&Cookies>, form: Option<&str>) -> io::Result<Response> {
@@ -104,7 +104,7 @@ pub async fn page(url: &str, cookies: Option<&Cookies>, form: Option<&str>) -> i
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the server took too long"))?
 }
 
-/// Fetches `url`, as [`get`] does, writing what the server sends to `to` as it comes, however
+/// Fetches `url`, as [`get`] does, writing the response body to `to` as it comes, however
 /// much there is. Returns how many bytes that was. A status other than success is an error,
 /// and nothing is written.
 pub async fn download(url: &str, to: &mut (dyn AsyncWrite + Unpin + Send)) -> io::Result<u64> {
@@ -304,8 +304,8 @@ async fn fetch(
         }
         Ok((Response { status, body, url: url.text(), content_type }, location, written))
     };
-    // Together, so that dropping this drops the connection too. Reading the body is
-    // what drives it, and it ends once the sender and the body are gone.
+    // Together, so that dropping this drops the connection too. Reading the body
+    // drives it, and it ends once the sender and the body are gone.
     let (_, result) = tokio::join!(connection, exchange);
     result
 }
@@ -376,7 +376,7 @@ mod tests {
         let then = follow("https://httpbin.org/redirect-to?url=%2Fget&status_code=303", ANYTHING, None, Some("a=1")).await.unwrap();
         assert_eq!((then.status, then.url.as_str()), (200, "https://httpbin.org/get"));
 
-        // The roots are what say no to these.
+        // The roots refuse these.
         for bad in ["https://expired.badssl.com/", "https://self-signed.badssl.com/", "https://wrong.host.badssl.com/", "https://untrusted-root.badssl.com/"] {
             let e = follow(bad, ANYTHING, None, None).await.expect_err(bad);
             println!("{bad}: {e}");

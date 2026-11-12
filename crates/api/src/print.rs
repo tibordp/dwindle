@@ -1,4 +1,4 @@
-//! `dwindle:print`: being a printer, and what's been printed, which is on the store as
+//! `dwindle:print`: being a printer, and the printed pages, which are on the store as
 //! files anything with access to it can read.
 
 use std::fs;
@@ -14,9 +14,9 @@ pub const ENABLED: u16 = 0;
 
 /// The folder on the store.
 pub const FOLDER: &str = "Printed";
-/// What a job called itself, in a file of its own.
+/// The name a job gave itself, in a file of its own.
 pub const NAME_FILE: &str = "name.txt";
-/// What pages are kept as.
+/// The extension of kept pages.
 pub const PAGE_EXTENSION: &str = "page";
 
 /// Whether it's a printer on the network at the moment.
@@ -39,7 +39,7 @@ pub fn pages(root: &Path) -> Vec<PathBuf> {
     jobs.iter().flat_map(|job| pages_in(job)).collect()
 }
 
-/// What a page's job called itself and when that was, in Unix seconds, as far as there's
+/// The name a page's job gave itself and when that was, in Unix seconds, as far as there's
 /// any telling.
 pub fn job_of(page: &Path) -> (Option<String>, Option<i64>) {
     let Some(job) = page.parent() else { return (None, None) };

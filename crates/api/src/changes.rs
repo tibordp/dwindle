@@ -22,17 +22,17 @@ pub enum Change {
     Light,
     /// A network interface's link went up or down, or its address changed.
     Link,
-    /// What the USB port is, or its modules came or went.
+    /// The USB port's mode changed, or its modules came or went.
     Usb,
     /// The user store came or went.
     Store,
-    /// What's offered on the network changed.
+    /// The services offered on the network changed.
     Services,
     /// A printed page arrived.
     Printed,
     /// Wi-Fi's status.
     Wifi,
-    /// What the device is called.
+    /// The device's name.
     Hostname,
     /// The clock was set.
     Time,

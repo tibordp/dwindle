@@ -1,6 +1,6 @@
 # The UI: compositor and toolkit
 
-How the UI is built, and why. What isn't built yet is in [TODO.md](../TODO.md).
+How the UI is built, and why. Plans not built yet are in [TODO.md](../TODO.md).
 
 ## Goals
 
@@ -10,8 +10,8 @@ How the UI is built, and why. What isn't built yet is in [TODO.md](../TODO.md).
 - **Full-screen apps.** No tiling and no overlapping windows; overlays for
   system UI only.
 - **Standard widgets** (button, checkbox, text field, list) with focus and
-  event routing, and key presses as a first-class concept, whatever
-  produces them: the on-screen keyboard or VNC.
+  event routing, and key presses as a first-class concept, from any
+  source: the on-screen keyboard or VNC.
 - **Layout** built on rows, columns, grids and scroll containers.
 - **A flat, simple, consistent look.**
 - **Self-contained components**: React's encapsulation of state and
@@ -46,17 +46,17 @@ Not goals: dark mode, a system-wide landscape mode, autocorrect or suggestions.
   In PID 1 a relay stands in for the tree, with the same input and the same messages,
   so the host and the compositor don't know the difference. Between them is a socket
   for messages, and a screenful of pixels in a file both have mapped: the app writes
-  what changed, says so, and doesn't write again until told the pixels were taken. It
+  the changed pixels, says so, and doesn't write again until told the pixels were taken. It
   gets less CPU than PID 1, a limit on memory, and it's the first the kernel kills if
-  it runs out. PID 1 kills what doesn't stop within a second of its socket closing.
+  it runs out. PID 1 kills an app that doesn't stop within a second of its socket closing.
   One that ends by itself while in front is replaced by a page saying so, which can
   open it again but doesn't by itself; behind others, it just starts afresh next time.
   Going home and opening another app go over the UI socket.
 - **Everything else an app asks of the system goes through `dwindle-api`**
   (`crates/api`), interfaces with typed calls, the same in PID 1 or in a process of its
-  own. An app lists what it imports in the table in `src/apps`, and in its own process
-  gets only that; apps in PID 1 aren't checked. What it's given, such as a hold, lasts as
-  long as its handle, and PID 1 lets go of everything when an app's process ends, so a
+  own. An app lists its imports in the table in `src/apps`, and in its own process
+  gets only that; apps in PID 1 aren't checked. A resource it's given, such as a hold, lasts
+  as long as its handle, and PID 1 lets go of everything when an app's process ends, so a
   crash can't leave the system stuck awake. Calls go by interface name and method
   number, as other interfaces can come from elsewhere than the system. Those answered
   at once can be waited on from anywhere, as `clock::local` is while painting; the rest
@@ -68,12 +68,12 @@ Not goals: dark mode, a system-wide landscape mode, autocorrect or suggestions.
   importing the store. Device nodes other than `null`, `zero` and the random ones are
   root's, as is `/var/local/dwindle`. `app check NAME` in the shell tries the things it
   shouldn't be able to, as that app.
-- **Apps can offer each other things.** An app lists what it takes in the same table
+- **Apps can offer each other things.** An app lists the requests it takes in the same table
   (`exports`): for `dwindle:open`, kinds of file by extension. Another calls `open::file`
   without saying who for, and PID 1 picks the app, asks with a dialog if there are several,
-  starts it if need be and brings it to the front. What goes across is the open file,
+  starts it if need be and brings it to the front. PID 1 passes the open file
   through the socket, so an app with no access to the store can read that one file. An
-  app gives up its place with `Request::Back`: what opened it stays running behind it
+  app gives up its place with `Request::Back`: the app that opened it stays running behind it
   until then, even if it would otherwise stop, and going home or to some other app
   forgets all that. A computer wanting the store kills any app holding a file on it that
   was given to it, as it doesn't import the store; one that does is left to finish.
@@ -83,14 +83,14 @@ Not goals: dark mode, a system-wide landscape mode, autocorrect or suggestions.
 | Crate | Contents | Runs on |
 |---|---|---|
 | `dwindle-ui` | drawing, text, layout, widgets, the component runtime, and the compositor's core (layers, damage, refresh policy, ghosting, input routing) behind a `Panel` trait | Mac and Kindle |
-| `dwindle-api` | what an app can ask of the system, on either side of a process boundary | Kindle |
+| `dwindle-api` | the requests an app can make of the system, on either side of a process boundary | Kindle |
 | `dwindle-apps` | the apps in processes of their own, reaching the system only through `dwindle-api` | Kindle |
 | `dwindle` | PID 1 and the Linux services; the system UI and the apps that stay in PID 1; implements `Panel` for the EPDC and touchscreen | Kindle |
 | `dwindle-sim` | a Mac window; implements `Panel`, with a demo app | Mac |
 | `dwindle-html` | HTML read into blocks of styled, linked text, for the browser | Mac and Kindle |
-| `dwindle-term` | a terminal's grid from what a program writes, and the widget that shows it | Mac and Kindle |
+| `dwindle-term` | a terminal's grid from a program's output, and the widget that shows it | Mac and Kindle |
 | `dwindle-ext3` | an empty ext3 filesystem, for a chroot's image | Mac and Kindle |
-| `dwindle-shim` | `/sbin/init`, which chooses what boots | Kindle |
+| `dwindle-shim` | `/sbin/init`, which chooses the slot to boot | Kindle |
 
 The compositor core and its `Panel` backend are split the way the power
 controller's `Core` and `Backend` are: the decisions are pure and testable,
@@ -118,12 +118,12 @@ the hardware is behind a trait.
   the commit waits until it has presented, for at most a second, so a stuck app
   can't freeze the screen.
 - **A panel thread sends updates to the controller.** Sending blocks while
-  the controller is busy; whatever queues up meanwhile goes out together,
+  the controller is busy; the updates that queue up meanwhile go out together,
   with rectangles of one waveform merged where their union wastes little
   area. Overlapping isn't reason enough to merge: a stroke's segments
   overlap at their joints, and their union is the whole stroke, slow to
   process and in every later update's way. Merging takes each rectangle in
-  turn into what's kept so far, so thousands of them (a terminal's every row
+  turn into the set kept so far, so thousands of them (a terminal's every row
   changing) take milliseconds. If more than six of one waveform are left, they go
   as their box: each send blocks, and dozens (a terminal's columns of characters)
   would hold up a key pressed meanwhile for seconds, where one partial update
@@ -131,7 +131,7 @@ the hardware is behind a trait.
   stay as they are.
 - **An app runs from when it's first opened.** Each declares what becomes of it
   when it goes to the back: `Hidden::Keep` goes on running without painting, told
-  `Phase::Hidden`, and `Hidden::Stop` is gone, with its memory and whatever it was
+  `Phase::Hidden`, and `Hidden::Stop` is gone, with its memory and the work it was
   doing, and starts afresh next time. Either way, opening one asks it to paint,
   and the commit waits for it, so it's one full refresh.
 - **Landscape is per app**, opted into by the app (the trackpad), with the screen's top edge on the right as it's held. Its buffer
@@ -164,15 +164,15 @@ waveform.
   clean up.
 - **Black and white on purpose.** Something that changes often can be
   drawn so that it needs no cleanup: `fill_dots` stands in for a grey with
-  black dots on white, and `threshold` makes what's drawn black and white,
+  black dots on white, and `threshold` makes the drawn pixels black and white,
   smooth edges and all. The games' boards are drawn this way, their dark
   squares and closed squares dotted, and a move goes out once, fast.
 - **Not under a finger.** The cleanup waits while a finger is down, and for
   the same quiet after the last lifts: a press that's held would be cleaned
   up pressed, for nothing, and its release would wait for that to finish.
   A finger that only rests there holds it back for two seconds at most.
-- **Fast updates send black and white.** The controller takes what was
-  last sent as what the panel shows, and drives only pixels that differ
+- **Fast updates send black and white.** The controller takes the pixels
+  last sent as the panel's state, and drives only pixels that differ
   from it. Sent greys, a black-and-white waveform shows an approximation
   that the controller then believes is right, and the cleanup skips those
   pixels as unchanged. Thresholded first, the cleanup's greys differ and
@@ -193,7 +193,7 @@ waveform.
 
 Apps get the entire screen; there is no always-visible bar. A clock on
 e-ink would be wrong most of the time you looked at it, and many apps want
-what they painted to stay up, through suspend too.
+their last picture to stay up, through suspend too.
 
 - It opens with **a swipe down that starts in the top 80 px** and travels at
   least 150 px. The strip is that wide because a finger coming off the bezel
@@ -226,7 +226,7 @@ what they painted to stay up, through suspend too.
   which asks the app to stop as going to the back does for an app that doesn't keep
   running there, and **Kill** for an app in a process of its own, which ends that
   process at once. Closing the app in front goes home; the sheet stays open, showing
-  what's left.
+  the apps still open.
 - Power offers its choices in a dialog: reboot (arm, then reboot), power off
   (arm, then power off) and reboot to recovery (reboot without arming). It's a layer of its own, as the sheet is too short to
   hold it, and while it's up nothing else answers.
@@ -253,7 +253,7 @@ keyboard and the sheet are white on black with nothing of their own to change, a
 switch is one flash of the whole screen. Pictures stay as they are: every tree is told the
 screen is inverted (`Input::Inverted`, through an app's socket for an app in a process of
 its own), and `PaintCx::inverted` says so while painting, so the image view and the picture
-widget invert what they draw, which the compositor's inversion turns back. QR code does the
+widget invert their own pixels, which the compositor's inversion turns back. QR code does the
 same with its code and the margin round it, as not every scanner reads a code the other way
 round. Sketch's drawings, Paper's pages and the games' boards are inverted with the rest.
 The screen's mirror, VNC and `screen dump` show the screen as the panel does.
@@ -297,7 +297,7 @@ Quiet wakes for timers leave the panel alone, unless the app in front has someth
 new to show and asks with `ui::show_asleep`, holding on to its timer's `Wake` until
 that returns. That goes on with a full refresh, as it may be hours since the last.
 The calendar does this at midnight and the weather app hourly. A full wake hides the sleep screen and shows
-everything with one full refresh, which also clears whatever the panel
+everything with one full refresh, which also clears any change the picture
 went through while asleep. The app in front is told `Phase::Waking` as it starts,
 and that refresh waits for it, so a clock is right and an app that repainted is
 back to its usual self, all in the same flash.
@@ -321,18 +321,18 @@ was covered.
 
 How it runs:
 
-- Every frame an app presents says what its focused widget wants from a
-  keyboard (its purpose), if anything. When that changes, the compositor
+- Every frame an app presents names the keyboard its focused widget
+  wants (its purpose), if any. When that changes, the compositor
   hands the keyboard's task a keyboard for the new purpose.
 - Once the keyboard has painted, its layer is shown and the app is sent its
   insets. The app scrolls or shifts and presents that as a frame of its
   own. The two updates don't overlap, so the panel runs them side by side.
 - When the field loses focus (a tap elsewhere, or the keyboard's hide key),
   the app is sent zero insets first. The keyboard's layer goes once the app
-  has presented, so what shows under it is the app as it now is.
+  has presented, so the app under it shows as it now is.
 - The scroll containers bring the field to `SPACE_M` above the keyboard.
-  Whatever they can't, the shift does, up to the keyboard's height.
-- What the keyboard types goes to the app in front as key events; the
+  The shift does the rest, up to the keyboard's height.
+- The keyboard's keystrokes go to the app in front as key events; the
   hide key makes the app drop focus.
 
 ## Input
@@ -365,8 +365,8 @@ How it runs:
 
 ```rust
 pub struct KeyEvent {
-    pub key: Key,             // logical: what the key means
-    pub text: Option<char>,   // what it types, shift and accents applied
+    pub key: Key,             // logical: the key's meaning
+    pub text: Option<char>,   // the typed character, shift and accents applied
     pub modifiers: Modifiers, // shift, ctrl, alt, meta
     pub state: KeyState,      // pressed or released
     pub repeat: bool,
@@ -404,7 +404,7 @@ pub enum Key {
 - Tab and Shift-Tab move in tree order.
 - The focus ring shows only when focus moved by keyboard, like CSS's
   `:focus-visible`, and goes at the next touch, or when the tree goes out of sight, while
-  what has focus keeps it; with touch, a text field shows only its cursor.
+  the focused widget keeps focus; with touch, a text field shows only its cursor.
 - An open dialog keeps focus inside: a widget it opens over loses focus (so
   the keyboard goes) and gets it back when the dialog closes.
 - `.autofocus()` on an element gives it focus when it first appears, as a tap would,
@@ -493,7 +493,7 @@ fn scan(state: &mut State) -> Task<Msg> {
   appears. When it leaves the tree, its state is dropped and its tasks are
   cancelled.
 - **Outputs** go to the parent through callbacks (`on_pick` above);
-  everything else stays inside. What an app's root outputs goes to the system as
+  everything else stays inside. An app root's outputs go to the system as
   a `Request`: to open another app, say, or for the power menu.
 - **Phases:** `Component::phase` is told when the tree is `Shown`, `Hidden`,
   `Sleeping`, `Waking`, `Covered` or `Uncovered` (the sheet or the power menu has
@@ -540,7 +540,7 @@ modal(content, asking).into()
 - **Opening and closing it is one full refresh of its box.** Left to the
   frame diff, closing one is a couple of dozen small updates around a press
   still being cleaned up, and partial updates leave a ghost of the box and of
-  what was under it, plainest around a filled button.
+  the content under it, plainest around a filled button.
 - Nothing behind it answers. A tap outside does nothing: a dialog is answered
   with its buttons. A finger already down on something behind it when it
   opens gets a cancel when it lifts, so that press doesn't fire.
@@ -554,26 +554,26 @@ modal(content, asking).into()
   With a keyboard, Shift and the arrows, Home and End select as they move, a word at a
   time with Ctrl or Alt.
 - **Text too long for a field:** a finger sliding across it slides the text, to show
-  what's past either edge, and leaves the cursor where it was; a tap puts the cursor
+  the text past either edge, and leaves the cursor where it was; a tap puts the cursor
   where it lands, as the finger lifts. While it isn't being
   typed in, a field shows the start of its text. `.select_all_on_focus()` selects all of
-  it on coming in, so that what's typed replaces it, and goes on showing the start, as an
+  it on coming in, so that typing replaces it, and goes on showing the start, as an
   address bar does; a second tap puts the cursor down.
 - **Context menus** are a surface of their own in the runtime, painted over the tree.
   `context_menu(child).item("Rename", Msg::Rename)` puts one on anything: a long press
-  opens a list at the finger, and what's inside goes on working otherwise. A touch off
+  opens a list at the finger, and the widget inside goes on working otherwise. A touch off
   the list closes it and does nothing else. `icon_button(Icon::More).menu([...])` opens
-  one when pressed, for what there's no room to have a button each for. It's not for text that can be selected,
+  one when pressed, for actions with no room for a button each. It's not for text that can be selected,
   which has a long press of its own. A widget can open one itself with `cx.open_menu`:
-  above what it's for if there's room, below if not, and always above the keyboard.
+  above the widget it's for if there's room, below if not, and always above the keyboard.
   Its choices come back as `Event::Menu`. Selection's menu is a strip of actions that
   lets other touches through: one on the same widget leaves it open, so a tap can put
   the cursor where Paste is to go, and the menu follows the cursor. One on anything
   else closes it and carries on.
 - **Trays:** `tray(content, Some(over))` puts `over` along the bottom of the screen, on
   paper with a line along its top, as tall as it needs to be, as the keyboard is. While
-  it's up nothing behind it answers, and a finger going down anywhere else sends what
-  `.on_dismiss(msg)` says. It belongs to the app, like a dialog: the app's state says
+  it's up nothing behind it answers, and a finger going down anywhere else sends the message
+  `.on_dismiss(msg)` names. It belongs to the app, like a dialog: the app's state says
   whether one is up.
 - **The clipboard** is held by the host, in memory, shared between trees and asked for
   by message. Secret fields can't be selected, only pasted into. The shell's
@@ -587,7 +587,7 @@ with one full refresh of the screen. It's for going somewhere, as in the setting
 app; changes within a page stay partial.
 
 `tabs(labels, selected)` is a row of labels to go between pages that are all at
-the same level. The app keeps which one is chosen and puts what goes with it in a
+the same level. The app keeps which one is chosen and puts that tab's content in a
 `page`, leaving the tabs outside so that they stay where they are. It acts as the
 finger comes down and shows no press first: the full refresh that follows would
 have to wait for that to reach the panel. It goes at the bottom of the screen, as
@@ -597,22 +597,22 @@ touches in the top 80 px are held back a moment in case they're the system sheet
 
 - **Whole frames, compared.** After an app message, a finished task or a
   focus change, the runtime lays out and paints the whole frame and
-  compares it with the last one: whatever differs is the damage. It is as
+  compares it with the last one: the pixels that differ are the damage. It is as
   small as the visible change, whatever caused it, and no widget tracks
-  what it invalidated. Content changes go out in 16 px tiles merged into
+  the areas it invalidated. Content changes go out in 16 px tiles merged into
   rectangles.
 - **Marked changes, repainted alone.** Widgets mark the areas whose change
   is feedback (a press, a keystroke) or motion (a drag, a stroke). When
   nothing but marked changes happened, only those areas are painted again
   and compared; a stroke costs as much as the stroke, not the screen. A
   widget that changes how it looks in an event either marks the change or
-  asks for the whole frame (`invalidate`). One whose look follows what it's
-  given rather than events, as a terminal's grid follows the program, can
+  asks for the whole frame (`invalidate`). One whose look follows its
+  props rather than events, as a terminal's grid follows the program, can
   mark while it paints (`PaintCx::feedback`): that counts when the whole
   frame is painted, which new props make it.
 - **Nothing marked, nothing painted.** An event that marks nothing and asks
   for no frame has changed nothing, so nothing is laid out, painted or
-  compared for it. That's most of what comes: a finger moving a little where
+  compared for it. That's most events: a finger moving a little where
   it rests, a touch on text that's only read. A message to a component asks
   for the frame by itself, as its view runs again.
 - **Fast changes go out exactly.** Changes in tiles a marked area touches
@@ -639,8 +639,8 @@ touches in the top 80 px are held back a moment in case they're the system sheet
 ## Drawing
 
 - Our own rasterizer.
-- **Surfaces are 8-bit grey**, like the framebuffer. Quantizing to what the
-  panel shows happens at the end, depending on the update: 16 levels for
+- **Surfaces are 8-bit grey**, like the framebuffer. Quantizing to the
+  panel's levels happens at the end, depending on the update: 16 levels for
   quality updates, a threshold for black-and-white ones.
 - **Primitives:** filled and outlined rectangles, rounded rectangles, lines
   of any thickness, circles, glyphs. No general path rasterizer.
@@ -685,8 +685,8 @@ touches in the top 80 px are held back a moment in case they're the system sheet
 - **Fonts are embedded:** Ubuntu Light for sans and Hack for monospace, with
   bold and italic synthesized.
 - **Monospace cells** (`Fonts::cell`, `Fonts::draw_cell`) draw a character in a grid
-  cell from the glyph cache, without parley, for a terminal: what Hack hasn't, the sans
-  face draws if it has it.
+  cell from the glyph cache, without parley, for a terminal: a character Hack hasn't, the
+  sans face draws if it has it.
 
 ## Theme
 
@@ -711,7 +711,7 @@ Widgets:
   cursor that never blinks; inverted selection; placeholder in mid.
 - **List item:** a full-width row at least 8 mm tall with a light
   separator; pressed inverted. Its detail is one line, or more if asked, for
-  what has to be seen whole, like a key's fingerprint.
+  text that has to be seen whole, like a key's fingerprint.
 - **Text** that changes in place can keep the height of all the lines it may
   take, so that nothing below it moves when it says less.
 
@@ -733,7 +733,7 @@ Widgets:
 - A generic keyboard: no automatic capitals, autocorrect or suggestions.
 - It's one widget, laying out and painting its own keys: a press changes one
   key's rectangle and nothing else, and the keyboard tracks each finger.
-  It runs in a `Ui` whose root publishes what was typed, and gets a new
+  It runs in a `Ui` whose root publishes the typed text, and gets a new
   root when the purpose changes.
 - It appears when a widget with a purpose hint gets focus. Only the simulator
   can say that a hardware keyboard is attached, which keeps it away.
@@ -744,10 +744,10 @@ Widgets:
 ## Remote access
 
 The screen can be seen and used over the network with VNC, if it's turned on in Settings,
-with a password if it's been given one: main build only. It's a copy of what's sent to the panel, kept up
-only while the service is on, so it shows what the panel shows, and a viewer costs the
+with a password if it's been given one: main build only. It's a copy of the frames sent to the panel, kept up
+only while the service is on, so it matches the panel, and a viewer costs the
 panel nothing. Its pointer is one finger, so no pinching, and its keyboard goes to the app
-in front, and what the viewer pastes goes on the clipboard, for anything to paste. It keeps
+in front, and text the viewer pastes goes on the clipboard, for anything to paste. It keeps
 the system awake while connected, as an SSH session does. It can listen
 only on the Kindle itself instead, to be reached through an SSH tunnel. A landscape app
 turns the view and the pointer with it, for a client that can take a change of size. The

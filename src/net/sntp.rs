@@ -1,5 +1,5 @@
 //! Setting the clock over the network: SNTP (RFC 4330), one exchange at a time.
-//! Asks whatever `/time/server` says once there's a default route, and every
+//! Asks the server `/time/server` names once there's a default route, and every
 //! few hours after that. Timers run off the time since boot, so a step here
 //! doesn't disturb them.
 
@@ -140,7 +140,7 @@ fn request(t1: u64) -> [u8; PACKET] {
 
 #[derive(Debug, PartialEq)]
 struct Sample {
-    /// What to add to the clock to make it right.
+    /// The correction to add to the clock to make it right.
     offset_nanos: i64,
     delay_nanos: i64,
 }

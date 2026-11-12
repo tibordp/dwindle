@@ -1,6 +1,6 @@
 //! Time zones, by name from the tz database built into the binary, or as a POSIX
-//! TZ string for one whose rules have changed since it was built. Only what's
-//! shown is local: the RTC, the system clock and the log are UTC. Not in the
+//! TZ string for one whose rules have changed since it was built. Only the times
+//! shown are local: the RTC, the system clock and the log are UTC. Not in the
 //! recovery build, which is UTC only.
 
 use std::sync::Mutex;
@@ -29,8 +29,8 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 /// The zone setting as parsed last, as parsing it isn't free.
 static CURRENT: Mutex<Option<(String, TimeZone)>> = Mutex::new(None);
 
-/// The UTC offset in seconds at Unix time `t` in the zone set, and what it's
-/// called then.
+/// The UTC offset in seconds at Unix time `t` in the zone set, and the zone's
+/// name then.
 pub fn at(t: i64) -> (i32, String) {
     let name = settings::get(&keys::TIME_ZONE).0;
     let mut current = CURRENT.lock().unwrap_or_else(|e| e.into_inner());

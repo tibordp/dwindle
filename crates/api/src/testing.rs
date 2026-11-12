@@ -1,5 +1,5 @@
-//! A host for tests of what uses the interfaces: it answers what's answered at once, as
-//! a system with nothing set and no store would, and leaves the rest waiting.
+//! A host for tests of code that uses the interfaces: it answers the calls answered at once,
+//! as a system with nothing set and no store would, and leaves the rest waiting.
 
 use std::sync::{Arc, Once, OnceLock};
 

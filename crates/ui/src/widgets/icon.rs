@@ -1,5 +1,5 @@
 //! Icons, from the icon font, and the things that show one. The font holds only
-//! what's listed in scripts/icons.sh.
+//! the icons listed in scripts/icons.sh.
 
 use std::any::Any;
 
@@ -46,9 +46,9 @@ pub enum Icon {
     Server,
     /// A prompt in a window.
     Terminal,
-    /// Three dots: more of what can be done.
+    /// Three dots: more actions.
     More,
-    /// A tick: what's chosen.
+    /// A tick: the chosen item.
     Check,
     Tablet,
     Mouse,
@@ -412,15 +412,15 @@ impl<M: Clone + Send + 'static> IconButton<M> {
         self
     }
 
-    /// Pressed, it offers these, and sends what's chosen: for what there's no room to have a
-    /// button each for.
+    /// Pressed, it offers these, and sends the chosen one's message: for actions there's no
+    /// room to have a button each for.
     pub fn menu(mut self, items: impl IntoIterator<Item = (impl Into<String>, M)>) -> Self {
         self.menu = items.into_iter().map(|(label, msg)| (label.into(), msg)).collect();
         self
     }
 
     /// Being pressed doesn't show: for one whose press replaces the screen right after. A
-    /// full refresh has to wait for what's on its way to the panel, and showing a press and
+    /// full refresh has to wait for the updates on their way to the panel, and showing a press and
     /// then showing it let go would be most of the wait.
     pub fn instant(mut self) -> Self {
         self.instant = true;
@@ -526,7 +526,7 @@ mod press_tests {
     use crate::input::{Touch, TouchPhase};
     use crate::runtime::Ui;
 
-    /// What goes to the panel for a press, and whether it did what it's for.
+    /// The number of updates sent to the panel for a press, and the messages it sent.
     fn pressed(button: IconButton<u8>) -> (usize, Vec<u8>) {
         let mut ui = Ui::new(button.on_press(7).into(), 100, 100);
         ui.render();

@@ -22,7 +22,7 @@ const KNOWN: &[(&str, &str)] = &[
     ("/opt/ar6k/target/AR6003/hw2.1.1/bin/AR6003_wfo_calfile.bin", "6a90902b06c11135cfaefbfd46cc028f2a1e5b4cb4890a1029e2f572e014abfa"),
 ];
 
-/// What to say about `image`, served from `path`, if it isn't what dwindle's been tried with.
+/// A warning about `image`, served from `path`, if it isn't the one dwindle's been tried with.
 fn unexpected(path: &Path, image: &[u8]) -> Option<String> {
     let (_, want) = KNOWN.iter().find(|(known, _)| Path::new(known) == path)?;
     let got: String = Sha256::digest(image).iter().map(|b| format!("{b:02x}")).collect();
@@ -147,9 +147,9 @@ fn handle(msg: &[u8]) {
     }
 }
 
-/// What to answer a request with, and where it's from. The panel's controller asks for the
-/// waveform, whatever name it gives, and gets the panel's own; anything else is looked for under
-/// `/lib/firmware`.
+/// The firmware to answer a request with, and where it's from. The panel's controller asks for
+/// the waveform, whatever name it gives, and gets the panel's own; anything else is looked for
+/// under `/lib/firmware`.
 fn resolve_firmware(devpath: &str, name: &str) -> io::Result<(String, Vec<u8>)> {
     if devpath.contains("epdc") {
         let (file, image) = waveform::read()?;

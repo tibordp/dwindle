@@ -1,5 +1,5 @@
 #!/bin/sh
-# Packs what scripts/kindle.sh build made into dist/, for a release of VERSION:
+# Packs the builds from scripts/kindle.sh build into dist/, for a release of VERSION:
 #
 #   dwindle-VERSION.tar.gz                the main, recovery and shim builds, the licences that
 #                                         go with them, and THIRD-PARTY.md
@@ -53,7 +53,7 @@ cat > "$src/README.md" <<README
 
 - \`linux-3.0.35.tar.gz\`: Amazon's kernel source for the Kindle Paperwhite 3, as in
   Kindle_src_5.16.2.1.1_4097470002.tar.gz from Amazon
-- \`modules/\`: what dwindle changes and adds: \`patches/series\` and the patches,
+- \`modules/\`: dwindle's changes and additions: \`patches/series\` and the patches,
   \`kernel.config\` over Amazon's \`config-3.0.35-lab126\`, dwindle's own modules, the
   firmware linked in, and the scripts that build it all (\`build-kernel.sh\` and
   \`kernel-in-container.sh\`), described in \`modules/README.md\`
@@ -71,7 +71,7 @@ previous=$(git describe --tags --abbrev=0 "HEAD^" 2>/dev/null || true)
     echo "- \`$NAME.tar.gz\`: the main, recovery and shim builds, and their licences"
     echo "- \`$NAME-kernel-source.tar.gz\`: the source of the kernel built into the main build"
     echo
-    echo "README.md in the source says how to install them, and what they risk."
+    echo "README.md in the source says how to install them, and their risks."
     echo
     if [ -n "$previous" ]; then
         echo "## Since $previous"

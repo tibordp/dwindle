@@ -1,4 +1,4 @@
-//! What's shown in place of an app that stopped by itself, or couldn't start, and why. It
+//! The screen shown in place of an app that stopped by itself, or couldn't start, and why. It
 //! waits to be asked to start it again, so an app that can't get going doesn't go round and
 //! round: but for a kiosk's, which starts again by itself, and has no way home.
 

@@ -37,16 +37,16 @@ mod identity {
 
     pub const METHODS: &[russh::MethodKind] = &[russh::MethodKind::PublicKey, russh::MethodKind::Password];
 
-    /// Not that, but what may be tried, as things are now: a password only while there is
-    /// one, so that a client doesn't ask for one there's no point in giving, and again after a
-    /// wrong one, as slowly as [`logins`] makes it.
+    /// Not that, but the methods that may be tried, as things are now: a password only while
+    /// there is one, so that a client doesn't ask for one there's no point in giving, and again
+    /// after a wrong one, as slowly as [`logins`] makes it.
     pub fn reject() -> Auth {
         let methods = if logins::has_password() { METHODS } else { &METHODS[..1] };
         Auth::Reject { proceed_with_methods: Some(russh::MethodSet::from(methods)), partial_success: false }
     }
 
-    /// The host key's fingerprint, for checking what a client is shown the first time: there
-    /// even while SSH is off, once the key's been made.
+    /// The host key's fingerprint, for checking the one a client is shown the first time:
+    /// there even while SSH is off, once the key's been made.
     pub fn host_fingerprint() -> Option<String> {
         static KNOWN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         if let Some(known) = KNOWN.get() {
@@ -309,7 +309,7 @@ impl Client {
 impl russh::server::Handler for Client {
     type Error = russh::Error;
 
-    /// What a client asks first, to hear what it may try.
+    /// A client's first request, to hear which methods it may try.
     async fn auth_none(&mut self, _user: &str) -> Result<Auth, Self::Error> {
         Ok(identity::reject())
     }
@@ -446,7 +446,7 @@ impl russh::server::Handler for Client {
             if let Some(handle) = handle {
                 tokio::spawn(async move {
                     let mut term = terminal::Ssh::new(handle, pty);
-                    // What the client sends is the program's.
+                    // The client's input is the program's.
                     if let Ended::Status(status) = terminal::take_over(&mut term, what, Vec::new(), true).await {
                         term.finish(status).await;
                     }

@@ -26,7 +26,7 @@ use tokio::sync::watch;
 use crate::changes::{self, Change};
 use crate::{log, sys};
 
-/// What this device calls itself on the network and on the screen.
+/// This device's name on the network and on the screen.
 pub fn hostname() -> String {
     crate::settings::get(&crate::settings::keys::HOSTNAME).0.into_owned()
 }
@@ -77,7 +77,7 @@ fn ioctl(fd: libc::c_int, request: libc::c_ulong, req: &mut IfReq) -> io::Result
 }
 
 /// Assigns an address and brings the interface up, like `ifconfig`.
-/// Tells the kernel what the device is called, now and whenever that changes.
+/// Tells the kernel the device's name, now and whenever that changes.
 pub fn keep_kernel_hostname() {
     let set = || {
         if let Err(e) = sys::sysctl("kernel/hostname", &hostname()) {
@@ -240,7 +240,8 @@ struct In6RtMsg {
     ifindex: libc::c_int,
 }
 
-/// An ioctl on an IPv6 socket, taking `ok` for done: adding what's there or removing what isn't.
+/// An ioctl on an IPv6 socket, taking `ok` for done: adding an address that's there or removing
+/// one that isn't.
 fn ioctl6<T>(request: libc::c_ulong, arg: &mut T, ok: &[i32]) -> io::Result<()> {
     let fd = unsafe { libc::socket(libc::AF_INET6, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
     if fd < 0 {
@@ -330,7 +331,7 @@ pub fn ipv6_autoconfigured(name: &str) -> Vec<(Ipv6Addr, u8)> {
         .collect()
 }
 
-/// What's gone through an interface since it appeared, as the kernel counts it.
+/// The traffic through an interface since it appeared, as the kernel counts it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Traffic {
     pub rx_bytes: u64,
@@ -367,7 +368,7 @@ pub fn address(name: &str) -> Option<Ipv4Addr> {
     (!ip.is_unspecified()).then_some(ip)
 }
 
-/// What the kernel knows an interface by: a new one with the same name gets
+/// The kernel's index for an interface: a new one with the same name gets
 /// another. 0 for none.
 pub fn interface_index(name: &str) -> u32 {
     std::ffi::CString::new(name).map_or(0, |n| unsafe { libc::if_nametoindex(n.as_ptr()) })
@@ -487,7 +488,7 @@ pub fn add_default_route(dev: &str, gateway: Ipv4Addr) -> io::Result<()> {
     Ok(())
 }
 
-/// What `g_ether` is loaded with.
+/// The parameters `g_ether` is loaded with.
 pub(crate) fn gadget_params() -> String {
     format!("dev_addr={DEV_MAC} host_addr={HOST_MAC} iProduct=dwindle")
 }
@@ -536,8 +537,8 @@ pub fn watch_links() -> io::Result<()> {
     }
 }
 
-/// What the USB interface is now, which reloading the stack changes: it's a new
-/// `usb0`, and what's tied to the old one knows nothing of it.
+/// The USB interface's index now, which reloading the stack changes: it's a new
+/// `usb0`, and anything tied to the old one knows nothing of it.
 pub fn usb_index() -> Option<u32> {
     Some(interface_index(USB_IF)).filter(|&i| i != 0)
 }

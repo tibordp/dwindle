@@ -1,5 +1,5 @@
 //! Name resolution: musl's `getaddrinfo` reads `/etc/resolv.conf` for each
-//! lookup, so `std`, tokio and whatever's built on them just work once it says
+//! lookup, so `std`, tokio and the libraries built on them just work once it says
 //! something. On the read-only root that's a symlink to `/var/run/resolv.conf`,
 //! so `/var/run` is a tmpfs, written here. The name servers are the `/net/nameservers`
 //! setting's if it has any and the Wi-Fi lease's otherwise. USB gives none, by design.
@@ -21,7 +21,7 @@ const FILE: &str = "/var/run/resolv.conf";
 #[cfg(not(feature = "resolver"))]
 const MAX: usize = 3;
 
-/// What the last lease said.
+/// The name servers the last lease gave.
 static LEASE: Mutex<Vec<Ipv4Addr>> = Mutex::new(Vec::new());
 
 /// Mounts `/var/run` and keeps the file up to date with the setting from now on.

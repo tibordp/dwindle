@@ -3,7 +3,7 @@
 //! compositor.
 //!
 //! Every frame is painted whole and compared with the last, tile by tile:
-//! what changed is the damage, so it is exactly as small as the change,
+//! the changed pixels are the damage, so it is exactly as small as the change,
 //! whatever caused it. Changes inside areas that widgets marked as
 //! feedback or motion go out as such; everything else is content.
 //!
@@ -33,8 +33,8 @@ const _: () = {
     send::<Ui>();
 };
 
-/// Runs a tree whose root publishes `O`: nothing for an app, what was
-/// typed for the keyboard. What it publishes comes out of [`Self::output`].
+/// Runs a tree whose root publishes `O`: nothing for an app, the keys
+/// typed for the keyboard. Its messages come out of [`Self::output`].
 pub struct Ui<O: 'static = ()> {
     root: Element<O>,
     output: Vec<O>,
@@ -123,7 +123,7 @@ impl<O: 'static> Ui<O> {
         self.whole = true;
     }
 
-    /// What the root published since the last call.
+    /// The messages the root published since the last call.
     pub fn output(&mut self) -> Vec<O> {
         std::mem::take(&mut self.output)
     }
@@ -170,7 +170,7 @@ impl<O: 'static> Ui<O> {
     }
 
     /// The focus ring shows from keyboard use until the screen's touched again, or the tree goes
-    /// out of sight, as CSS's `:focus-visible` has it: what has focus keeps it.
+    /// out of sight, as CSS's `:focus-visible` has it: the focused widget keeps focus.
     fn hide_focus_ring(&mut self) {
         if std::mem::take(&mut self.focus_visible) {
             self.dirty = true;
@@ -188,7 +188,7 @@ impl<O: 'static> Ui<O> {
         self.waker = waker;
     }
 
-    /// What the focused widget wants from a keyboard, if it takes text.
+    /// The focused widget's purpose, for a keyboard, if it takes text.
     pub fn purpose(&self) -> Option<Purpose> {
         self.focus.and_then(|f| self.tree.find(f)).and_then(|t| t.purpose)
     }
@@ -222,7 +222,7 @@ impl<O: 'static> Ui<O> {
         self.output.append(&mut out);
         self.captures = shell.captures;
         self.timers.extend(shell.timers);
-        // Only what a widget marked or invalidated is looked at again: most of what comes
+        // Only the areas a widget marked or invalidated are looked at again: most input
         // is a finger moving a little where it is, which changes nothing, and painting a
         // frame to find that out takes as long as painting one that does.
         self.dirty |= shell.whole || !shell.hints.is_empty();
@@ -275,12 +275,12 @@ impl<O: 'static> Ui<O> {
         self.menu.as_ref().map_or(Vec::new(), |m| m.item_rects())
     }
 
-    /// What's been asked of the clipboard since the last call.
+    /// The clipboard requests since the last call.
     pub fn clipboard_ops(&mut self) -> Vec<ClipboardOp> {
         std::mem::take(&mut self.clipboard)
     }
 
-    /// What `node` asked to paste.
+    /// Hands `node` the text it asked to paste.
     pub fn pasted(&mut self, node: NodeId, text: String, now: Duration) {
         if self.tree.contains(node) {
             self.dispatch(Some(node), &Event::Paste(text), now);
@@ -430,8 +430,8 @@ impl<O: 'static> Ui<O> {
         &self.shown
     }
 
-    /// Lays out and paints if anything changed, and returns what changed
-    /// as damage with its kind; [`Self::frame`] has the pixels.
+    /// Lays out and paints if anything changed, and returns the changes
+    /// as damage with their kind; [`Self::frame`] has the pixels.
     pub fn render(&mut self) -> Vec<(Rect, Kind)> {
         if !self.dirty {
             return Vec::new();
@@ -447,7 +447,7 @@ impl<O: 'static> Ui<O> {
         if std::mem::take(&mut self.reveal) {
             self.bring_into_view();
         }
-        // The keyboard came or went: a menu that's open stays with what it's for.
+        // The keyboard came or went: an open menu stays with its anchor.
         let visible = Rect::new(0, 0, self.size.w, self.size.h - self.covered);
         if let Some(menu) = &mut self.menu
             && menu.place_again(&mut self.fonts, visible, self.shift)
@@ -490,7 +490,7 @@ impl<O: 'static> Ui<O> {
         if let Some(area) = refresh {
             // A dialog coming or going is a full refresh of its box, and a new
             // page of the screen: that takes in everything else that changed
-            // there and leaves no ghost of what was there.
+            // there and leaves no ghost of the old screen.
             damage.push((out_to_tiles(area).intersect(&self.shown.bounds()), Kind::Full));
         }
         damage
@@ -542,7 +542,7 @@ impl<O: 'static> Ui<O> {
     }
 
     /// Paints only the marked areas again, in the last frame, and returns
-    /// what changed in them: for changes that are nothing but feedback or
+    /// the changes in them: for changes that are nothing but feedback or
     /// motion, a stroke or a press, where painting and comparing the whole
     /// frame would cost far more than the change.
     fn repaint(&mut self, hints: &[(Rect, Kind)]) -> Vec<(Rect, Kind)> {
@@ -575,7 +575,7 @@ impl<O: 'static> Ui<O> {
     }
 }
 
-/// `r`, out to the squares frames are compared in, so it holds whatever
+/// `r`, out to the squares frames are compared in, so it holds every change
 /// [`diff`] found in it.
 fn out_to_tiles(r: Rect) -> Rect {
     let down = |v: i32| v.div_euclid(TILE) * TILE;
@@ -583,7 +583,7 @@ fn out_to_tiles(r: Rect) -> Rect {
     Rect::from_corners(down(r.x), down(r.y), up(r.right()), up(r.bottom()))
 }
 
-/// The bounds of what differs between `before` (a copy of `area`) and
+/// The bounds of the differences between `before` (a copy of `area`) and
 /// `area` of `now`.
 fn changed_within(before: &Surface, now: &Surface, area: Rect) -> Option<Rect> {
     let mut bounds: Option<Rect> = None;
@@ -609,7 +609,7 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     tails && wa.zip(wb).all(|(x, y)| u64::from_ne_bytes(x.try_into().unwrap()) == u64::from_ne_bytes(y.try_into().unwrap()))
 }
 
-/// What differs between two frames, with the kind of change it is.
+/// The differences between two frames, with the kind of change it is.
 ///
 /// Content is found in tiles, merged into rectangles. Changes in tiles that
 /// an area marked as feedback or motion touches are that kind instead, as
@@ -620,7 +620,7 @@ fn diff(old: &Surface, new: &Surface, hints: &[(Rect, Kind)]) -> Vec<(Rect, Kind
     let (w, h) = (new.width, new.height);
     let (tw, th) = ((w + TILE - 1) / TILE, (h + TILE - 1) / TILE);
     // Whole rows compare fast; only rows that differ are looked at closely.
-    // Per tile: the bounds of what changed in it.
+    // Per tile: the bounds of the changes in it.
     let mut changed: Vec<Option<Rect>> = vec![None; (tw * th) as usize];
     for y in 0..h {
         let at = (y * w) as usize;

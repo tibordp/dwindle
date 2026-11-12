@@ -20,7 +20,7 @@ pub struct Sketchpad {
     grey: Grey,
 }
 
-/// Fills the space it gets with paper to draw on. What's drawn stays as
+/// Fills the space it gets with paper to draw on. The drawing stays as
 /// long as the widget does, and goes when its size changes.
 pub fn sketchpad() -> Sketchpad {
     Sketchpad { width: 8, grey: theme::INK }
@@ -32,7 +32,7 @@ impl Sketchpad {
         Sketchpad { width, grey: theme::INK }
     }
 
-    /// Lines from now on take away what's drawn, this wide.
+    /// Lines from now on erase the drawing, this wide.
     pub fn eraser(self, width: i32) -> Sketchpad {
         Sketchpad { width, grey: theme::PAPER }
     }

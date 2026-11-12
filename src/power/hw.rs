@@ -33,7 +33,7 @@ pub struct Battery {
     pub voltage_mv: u32,
     /// Positive while charging.
     pub current_ma: i32,
-    /// Degrees Fahrenheit: that's what the driver keeps, though the kernel's
+    /// Degrees Fahrenheit: the driver keeps that unit, though the kernel's
     /// documentation says tenths of a degree Celsius.
     pub temperature: i32,
     pub cycle_count: u32,
@@ -56,11 +56,11 @@ impl Battery {
     }
 }
 
-/// What the fuel gauge makes of the battery.
+/// The fuel gauge's reading of the battery.
 #[derive(Clone, Copy, Debug)]
 pub struct Gauge {
     pub charge_mah: u32,
-    /// What it holds when full, as far as the gauge has learned.
+    /// Its charge when full, as far as the gauge has learned.
     pub full_mah: u32,
 }
 
@@ -76,7 +76,7 @@ pub fn lid_closed() -> io::Result<bool> {
 #[derive(Clone, Debug)]
 pub struct Charger {
     pub online: bool,
-    /// What the PMIC detected on USB: `USB` (a host port), `USB_CDP` (a
+    /// The supply the PMIC detected on USB: `USB` (a host port), `USB_CDP` (a
     /// charging host port), `USB_DCP` (a wall charger) and so on.
     pub kind: String,
 }
@@ -100,7 +100,7 @@ const LED_AMBER: u32 = 1;
 /// Plenty for something meant to be glanced at; the range goes up to 127.
 const LED_LEVEL: u32 = 15;
 
-/// Sets the power light. Manual mode is what makes the chip do as it's told:
+/// Sets the power light. Manual mode makes the chip do as it's told:
 /// without it, it lights amber on USB by itself and nothing on battery.
 pub(super) fn set_led(led: Led) -> io::Result<()> {
     let (green, amber) = match led {

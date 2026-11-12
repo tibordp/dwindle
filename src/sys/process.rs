@@ -1,5 +1,5 @@
 //! Processes besides this one. PID 1 reaps everything, whoever it belonged to, so a child
-//! started here is written down, and what became of it is passed on when it's reaped.
+//! started here is written down, and its exit status is passed on when it's reaped.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -10,7 +10,7 @@ use std::sync::{LazyLock, Mutex};
 use tokio::sync::oneshot;
 
 
-/// What a process ended with, as `waitpid` says.
+/// A process's exit status, as `waitpid` gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Status(pub i32);
 
@@ -41,7 +41,7 @@ pub struct User {
 const FIRST_UID: u32 = 10_000;
 const UIDS: u32 = 50_000;
 
-/// A number for what's called `name`, the same every time, as what it owns stays across
+/// A number for the app called `name`, the same every time, as the files it owns stay across
 /// boots. FNV-1a.
 pub fn uid_of(name: &str) -> u32 {
     let hash = name.bytes().fold(0x811c_9dc5_u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193));
@@ -72,7 +72,7 @@ pub struct Running {
     pub ended: oneshot::Receiver<Status>,
 }
 
-/// Starts `command`, and sees to it that what becomes of it isn't lost.
+/// Starts `command`, and sees to it that its exit status isn't lost.
 pub fn spawn(command: &mut Command) -> io::Result<Running> {
     // Held throughout, so the reaper can't get to it before it's written down.
     let mut children = children();
@@ -108,8 +108,8 @@ pub fn kill_all() {
     }
 }
 
-/// For a process starting up: closes everything but `keep`, and whatever it was handed
-/// from before this binary ran along with it. The standard streams stay.
+/// For a process starting up: closes every descriptor but `keep`, those handed down from
+/// before this binary ran included. The standard streams stay.
 pub fn close_others(keep: &[i32]) {
     let highest = unsafe { libc::sysconf(libc::_SC_OPEN_MAX) }.clamp(3, 4096) as i32;
     for fd in 3..highest {

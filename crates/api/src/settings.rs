@@ -1,5 +1,5 @@
-//! `dwindle:settings`: what's kept across boots. An app only gets at its own, those under
-//! `/NAME/`, where NAME is what it's called.
+//! `dwindle:settings`: settings kept across boots. An app only gets at its own, those under
+//! `/NAME/`, where NAME is the app's name.
 
 use crate::client::client;
 use crate::wire::Error;
@@ -7,7 +7,7 @@ use crate::wire::Error;
 pub const NAME: &str = "dwindle:settings@0.1";
 /// `(path) -> Option<String>`, at once: as set, or else its default.
 pub const GET: u16 = 0;
-/// `(path, text) -> ()`, at once, checked by what the setting is.
+/// `(path, text) -> ()`, at once, checked against the setting's kind.
 pub const SET: u16 = 1;
 
 /// A setting's text, if there's such a setting.

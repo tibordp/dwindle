@@ -1,6 +1,6 @@
 //! Power management. One controller decides when the system sleeps, how
 //! bright the frontlight is and whether Wi-Fi saves power; everything else
-//! only says what it needs:
+//! only declares its needs:
 //!
 //! - [`hold`]s keep the system awake, the light on or latency low while
 //!   they live, and are released when dropped.
@@ -68,7 +68,7 @@ pub fn add_shared_step(name: &str, step: std::sync::Arc<dyn Step>) {
     global().send(Msg::Step(name.into(), step));
 }
 
-/// While this lives, the controller gives its owner what it [`Needs`].
+/// While this lives, the controller gives its owner the [`Needs`] it asks for.
 /// Taken with [`hold`].
 #[must_use = "a hold is released as soon as it is dropped"]
 pub struct Hold {
@@ -78,7 +78,7 @@ pub struct Hold {
 }
 
 /// A hold called `name` (shown by the `power` command), needing nothing
-/// yet: say what with [`Hold::awake`] and the rest.
+/// yet: add needs with [`Hold::awake`] and the rest.
 pub fn hold(name: impl Into<String>) -> Hold {
     global().hold(name)
 }
@@ -170,9 +170,9 @@ impl Drop for Hold {
     }
 }
 
-/// What a [`Timer`] firing gives its owner. For a waking timer it holds
+/// The wake a [`Timer`] firing gives its owner. For a waking timer it holds
 /// the system awake; drop it when done with the wake. It lets go by itself after
-/// [`WAKE_LIMIT`], or what the timer said with [`Timer::at_most`] or [`Timer::no_limit`].
+/// [`WAKE_LIMIT`], or the limit the timer set with [`Timer::at_most`] or [`Timer::no_limit`].
 #[must_use = "the system may go back to sleep as soon as this is dropped"]
 pub struct Wake {
     hold: Option<Hold>,

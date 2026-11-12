@@ -87,7 +87,7 @@ impl Device {
         }
     }
 
-    /// Reads whatever events are queued, blocking until there is one.
+    /// Reads the queued events, blocking until there is one.
     pub fn read(&mut self) -> io::Result<Vec<Event>> {
         let mut buf = [0u8; EVENT_SIZE * 64];
         let n = self.file.read(&mut buf)?;

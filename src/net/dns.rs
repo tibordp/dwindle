@@ -70,8 +70,8 @@ pub fn header(id: u16, flags: u16, counts: [u16; 4]) -> Vec<u8> {
     out
 }
 
-/// A name's labels at `at`, as they are, following pointers, and where what follows the
-/// name starts.
+/// A name's labels at `at`, as they are, following pointers, and the offset just after the
+/// name.
 pub fn labels(packet: &[u8], mut at: usize) -> Option<(Vec<Vec<u8>>, usize)> {
     let mut labels = Vec::new();
     let mut length = 1;
@@ -100,7 +100,7 @@ pub fn labels(packet: &[u8], mut at: usize) -> Option<(Vec<Vec<u8>>, usize)> {
     None
 }
 
-/// A name at `at`, in lower case with dots, and where what follows it starts.
+/// A name at `at`, in lower case with dots, and the offset just after it.
 pub fn decode_name(packet: &[u8], at: usize) -> Option<(String, usize)> {
     let (labels, end) = labels(packet, at)?;
     let text: Vec<String> = labels.iter().map(|l| String::from_utf8_lossy(l).to_ascii_lowercase()).collect();

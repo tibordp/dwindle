@@ -74,7 +74,7 @@ enum Outcome {
     Lost(usize),
 }
 
-/// What a square shows.
+/// A square's appearance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Look {
     Closed,
@@ -350,7 +350,7 @@ struct Hold {
     armed: bool,
 }
 
-/// What the board last showed, and the finger on it.
+/// The board as last drawn, and the finger on it.
 #[derive(Default)]
 struct Shown {
     id: u64,
@@ -361,11 +361,11 @@ struct Shown {
     hold: Hold,
 }
 
-/// The squares. It sends a tap as `Msg::Open` and a hold as `Msg::Flag`, and paints
 /// How far apart the dots on a closed square are.
 const CLOSED_DOTS: i32 = 4;
 
-/// what it's given, marking the squares that changed as feedback.
+/// The squares. It sends a tap as `Msg::Open` and a hold as `Msg::Flag`, and paints
+/// the squares it's given, marking the ones that changed as feedback.
 struct Board {
     id: u64,
     cols: usize,
@@ -447,7 +447,7 @@ impl Widget<Msg> for Board {
         for (i, &look) in self.looks.iter().enumerate() {
             self.paint_square(cx, p, layout.square(i), look);
         }
-        // Black and white only, so that what changes goes out fast and needs no cleaning up.
+        // Black and white only, so that changes go out fast and need no cleaning up.
         p.threshold(Rect::new(0, 0, tree.size.w, tree.size.h));
         let s: &Shown = tree.state();
         for &run in &s.marked {
@@ -825,7 +825,7 @@ mod tests {
 
     #[test]
     fn every_level_has_squares_big_enough_to_hit() {
-        // What the board gets of the screen, below the line with the mines left.
+        // The board's share of the screen, below the line with the mines left.
         let board = Size::new(1072 - 2 * theme::SPACE_S, 1448 - 3 * theme::SPACE_S - theme::TOUCH);
         for level in Level::ALL {
             let (cols, rows, mines) = level.size();

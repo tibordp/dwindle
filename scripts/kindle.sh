@@ -9,7 +9,7 @@
 #   scripts/kindle.sh recovery         build recovery and boot it once from the trial slot,
 #                                      where its Replace recovery tile makes it recovery
 #
-# Through recovery, with KINDLE_PASSWORD set to what its screen shows, over USB
+# Through recovery, with KINDLE_PASSWORD set to the password its screen shows, over USB
 # unless RECOVERY_HOST says otherwise:
 #   scripts/kindle.sh recovery-shell [cmd]   recovery's shell
 #   scripts/kindle.sh recovery-leave         build, install the main build, reboot into it
@@ -77,7 +77,7 @@ build_shim() {
     echo "shim $(wc -c < "$SHIM_BIN") bytes"
 }
 
-# Fails if the recovery build reaches for what it must do without.
+# Fails if the recovery build reaches for a feature it must do without.
 build_recovery() {
     [ -z "${DWINDLE_RELEASE:-}" ] || return 0
     CARGO_TARGET_DIR=$RECOVERY_TARGET cargo zigbuild --release --no-default-features --target "$TARGET"
@@ -98,7 +98,7 @@ wait_for_dwindle() {
         fi
         # Stock answering means the shim isn't installed and the new build didn't come up.
         if k true 2>/dev/null; then
-            echo "came up in stock; scripts/kindle.sh log for what happened" >&2
+            echo "came up in stock; scripts/kindle.sh log prints the boot log" >&2
             exit 1
         fi
         sleep 3

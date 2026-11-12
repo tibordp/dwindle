@@ -1,6 +1,6 @@
-//! The services: what runs in the background, declared in one table so that
-//! their order, what happens when they fail and what they do around a sleep or
-//! a shutdown is all in one place.
+//! The services: the background work, declared in one table so that their
+//! order, their handling of failure and their steps around a sleep or a
+//! shutdown are all in one place.
 //!
 //! A service is a future on the runtime or a function on a thread of its own.
 //! Returning an error counts as failing, and it runs again after a while;
@@ -51,7 +51,7 @@ pub enum Exit {
 }
 
 impl Exit {
-    /// What to tell whoever is looking at the screen.
+    /// The message for whoever is looking at the screen.
     pub fn message(self) -> &'static str {
         match self {
             Exit::PowerOff => "Powered off",
@@ -94,8 +94,8 @@ impl Service {
 
     /// A future on the runtime that runs while `key` says something, and with
     /// that something: when it changes, the future is dropped and started again.
-    /// `key` is looked at whenever there's a [`changes`] notice, so what it reads
-    /// has to come with one.
+    /// `key` is looked at whenever there's a [`changes`] notice, so the state it
+    /// reads has to come with one.
     pub fn keyed<K, Key, F, Fut>(name: &'static str, key: Key, f: F) -> Service
     where
         K: PartialEq + Clone + Send + Sync + 'static,
@@ -133,7 +133,7 @@ impl Service {
         )
     }
 
-    /// A function on a thread of its own, for what blocks. It can't be stopped.
+    /// A function on a thread of its own, for blocking work. It can't be stopped.
     pub fn thread(name: &'static str, f: impl Fn() -> io::Result<()> + Send + Sync + 'static) -> Service {
         Service::new(name, Run::Thread(Arc::new(f)))
     }
@@ -156,14 +156,14 @@ impl Service {
         self
     }
 
-    /// What it does before the system sleeps and after it wakes. The later in the
+    /// Its step before the system sleeps and after it wakes. The later in the
     /// table, the earlier it sleeps and the later it wakes.
     pub fn on_sleep(mut self, step: impl power::Step) -> Service {
         self.on_sleep = Some(Arc::new(step));
         self
     }
 
-    /// What it does before the system goes down. The later in the table, the
+    /// Its hook before the system goes down. The later in the table, the
     /// earlier.
     pub fn on_stop(mut self, f: fn(Exit)) -> Service {
         self.on_stop = Some(f);
@@ -191,7 +191,7 @@ async fn changed<K: PartialEq>(notices: &mut tokio::sync::broadcast::Receiver<ch
     }
 }
 
-/// What a service is doing.
+/// A service's state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {
     /// For those it comes after.
@@ -445,7 +445,7 @@ pub fn shutdown(exit: Exit, why: &str) -> ! {
     if let Some(table) = TABLE.get() {
         table.stop_hooks(exit);
     }
-    // Before what's on /var/local and the store goes: the kernel unmounts each chroot's image
+    // Before /var/local and the store are unmounted: the kernel unmounts each chroot's image
     // as its last process goes.
     #[cfg(feature = "chroots")]
     crate::chroots::stop_all();

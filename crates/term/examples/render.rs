@@ -1,4 +1,4 @@
-//! Renders a terminal with some of what programs write to one, through the toolkit, and
+//! Renders a terminal showing sample output from programs, through the toolkit, and
 //! saves the frame as a PGM: `cargo run -p dwindle-term --example render -- out.pgm [mono]`.
 
 use std::sync::{Arc, Mutex};

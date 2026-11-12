@@ -1,4 +1,4 @@
-//! A session's terminal, or what stands in for one: an SSH channel ([`Ssh`]) or the USB serial
+//! A session's terminal, or a stand-in for one: an SSH channel ([`Ssh`]) or the USB serial
 //! tty (in [`super::console`]). The shell's prompt runs over one ([`super::repl::serve`]), and so
 //! does a command run as SSH's: either way, a command that needs the terminal for as long as it
 //! runs takes it over ([`take_over`]) and gives it back when it's done. That's a program in a
@@ -12,12 +12,12 @@ use russh::{Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Sig};
 #[cfg(feature = "chroots")]
 use crate::chroots::Who;
 
-/// What comes from the other end.
+/// Input from the other end.
 pub enum Input {
     Data(Vec<u8>),
     /// The window is this big now.
     Resize { cols: u32, rows: u32 },
-    /// A signal, by number, for what's running.
+    /// A signal, by number, for the running program.
     Signal(i32),
     /// Nothing more will be typed, though the other end is still there.
     Eof,
@@ -27,10 +27,10 @@ pub enum Input {
 
 #[allow(async_fn_in_trait)]
 pub trait Terminal {
-    /// What's next from the other end.
+    /// The next input from the other end.
     async fn input(&mut self) -> Input;
     async fn output(&self, bytes: &[u8]) -> io::Result<()>;
-    /// What a program writes to stderr, where that's kept apart, as SSH's extended data is.
+    /// A program's stderr, where that's kept apart, as SSH's extended data is.
     async fn error(&self, bytes: &[u8]) -> io::Result<()> {
         self.output(bytes).await
     }
@@ -41,7 +41,7 @@ pub trait Terminal {
     fn size(&self) -> (u32, u32);
 }
 
-/// What `pty-req` said.
+/// The terminal type and size `pty-req` asked for.
 #[derive(Clone, Debug)]
 pub struct Pty {
     pub term: String,
@@ -138,7 +138,7 @@ fn number(signal: &Sig) -> Option<i32> {
     })
 }
 
-/// What a command that takes the terminal over is.
+/// A command that takes the terminal over.
 pub enum Takeover {
     /// `log -f`: the log as it's written, until ^C on a terminal, or the other end going.
     Follow,
@@ -159,7 +159,7 @@ pub enum Takeover {
     ChrootExport { name: String, to: Option<String> },
 }
 
-/// What to ask for, for a command that reads stdin.
+/// The input to prompt for, for a command that reads stdin.
 pub struct Typed {
     pub line: String,
     pub prompt: &'static str,
@@ -176,10 +176,10 @@ pub enum Ended {
     HungUp,
 }
 
-/// Runs `what` with the terminal, until it's done. `typed` is what came after its line, which
-/// is the program's if it has a terminal. `stdin` says whether a program without one gets what
-/// comes in, as SSH's command does, or nothing, as from the prompt reading a pipe, where what
-/// comes in is the prompt's.
+/// Runs `what` with the terminal, until it's done. `typed` is the input after its line, which
+/// is the program's if it has a terminal. `stdin` says whether a program without one gets the
+/// input, as SSH's command does, or nothing, as from the prompt reading a pipe, where the
+/// input is the prompt's.
 #[cfg_attr(not(feature = "chroots"), allow(unused_variables))]
 pub async fn take_over(term: &mut impl Terminal, what: Takeover, typed: Vec<u8>, stdin: bool) -> Ended {
     match what {
@@ -212,7 +212,7 @@ pub async fn take_over(term: &mut impl Terminal, what: Takeover, typed: Vec<u8>,
     }
 }
 
-/// Asks for what `typed_in` reads, and runs it with that, saying what it says.
+/// Prompts for the input `typed_in` reads, and runs it with that, passing on its output.
 async fn run_typed(term: &mut impl Terminal, what: Typed, typed: Vec<u8>) -> Ended {
     let mut keys = typed;
     let input = match ask(term, what.prompt, what.secret, &mut keys).await {
@@ -245,9 +245,9 @@ enum Asked {
     HungUp,
 }
 
-/// What's typed after `prompt`: a line, not shown, if `secret`, else lines until ^D. Arrows and
-/// the like are left out; Backspace works within a line. `keys` is what's been typed already,
-/// and keeps what's typed after.
+/// The text typed after `prompt`: a line, not shown, if `secret`, else lines until ^D. Arrows
+/// and the like are left out; Backspace works within a line. `keys` holds the keys typed
+/// already, and keeps the keys typed after.
 async fn ask(term: &mut impl Terminal, prompt: &str, secret: bool, keys: &mut Vec<u8>) -> Asked {
     let (mut text, mut line_start, mut escape) = (Vec::new(), 0usize, false);
     if term.output(prompt.as_bytes()).await.is_err() {
@@ -396,7 +396,7 @@ pub async fn session(session: dwindle_api::chroot::Session, term: String, cols: 
 }
 
 /// A pty's slave end as a session's terminal: dwindle's prompt in the terminal app. The
-/// window's size is whatever the master last set; changes to it aren't told.
+/// window's size is the one the master last set; changes to it aren't told.
 #[cfg(feature = "chroots")]
 struct Slave {
     tty: tokio::io::unix::AsyncFd<std::fs::File>,
@@ -466,24 +466,24 @@ mod program {
         if libc::WIFEXITED(raw) { libc::WEXITSTATUS(raw) as u32 } else { 128 + libc::WTERMSIG(raw) as u32 }
     }
 
-    /// What the helper's to do, as [`chroots::What`] but its own.
+    /// The helper's job, as [`chroots::What`] but its own.
     pub(super) enum Job {
         Run(Vec<String>),
         Unpack,
         Pack,
     }
 
-    /// What a program without a terminal reads.
+    /// The stdin of a program without a terminal.
     pub(super) enum Feed {
-        /// What the client sends, until its EOF.
+        /// The client's input, until its EOF.
         Client,
         Nothing,
         File(File),
-        /// What's at an `https://` URL, as it comes.
+        /// The body of an `https://` URL, as it comes.
         Download(String),
     }
 
-    /// Where what it writes to stdout goes. Its stderr goes to the client either way.
+    /// Where its stdout goes. Its stderr goes to the client either way.
     pub(super) enum Out {
         Client,
         File(File),
@@ -503,7 +503,7 @@ mod program {
         .unwrap_or_else(|e| Err(io::Error::other(e)))
     }
 
-    /// What a program writes, for the terminal: on one, lines end in CRLF.
+    /// A program's output, for the terminal: on one, lines end in CRLF.
     fn shown(term: &impl Terminal, bytes: &[u8]) -> Vec<u8> {
         if !term.is_terminal() {
             return bytes.to_vec();
@@ -518,7 +518,7 @@ mod program {
         out
     }
 
-    /// Three pipes, or what stands in for them: stdin fed as it comes, and closed at EOF;
+    /// Three pipes, or stand-ins for them: stdin fed as it comes, and closed at EOF;
     /// stdout and stderr sent until both have ended, and the program has, as OpenSSH does. With
     /// nothing from the client for stdin, nothing that comes in is read, so the other end going is
     /// only seen once it's done.
@@ -573,7 +573,7 @@ mod program {
                     _ => err_open = false,
                 },
                 reaped = &mut ended, if status.is_none() => status = Some(reaped.map_or(1, exit_code)),
-                // Without stdin, what comes in is the prompt's, and stays where it is for it.
+                // Without stdin, the input is the prompt's, and stays where it is for it.
                 input = term.input(), if from_client => match input {
                     Input::Data(data) => {
                         if let Some(feed) = &feed {
@@ -594,7 +594,7 @@ mod program {
         if !downloading.is_finished() && !is_download {
             downloading.abort();
         }
-        // A download that failed is why, whatever the program made of what it got.
+        // A failed download is the error to report, however the program took the data it got.
         if is_download && let Ok(Err(e)) = downloading.await {
             let eol = if term.is_terminal() { "\r\n" } else { "\n" };
             return match term.error(format!("downloading: {e}{eol}").as_bytes()).await {
@@ -605,7 +605,7 @@ mod program {
         Ok(Ended::Status(status.unwrap_or(1)))
     }
 
-    /// `chroot create`: the image written with what's done shown as it goes, on a terminal as a
+    /// `chroot create`: the image written with its progress shown as it goes, on a terminal as a
     /// line that changes, else every quarter.
     pub(super) async fn create(term: &mut impl Terminal, name: String, bytes: u64, image: Option<String>, quick: bool) -> io::Result<Ended> {
         let _awake = crate::power::hold("chroot create").awake();
@@ -638,8 +638,8 @@ mod program {
         Ok(if term.output(said.as_bytes()).await.is_ok() { Ended::Status(0) } else { Ended::HungUp })
     }
 
-    /// `chroot import`: the archive unpacked by the helper, from a file, a download, or what the
-    /// client sends, which it can only as SSH's command.
+    /// `chroot import`: the archive unpacked by the helper, from a file, a download, or the
+    /// client's input, which it can only send as SSH's command.
     pub(super) async fn import(term: &mut impl Terminal, name: String, from: String, stdin: bool) -> io::Result<Ended> {
         let _awake = crate::power::hold("chroot import").awake();
         let feed = if from == "-" {
@@ -680,8 +680,8 @@ mod program {
     }
 
     /// On a pty whose master stays here: everything goes through it, keys included, so ^C is the
-    /// program's. It's over when the program has ended and what it wrote has been sent; dropping the
-    /// master then hangs up whatever it left behind. Hanging up does the same sooner.
+    /// program's. It's over when the program has ended and its output has been sent; dropping the
+    /// master then hangs up any processes it left behind. Hanging up does the same sooner.
     pub(super) async fn on_pty(term: &mut impl Terminal, name: String, who: Who, command: Vec<String>, typed: Vec<u8>) -> io::Result<Ended> {
         let (cols, rows) = term.size();
         let (master, slave) = crate::sys::pty::open(cols as u16, rows as u16)?;
@@ -725,7 +725,7 @@ mod program {
                     Input::Data(data) => pending.extend_from_slice(&data),
                     Input::Resize { cols, rows } => crate::sys::pty::resize(master.get_ref(), cols as u16, rows as u16),
                     Input::Signal(n) => {
-                        // To what's in front on the terminal, as a key would.
+                        // To the foreground process group on the terminal, as a key would.
                         let mut front: libc::pid_t = 0;
                         if unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCGPGRP, &mut front) } == 0 {
                             unsafe { libc::kill(-front, n) };
@@ -737,7 +737,7 @@ mod program {
                 },
             }
         };
-        // What it wrote before it ended, which is still in there.
+        // Output it wrote before it ended, which is still in the master.
         while let Ok(n) = read(&mut buf) {
             if n == 0 || term.output(&buf[..n]).await.is_err() {
                 break;
@@ -754,7 +754,7 @@ pub mod testing {
 
     use super::*;
 
-    /// A terminal that's typed at as a test says, and keeps what it's shown.
+    /// A terminal that's typed at as a test says, and keeps the text it's shown.
     pub struct Scripted {
         typed: VecDeque<Vec<u8>>,
         shown: Mutex<Vec<u8>>,
@@ -772,7 +772,7 @@ pub mod testing {
 
     impl Terminal for Scripted {
         async fn input(&mut self) -> Input {
-            // Let what's running get going first, as someone typing would.
+            // Let the running command get going first, as someone typing would.
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             self.typed.pop_front().map_or(Input::HungUp, Input::Data)
         }

@@ -16,7 +16,7 @@ use crate::log;
 
 const TTY: &str = "/dev/ttyGS0";
 
-/// What the driver says once the computer has gone: reopening gets a fresh tty.
+/// The error the driver returns once the computer has gone: reopening gets a fresh tty.
 fn hung_up(e: &io::Error) -> bool {
     e.raw_os_error() == Some(libc::EIO)
 }
@@ -67,7 +67,7 @@ async fn read(tty: &AsyncFd<File>, buf: &mut [u8]) -> io::Result<usize> {
 }
 
 /// The tty, as a session's terminal. A serial line doesn't say how big the window at the other
-/// end is, nor what it is.
+/// end is, nor its terminal type.
 struct Tty(AsyncFd<File>);
 
 impl Terminal for Tty {

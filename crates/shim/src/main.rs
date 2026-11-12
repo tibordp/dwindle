@@ -1,14 +1,14 @@
 //! `/sbin/init`: the one piece that can't be fixed in place if it's wrong, so it's kept
 //! small enough to read in one sitting, and has no dependencies but libc.
 //!
-//! A slot file naming what to boot lasts one boot: it's gone from the disk before that
+//! A slot file naming the slot to boot lasts one boot: it's gone from the disk before that
 //! runs, so a slot that dies leads to recovery rather than to itself. With no slot file,
 //! or if the slot won't run, it's recovery, which is the last resort: it only changes
 //! after running in a slot for long enough to be trusted.
 //!
 //! This filesystem doesn't promise much after a power cut, and `fdatasync` can't be
 //! trusted on this kernel: everything's followed by a whole `sync`. There's no /dev/kmsg
-//! this early, so it says nothing: what it booted logs where it was started from.
+//! this early, so it says nothing: the slot it booted logs where it was started from.
 
 #![cfg_attr(not(test), no_std, no_main)]
 

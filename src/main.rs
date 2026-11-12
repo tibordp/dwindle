@@ -1,7 +1,7 @@
 //! dwindle: the userland for the Kindle Paperwhite 3.
 //!
 //! As PID 1 it brings the system up (device nodes, persistent log), then runs
-//! its services: USB networking, the display, SSH and the rest. It's also what some
+//! its services: USB networking, the display, SSH and the rest. It's also the binary some
 //! apps run as, each in a process of its own.
 
 use std::io;
@@ -90,7 +90,7 @@ fn main() {
     runtime.block_on(std::future::pending::<()>());
 }
 
-/// Everything that runs from here on. USB comes first among what depends on
+/// Everything that runs from here on. USB comes first among the services that depend on
 /// loading modules, as it is the way back in if anything after it fails.
 fn services(runtime: tokio::runtime::Handle) -> Vec<Service> {
     vec![
@@ -168,7 +168,7 @@ fn bring_up_panel() -> io::Result<()> {
     Err(io::Error::other(format!("{FRAMEBUFFER} did not appear within 30s")))
 }
 
-/// What everything else takes for granted.
+/// The mounts, kernel settings and device nodes everything else takes for granted.
 fn boot() {
     for (src, target, fstype, flags, data) in [
         ("proc", "/proc", "proc", libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC, None),
@@ -204,7 +204,7 @@ fn boot() {
 
     #[cfg(feature = "persistence")]
     // Ordered, which our kernel defaults to and Amazon's doesn't: with theirs, writeback, a
-    // file written just before a reset can hold what its blocks had before.
+    // file written just before a reset can hold its blocks' old data.
     match sys::mount("/dev/mmcblk0p3", "/var/local", "ext3", libc::MS_NOATIME, Some("data=ordered")) {
         Ok(()) => {
             let _ = std::fs::create_dir_all(LOG_DIR);

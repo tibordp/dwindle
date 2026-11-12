@@ -1,4 +1,4 @@
-//! A long press on anything for a menu. What's inside goes on working as usual, and
+//! A long press on anything for a menu. The widget inside goes on working as usual, and
 //! loses the touch once the menu opens, so a button under the finger doesn't fire when
 //! it lifts. Text that can be selected has a long press of its own, so it doesn't go in
 //! one of these.
@@ -93,7 +93,7 @@ impl<M: Clone + Send + 'static> Widget<M> for ContextMenu<M> {
                 if let (true, Some(finger)) = (due, s.finger) {
                     s.armed = false;
                     let start = s.start;
-                    // Whatever has the finger is told it's gone, and this has it instead.
+                    // The widget that has the finger is told it's gone, and this has it instead.
                     let held = cx.shell.captures.iter().find(|(f, _)| *f == finger).map(|(_, n)| *n);
                     if let Some(node) = held.filter(|n| *n != cx.node) {
                         let target = cx.target.replace(node);

@@ -1,5 +1,5 @@
 //! Sudoku. Puzzles are made on the device, each with exactly one solution, and rated by
-//! what a solver working by logic needs: singles for Easy, locked candidates and pairs as
+//! the techniques a logical solver needs: singles for Easy, locked candidates and pairs as
 //! well for Medium, and more than that for Hard. Selecting a square and entering into it
 //! update only the squares that change, with the fast waveform. The game in progress is
 //! saved after every change, as the app can be closed at any time.
@@ -581,7 +581,7 @@ impl Game {
         true
     }
 
-    /// Takes out what was entered in square `i`, or its pencil marks if nothing was.
+    /// Takes out the entry in square `i`, or its pencil marks if there's none.
     /// Whether anything changed.
     fn erase(&mut self, i: usize) -> bool {
         if self.givens[i] != 0 || (self.entries[i] == 0 && self.pencil[i] == 0) {
@@ -596,7 +596,7 @@ impl Game {
         true
     }
 
-    /// Puts back what the last change changed, and gives the square that change was made in.
+    /// Undoes the last change, and gives the square that change was made in.
     fn take_back(&mut self) -> Option<usize> {
         let Move(was) = self.undo.pop()?;
         for &(i, d, marks) in was.iter().rev() {
@@ -618,7 +618,7 @@ impl Game {
         self.wrong() == Some(0)
     }
 
-    /// Whether what was read is a game that can go on: one solution that fits the
+    /// Whether the game read is one that can go on: one solution that fits the
     /// givens, and entries only in the other squares.
     fn sound(&self) -> bool {
         let fits = (0..81).all(|i| {
@@ -776,7 +776,7 @@ struct Board {
 
 #[derive(Default)]
 struct Drawn {
-    /// What each square looked like last.
+    /// Each square as last drawn.
     looks: Option<[Look; 81]>,
     /// The squares that differ from that, to be shown fast.
     fresh: Vec<u8>,
@@ -854,7 +854,7 @@ impl Widget<Msg> for Board {
     }
 }
 
-/// The height of a key of the pad, which fills what the board leaves.
+/// The height of a key of the pad, which fills the space the board leaves.
 const KEY: i32 = 116;
 const STATUS: TextStyle = TextStyle::new(FontClass::Sans, theme::LARGE);
 

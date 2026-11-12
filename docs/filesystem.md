@@ -1,27 +1,27 @@
-# What dwindle touches on the filesystem
+# The paths dwindle touches
 
 Every path dwindle reads, writes, mounts or hands to the kernel, grouped by
-where it lives. What matters most is which partition each thing is on and
+where it lives. Most important is which partition each thing is on and
 who writes it. Keep it up to date with every change that adds, moves or drops
 a path.
 
-The recovery build doesn't use any of what's on `/var/local`: see
+The recovery build doesn't use any of the files on `/var/local`: see
 [recovery.md](recovery.md).
 
 ## Partitions (eMMC, `mmcblk0`)
 
-| Partition | Size | What it is | dwindle |
+| Partition | Size | Contents | dwindle |
 |---|---|---|---|
 | `mmcblk0boot0` | 2 MiB | eMMC boot area: U-Boot, built 2023 | untouched |
 | `mmcblk0boot1` | 2 MiB | eMMC boot area, empty | untouched |
 | `mmcblk0p1` | 450 MiB | root filesystem, ext3, stock's until `clean` | mounted by the kernel (`root=/dev/mmcblk0p1 ro`); remounted rw only to write the files marked *rw* below |
-| `mmcblk0p2` | 64 MiB | the diags partition by name, but stock mounts it at `/usr/share/nh`, for what isn't known; ext3, with almost nothing on it | untouched |
+| `mmcblk0p2` | 64 MiB | the diags partition by name, but stock mounts it at `/usr/share/nh`, for a purpose not known; ext3, with almost nothing on it | untouched |
 | `mmcblk0p3` | 64 MiB | `/var/local`, ext3 | mounted at `/var/local` (`MS_NOATIME`); all of dwindle's state |
-| `mmcblk0p4` | 3.0 GiB | stock's user store (books, documents), FAT | its FAT32 filesystem starts 8 KiB in, in a partition of its own; mounted at `/var/run/store` through `/dev/loop0` ([`store`](../src/store.rs)), except while offered raw to a computer when USB is set to be a drive, with `g_file_storage`; a computer ejecting it brings it back. Recovery doesn't mount it. What's printed to the Kindle is kept on it in `Printed/<time>-<job>/<page>.page` (grey, run-length packed, see [`raster`](../crates/api/src/raster.rs)), with `name.txt` for what the job called itself, written for each job (with `.spool-<job>` beside them while one's arriving). SSH keys are read from `*.pub` and `authorized_keys` at its top level when asked to in Settings or with `ssh add store` (any over 16 MiB is skipped, and named, as it can't be keys and would crowd PID 1), and never written there. Chroots' images go in `Chroots/` by convention; any path will do |
+| `mmcblk0p4` | 3.0 GiB | stock's user store (books, documents), FAT | its FAT32 filesystem starts 8 KiB in, in a partition of its own; mounted at `/var/run/store` through `/dev/loop0` ([`store`](../src/store.rs)), except while offered raw to a computer when USB is set to be a drive, with `g_file_storage`; a computer ejecting it brings it back. Recovery doesn't mount it. Pages printed to the Kindle are kept on it in `Printed/<time>-<job>/<page>.page` (grey, run-length packed, see [`raster`](../crates/api/src/raster.rs)), with `name.txt` for the job's own name, written for each job (with `.spool-<job>` beside them while one's arriving). SSH keys are read from `*.pub` and `authorized_keys` at its top level when asked to in Settings or with `ssh add store` (any over 16 MiB is skipped, and named, as it can't be keys and would crowd PID 1), and never written there. Chroots' images go in `Chroots/` by convention; any path will do |
 
 Before p1, in the raw area dwindle never touches:
 
-| Offset | Size | What it is |
+| Offset | Size | Contents |
 |---|---|---|
 | `0x0` | 64 KiB | MBR |
 | `0x41000` | 3.7 MiB | the kernel (`bootcmd`), built 2023, with an initramfs linked in; root p1 |
@@ -66,13 +66,13 @@ Read-only except where marked; *rw* means written inside
 | `/sbin/dwindle.main.prev` | *rw*: hard link to the binary that was running before an `install`, and so on for each path installed to |
 | `/etc/dwindle.slot` | *rw*: names the slot for the next boot; `arm` and the system sheet's reboot and power off write it; the shim deletes it before booting that |
 | `/dev/console`, `/dev/null` | device nodes for the first process, before its own `/dev` is mounted over them |
-| `/etc/hosts`, `/etc/services`, `/etc/resolv.conf` | what musl reads; the last is a symlink into `/var/run` |
+| `/etc/hosts`, `/etc/services`, `/etc/resolv.conf` | read by musl; the last is a symlink into `/var/run` |
 | `/etc/version.txt` | not ours: Amazon's initramfs looks at it, for updates it seems |
 | `/PRE_GM_DEBUGGING_FEATURES_ENABLED__REMOVE_AT_GMC` | not ours: an empty, immutable file, from the jailbreak going by its date. With it there, Amazon's initramfs skips its downgrade checks on an update from p4 |
 | `/lib/modules/<release>/…` | kernel modules (`init_module` from memory); see below. `3.0.35-lab126` is Amazon's kernel's, as stock left it: recovery's modules come from there, and so do main's on Amazon's kernel, except ours. Our modules, and all of our kernel's, are built into main. On a device that had an earlier build, our modules in `3.0.35-lab126/extra` and all of `3.0.35-dwindle` are still there; nothing reads them, and `clean` removes them |
 | `/lib/firmware/<name>` | firmware served to the kernel on request; not the waveform, which is the panel's own, from before p1 |
 | `/lib/firmware/dwindle/epdc.wrf.gz` | a copy of the waveform that earlier builds made, on a device that has one; nothing reads the copy, and `clean` removes it |
-| `/opt/ar6k/target/AR6003/hw2.1.1/bin/AR6003_wfo_calfile.bin`, `fw-4.bin` | Wi-Fi calibration and firmware (stock's files); the driver asks for them by absolute path. Not dwindle's to pass on, so they stay here. A file that doesn't match the SHA-256 of what dwindle was tried with is still served, and the mismatch is logged |
+| `/opt/ar6k/target/AR6003/hw2.1.1/bin/AR6003_wfo_calfile.bin`, `fw-4.bin` | Wi-Fi calibration and firmware (stock's files); the driver asks for them by absolute path. Not dwindle's to pass on, so they stay here. A file that doesn't match the SHA-256 of the files dwindle was tried with is still served, and the mismatch is logged |
 
 Kernel modules loaded, by their path under `/lib/modules/<release>`. On our kernel they come
 from the binary. On Amazon's kernel they come from that directory, except ours, which come from
@@ -145,7 +145,7 @@ kernel, and `kexec`), `/dev/mmcblk0`, read-only (the panel's waveform, from befo
 
 ## Kernel interfaces (`/proc`, `/sys`)
 
-Not storage, but what dwindle hands to and reads from the kernel:
+Not storage, but the kernel interfaces dwindle writes and reads:
 
 - sysctls under `/proc/sys`: `kernel/panic` (10), `kernel/panic_on_oops`
   (1), `kernel/hotplug` (empty), `kernel/modprobe` (empty), `kernel/hostname` (from `/system/hostname`), read `kernel/random/entropy_avail`.
@@ -178,8 +178,8 @@ Not storage, but what dwindle hands to and reads from the kernel:
 - Networking: `/sys/class/net/<if>` (`address`, `carrier`,
   `statistics/*`: bytes, packets, errors and drops for the status page), netlink sockets
   (route, generic/nl80211, uevents).
-- USB: `/sys/devices/platform/fsl-usb2-udc/gadget/gadget-lun0/file` (what the
-  drive is backed by).
+- USB: `/sys/devices/platform/fsl-usb2-udc/gadget/gadget-lun0/file` (the drive's
+  backing file).
 - Firmware loading: `/sys<devpath>/{loading,data}`.
 
 ## `/var/run` (a tmpfs)
@@ -189,7 +189,7 @@ Not storage, but what dwindle hands to and reads from the kernel:
 | `resolv.conf` | the stub resolver, or in recovery the name servers, as above |
 | `store/` | where the user store is mounted |
 | `cgroup/` | the cgroup hierarchy, freezer and cpuacct, mounted at boot on our kernel; `chroots/NAME/` for each chroot that's been run |
-| `chroots/NAME/` | empty: what a chroot's image is mounted on, in its own namespace only |
+| `chroots/NAME/` | empty: the mount point for a chroot's image, in its own namespace only |
 | `chroots/hostname`, `chroots/localtime` | written as a chroot starts, and bound into it |
 
 ## Writes from the shell
@@ -204,10 +204,10 @@ how files like `screen.pgm` end up on `/var/local`.
 `clean` lists everything on the root and `/var/local` that isn't in this document,
 and `clean --delete` removes it, stock and the jailbreak included, clearing the
 immutable flag the jailbreak puts on its files. It looks at the root through a bind
-mount on `/var/run/clean`, so that it sees what's under `/dev`, `/proc`, `/sys`,
+mount on `/var/run/clean`, so that it sees the files under `/dev`, `/proc`, `/sys`,
 `/var/run` and `/var/local`: of that, only `/dev/console` and `/dev/null` stay, and the
 list shows the rest under those same names. It also makes `/var/local` root's,
 mode 0755. It leaves stock unable to boot, so it refuses unless `/sbin/init` and
-`/sbin/dwindle.recovery` are binaries. What it keeps is
+`/sbin/dwindle.recovery` are binaries. The list of paths it keeps is
 [`KEEP`](../src/admin/clean.rs), which has to follow this document. The main build has it;
 recovery doesn't.

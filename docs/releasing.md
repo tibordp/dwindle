@@ -19,7 +19,7 @@ first, or one after this month's last tag), or the one it's given, commits that 
 VERSION", and tags the commit `vVERSION`. It pushes nothing. Pushing the tag starts the
 release workflow.
 
-## What CI does
+## CI
 
 `.github/workflows/ci.yml` runs on every push to `main` and every pull request:
 
@@ -31,10 +31,10 @@ release workflow.
   in** runs the main build's tests with them, in the same image.
 - **Licences** run `cargo deny check licenses sources`: every crate has to be under a licence in
   `deny.toml`, all of which dwindle's GPL-3.0-or-later can be distributed with, from crates.io.
-  It also checks that `THIRD-PARTY.md` is what `scripts/third-party.sh` writes now: every
+  It also checks that `THIRD-PARTY.md` is the file `scripts/third-party.sh` writes now: every
   crate built in, and its licence's text, from `about.toml` and `about.hbs`. Settings' About
   page in the main build shows it, and a release ships it, so after a change of dependencies,
-  run the script and commit what it writes.
+  run the script and commit the new `THIRD-PARTY.md`.
 
 `.github/workflows/release.yml` runs for a tag `v*`. It checks that the tag is the workspace's
 version, builds the kernel, then the main, recovery and shim builds with `scripts/kindle.sh

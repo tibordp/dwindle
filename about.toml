@@ -1,4 +1,4 @@
-# What cargo-about puts in THIRD-PARTY.md, which a release ships beside the binaries: every
+# The contents cargo-about gives THIRD-PARTY.md, which a release ships beside the binaries: every
 # crate built into them, under which licence, and the licence's text.
 accepted = [
     "GPL-3.0-or-later",

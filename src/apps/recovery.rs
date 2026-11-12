@@ -1,5 +1,5 @@
-//! What recovery opens on: how to get in, where it is on the network, tiles for what to
-//! do about it, and the log. Everything's a fixed size, so that what changes redraws no
+//! Recovery's first screen: how to get in, where it is on the network, tiles for the
+//! actions on offer, and the log. Everything's a fixed size, so that a change redraws no
 //! more than itself.
 
 use dwindle_ui::component::{Component, Task, Update, component};
@@ -224,7 +224,7 @@ fn quiet() -> TextStyle {
     TextStyle { grey: theme::DARK, ..theme::small() }
 }
 
-/// White on black, as what someone's come to this screen to read.
+/// White on black, as the text someone's come to this screen to read.
 fn getting_in() -> Element<Msg> {
     let on_ink = |style: TextStyle| TextStyle { grey: theme::PAPER, ..style };
     panel(
@@ -282,10 +282,10 @@ fn asking(what: Asking, page: &Page) -> Dialog<Msg> {
     let candidate = page.candidate.as_deref().unwrap_or("");
     let recovery = sys::RECOVERY;
     match what {
-        Asking::Boot => dialog("The Kindle will restart into dwindle.").title("Boot dwindle?").button("Stay", Msg::Dismiss).primary("Boot", Msg::Do(Request::Reboot)),
-        Asking::Restart => dialog("The Kindle will restart into recovery again.").title("Restart recovery?").button("Stay", Msg::Dismiss).primary("Restart", Msg::Do(Request::Recovery)),
-        Asking::PowerOff => dialog("Turning the Kindle back on with the power button starts dwindle.").title("Power off?").button("Stay", Msg::Dismiss).primary("Power off", Msg::Do(Request::PowerOff)),
-        Asking::Usb => dialog("Choose what a computer sees on the USB port.")
+        Asking::Boot => dialog("The Dwindle will restart, out of recovery and into dwindle.").title("Boot dwindle?").button("Stay", Msg::Dismiss).primary("Boot", Msg::Do(Request::Reboot)),
+        Asking::Restart => dialog("The Dwindle will restart into recovery again.").title("Restart recovery?").button("Stay", Msg::Dismiss).primary("Restart", Msg::Do(Request::Recovery)),
+        Asking::PowerOff => dialog("The power button turns the Dwindle back on, into dwindle.").title("Power off?").button("Stay", Msg::Dismiss).primary("Power off", Msg::Do(Request::PowerOff)),
+        Asking::Usb => dialog("Choose how a computer sees the USB port.")
             .title("USB")
             .button(usb_title(usb::Mode::Network), Msg::PickUsb(usb::Mode::Network))
             .button(usb_title(usb::Mode::Drive), Msg::PickUsb(usb::Mode::Drive))

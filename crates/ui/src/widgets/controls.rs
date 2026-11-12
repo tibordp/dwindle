@@ -19,8 +19,8 @@ pub const PRESS_DELAY: Duration = Duration::from_millis(100);
 /// How long a quick tap shows pressed.
 const TAP_SHOWN: Duration = Duration::from_millis(150);
 
-/// What an arrow, Home or End does: moves the cursor, a word at a time with Ctrl or Alt, and
-/// with Shift, takes the selection with it.
+/// The edit for an arrow, Home or End: moving the cursor, a word at a time with Ctrl or Alt,
+/// and with Shift, taking the selection with it.
 fn moving(key: Key, word: bool, shift: bool) -> Edit {
     match (key, word, shift) {
         (Key::Left, false, false) => Edit::Left,
@@ -74,7 +74,7 @@ impl Text {
     }
 
     /// At most `n` lines, always as tall as `n` of them: for text that changes in place, so
-    /// that what's below it stays where it is.
+    /// that the content below it stays where it is.
     pub fn keep_lines(mut self, n: usize) -> Self {
         self.max_lines = Some(n);
         self.keep_lines = true;
@@ -169,7 +169,7 @@ pub fn tail(lines: impl IntoIterator<Item = String>, style: TextStyle) -> Tail {
 }
 
 impl Tail {
-    /// A long press selects from it, to copy. What's shown stays as it is while
+    /// A long press selects from it, to copy. The shown lines stay as they are while
     /// there's a selection, however many lines arrive.
     pub fn selectable(mut self) -> Self {
         self.selectable = true;
@@ -415,7 +415,7 @@ impl<M: Clone + Send + 'static> Widget<M> for Button<M> {
 }
 
 /// One line of text, as big as fits, between two sizes. Past the smallest it shows
-/// its end. It's as tall as it is at the largest, so it doesn't move what's around it.
+/// its end. It's as tall as it is at the largest, so it doesn't move the widgets around it.
 pub struct FitText {
     text: String,
     largest: f32,
@@ -884,7 +884,7 @@ impl<M: Clone + Send + 'static> Widget<M> for TextArea<M> {
 }
 
 /// A line of text to type into. Its value belongs to the app: changes come
-/// out through `on_change`, and the value passed in is what shows.
+/// out through `on_change`, and the field shows the value passed in.
 pub struct TextInput<M> {
     value: String,
     placeholder: String,
@@ -908,7 +908,7 @@ impl<M: Clone + Send + 'static> TextInput<M> {
         self
     }
 
-    /// What to send when what's typed changes: a closure, so one of several fields can say
+    /// The message to send when the text changes: a closure, so one of several fields can say
     /// which it is.
     pub fn on_change(mut self, f: impl Fn(String) -> M + Send + Sync + 'static) -> Self {
         self.on_change = Some(Arc::new(f));
@@ -927,7 +927,7 @@ impl<M: Clone + Send + 'static> TextInput<M> {
         self
     }
 
-    /// Coming into the field selects all of it, so that what's typed replaces it, and it goes
+    /// Coming into the field selects all of it, so that typing replaces it, and it goes
     /// on showing its start: for an address, whose start says the most.
     pub fn select_all_on_focus(mut self) -> Self {
         self.select_on_focus = true;
@@ -1125,7 +1125,7 @@ impl<M: Clone + Send + 'static> Widget<M> for TextInput<M> {
             }
             Event::Touch(_) => return Status::Handled,
             Event::Focus(true) => {
-                // Selected all, it goes on showing what it showed: its start.
+                // Selected all, it goes on showing its start, as before.
                 if self.select_on_focus && !self.secret {
                     editor.select_all(cx.fonts);
                     cx.selecting();

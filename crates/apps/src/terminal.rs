@@ -1,5 +1,5 @@
 //! Terminal: shells in the chroots, and dwindle's own prompt, each in a tab of its own. The
-//! home screen has the tabs open, and a card for each chroot: what it is, how big, and its
+//! home screen has the tabs open, and a card for each chroot: its system, size, and
 //! shells, as its user or as root. From there chroots are made (from Alpine, or an archive
 //! on the store), stopped, exported, set up and removed. A session is a grid over the
 //! keyboard, with a bar above it to go between them.
@@ -30,7 +30,7 @@ use tokio::io::unix::AsyncFd;
 use tokio::sync::Notify;
 use tokio::sync::broadcast::error::RecvError;
 
-/// What a program's output is gathered for before it's shown, so that a burst of it is one
+/// How long a program's output is gathered before it's shown, so that a burst of it is one
 /// update of the panel rather than many.
 const GATHER: Duration = Duration::from_millis(40);
 /// The most gathered at once.
@@ -40,7 +40,7 @@ const MIB: u64 = 1 << 20;
 /// The sizes offered for a new chroot's image; any other can be typed.
 const SIZES: [u64; 3] = [512 * MIB, 1024 * MIB, 2048 * MIB];
 
-/// What of dwindle's a chroot can have mounted, and where.
+/// The mounts from dwindle a chroot can have, and where they go.
 const MOUNTS: [(&str, &str, fn(bool) -> Msg); 8] = [
     ("proc", "/proc", |on| Msg::Mount("proc", on)),
     ("sys", "/sys", |on| Msg::Mount("sys", on)),
@@ -93,7 +93,7 @@ enum Screen {
     New,
 }
 
-/// What a new chroot's made from.
+/// The source a new chroot's made from.
 #[derive(Clone, Copy, Default, PartialEq)]
 enum From {
     #[default]
@@ -122,7 +122,7 @@ struct Form {
     other_chosen: bool,
     other: String,
     user: String,
-    /// Only what ext3 reads is written to the image.
+    /// Only the blocks ext3 reads are written to the image.
     quick: bool,
     error: Option<String>,
     making: bool,
@@ -138,14 +138,14 @@ impl Default for Form {
 struct State {
     listing: Listing,
     room: Option<Room>,
-    /// What went wrong, or what's become of something asked for.
+    /// An error, or the outcome of an action asked for.
     note: Option<String>,
     sessions: Vec<Session>,
-    /// The session shown, over whatever screen's under it.
+    /// The session shown, over the screen under it.
     shown: Option<u64>,
     next: u64,
     screen: Screen,
-    /// What's typed for the user and the kernel release on a chroot's settings.
+    /// The user and kernel release typed on a chroot's settings.
     user: String,
     release: String,
     /// The chroot asked about removing.
@@ -186,7 +186,7 @@ enum Msg {
     Input(Vec<u8>),
     Show(Option<u64>),
     Close(u64),
-    /// What an action came to: what to say if it failed.
+    /// An action's outcome: the error to show if it failed.
     Done(Option<String>),
     Stop(String),
     Export(String),
@@ -222,7 +222,7 @@ fn resize(fd: RawFd, cols: usize, rows: usize) {
     unsafe { libc::ioctl(fd, libc::TIOCSWINSZ, &size) };
 }
 
-/// What the program writes next, gathered for a moment; `Ended` once it's gone.
+/// The program's next output, gathered for a moment; `Ended` once it's gone.
 fn read(session: &Session) -> Task<Msg> {
     let (id, master, closed) = (session.id, session.master.clone(), session.closed.clone());
     Task::future(async move {
@@ -244,7 +244,7 @@ fn read(session: &Session) -> Task<Msg> {
                 Ok(Ok(n)) => out.extend_from_slice(&buf[..n]),
                 Err(_would_block) => continue,
             }
-            // Then whatever else comes within a moment.
+            // Then any more output within a moment.
             let deadline = tokio::time::Instant::now() + GATHER;
             while out.len() < GATHER_MOST {
                 let Ok(Ok(mut guard)) = tokio::time::timeout_at(deadline, master.readable()).await else { break };
@@ -278,7 +278,7 @@ fn room() -> Task<Msg> {
     now(chroot::room, Msg::Roomed)
 }
 
-/// What's said once a call that answers later has.
+/// The message for a call that answers later, once it has.
 fn done<T>(result: Result<T, chroot::Error>) -> Msg {
     Msg::Done(result.err().map(|e| e.to_string()))
 }
@@ -462,7 +462,7 @@ impl Component for Terminal {
             }
             Msg::NewFrom(from) => {
                 let form = &mut state.form;
-                // A name that was only what the last choice suggested goes with it.
+                // A name that was only the last choice's suggestion goes with it.
                 let suggested = [From::Alpine.name(), From::Edge.name()].contains(&form.name.as_str()) || form.archive.as_deref().is_some_and(|a| archive_name(a) == form.name);
                 if suggested {
                     form.name = from.name().to_owned();
@@ -574,7 +574,7 @@ fn shown_path(path: &str) -> String {
     path.strip_prefix("/var/run/store/").unwrap_or(path).to_owned()
 }
 
-/// What a chroot made from the archive at `path` might be called: its name, up to the first dot.
+/// A name for a chroot made from the archive at `path`: the file's name, up to the first dot.
 fn archive_name(path: &str) -> String {
     let file = path.rsplit('/').next().unwrap_or(path);
     let stem = file.split('.').next().unwrap_or(file);
@@ -624,7 +624,7 @@ fn home(state: &State) -> Element<Msg> {
     let mut content = vec![row([text("Terminal").style(theme::title()).into(), expand(space(0, 0)).into(), button("New").on_press(Msg::New).into()]).align(Align::Center).into()];
     if !state.sessions.is_empty() {
         content.push(section("Open"));
-        // Its name, and what the program says it's doing, if it says.
+        // Its name, and the title the program sets, if it sets one.
         let tiles = state.sessions.iter().map(|s| {
             let title = s.term.lock().map(|t| t.screen.title.clone()).unwrap_or_default();
             let doing = if title == s.label { String::new() } else { title };
@@ -683,7 +683,7 @@ fn tab_label(session: &Session, most: usize) -> String {
     label
 }
 
-/// What a chroot is, how big, and whom its shells are.
+/// A chroot's system, its size, and the user its shells run as.
 fn about(c: &Chroot) -> String {
     let mut parts = Vec::new();
     if !c.system.is_empty() {
@@ -767,7 +767,8 @@ fn progress(job: &Job) -> Vec<Element<Msg>> {
     out
 }
 
-/// A chroot's settings: whether it's writable, whom its shells are, and what it has of dwindle's.
+/// A chroot's settings: whether it's writable, the user its shells run as, and its mounts
+/// from dwindle.
 fn settings(state: &State, c: &Chroot) -> Element<Msg> {
     let mut items: Vec<Element<Msg>> = vec![
         row([icon_button(Icon::Back).on_press(Msg::Home).into(), expand(text(c.name.clone()).style(theme::title())).into()]).spacing(theme::SPACE_M).align(Align::Center).into(),
@@ -799,7 +800,7 @@ fn settings(state: &State, c: &Chroot) -> Element<Msg> {
         .align(Align::Center)
         .into(),
     );
-    items.push(small(format!("What uname reports in {}, for software that won't run on a kernel as old as this one. With the field empty, uname reports the real kernel release.", c.name)));
+    items.push(small(format!("The kernel release uname reports in {}, for software that won't run on a kernel as old as this one. With the field empty, uname reports the real kernel release.", c.name)));
     items.push(small(format!("Changes to mounts and the kernel release take effect the next time {} starts.", c.name)));
     if let Some(note) = &state.note {
         items.push(text(note.clone()).into());
@@ -807,7 +808,7 @@ fn settings(state: &State, c: &Chroot) -> Element<Msg> {
     expand(scroll(column(items).spacing(theme::SPACE_M).padding(theme::SPACE_M))).into()
 }
 
-/// Making a chroot: what from, what it's called, how big, and its user.
+/// Making a chroot: its source, name, size and user.
 fn new_page(state: &State) -> Element<Msg> {
     let form = &state.form;
     let choice = |label: &str, chosen: bool, msg: Msg| -> Element<Msg> {
@@ -856,7 +857,7 @@ fn new_page(state: &State) -> Element<Msg> {
     }
     items.push(small(free));
     items.push(checkbox("Quick format", form.quick).on_toggle(Msg::NewQuick).into());
-    items.push(small("Writes only what the filesystem needs, and leaves what was on the store under the rest of the image, deleted files included. Without quick format, all of the image is written over, which takes much longer."));
+    items.push(small("Writes only the blocks the filesystem needs, and leaves the old data on the store under the rest of the image, deleted files included. Without quick format, all of the image is written over, which takes much longer."));
     items.push(heading("User"));
     items.push(text_input(&form.user).placeholder("root").on_change(Msg::NewUser).into());
     items.push(row([button(if form.making { "Creating…" } else { "Create" }).primary().enabled(!form.making).on_press(Msg::Create).into()]).into());

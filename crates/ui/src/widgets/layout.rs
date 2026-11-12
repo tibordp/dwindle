@@ -179,7 +179,7 @@ impl<M: 'static> Widget<M> for Expand<M> {
 /// One screenful of an app with several. Going to a page with another `id` starts
 /// it afresh, its scroll positions and fields too, and shows it with one full
 /// refresh of the screen: everything has changed, and partial updates would
-/// leave ghosts of what was there.
+/// leave ghosts of the old page.
 pub struct Page<M> {
     id: u64,
     child: [Element<M>; 1],
@@ -206,7 +206,7 @@ impl<M: 'static> Widget<M> for Page<M> {
 
 /// A widget filling its space, with another over its top right corner.
 pub struct Corner<M> {
-    /// The content, and what's over it.
+    /// The content, and the widget over its corner.
     children: [Element<M>; 2],
 }
 
@@ -228,7 +228,7 @@ impl<M: 'static> Widget<M> for Corner<M> {
     }
 }
 
-/// Something on a filled background: what's in it has to be drawn to show up on that.
+/// Something on a filled background: its content has to be drawn to show up on that.
 pub struct Panel<M> {
     child: [Element<M>; 1],
     fill: Grey,
@@ -272,7 +272,7 @@ pub fn card<M: 'static>(child: impl Into<Element<M>>) -> Card<M> {
     Card { child: [child.into()] }
 }
 
-/// What's between a card's edge and what's in it.
+/// The space between a card's edge and its content.
 const CARD_PADDING: i32 = theme::BORDER + theme::SPACE_S;
 
 impl<M: 'static> Widget<M> for Card<M> {
@@ -341,7 +341,7 @@ pub enum Track {
     Fixed(i32),
     /// As wide as its widest cell.
     Auto,
-    /// A share of what's left.
+    /// A share of the remaining space.
     Fr(u32),
 }
 
@@ -452,7 +452,7 @@ impl<M> Scroll<M> {
         self
     }
 
-    /// Scrolled so that what's keyed `key` inside is at the top, whenever this is given a
+    /// Scrolled so that the element keyed `key` inside is at the top, whenever this is given a
     /// key it wasn't given last time.
     pub fn reveal(mut self, key: Option<impl std::hash::Hash>) -> Self {
         self.reveal = key.map(Tree::hash_key);

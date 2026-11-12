@@ -11,10 +11,10 @@ pub const HOSTNAME: u16 = 0;
 /// `() -> ()`, once it's on the panel.
 pub const SHOW_ASLEEP: u16 = 1;
 
-/// What the app settings are called, for those wanting to send someone there.
+/// The settings app's name, for those wanting to send someone there.
 pub const SETTINGS_APP: &str = "settings";
 
-/// What an app or a system layer asks of the system, which it can't do itself.
+/// A request from an app or a system layer, for an action it can't take itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
     /// Back to the first app.
@@ -45,18 +45,18 @@ pub enum Request {
     Kill(&'static str),
 }
 
-/// Where this app keeps what's its own: nobody else can get at it, and it stays across
+/// Where this app keeps its own files: nobody else can get at it, and it stays across
 /// boots.
 pub fn data_dir() -> PathBuf {
     std::env::var_os("DWINDLE_DATA").map_or_else(std::env::temp_dir, PathBuf::from)
 }
 
-/// What the device is called.
+/// The device's name.
 pub fn hostname() -> String {
     client().call_now(NAME, HOSTNAME, &()).unwrap_or_else(|e| panic!("the hostname: {e}"))
 }
 
-/// Gets what the app in front has just painted on to the panel, even if the system is
+/// Gets the frame the app in front has just painted on to the panel, even if the system is
 /// asleep, for an app that keeps itself current through a quiet wake. Keep the wake until
 /// this returns.
 pub async fn show_asleep() -> Result<(), Error> {

@@ -26,7 +26,7 @@ pub const AT_MOST: u16 = 3;
 /// nobody's looking at shouldn't be kept up for good by an app that's stuck.
 pub const WAKE_LIMIT: Duration = Duration::from_secs(60);
 
-/// What a hold asks of the controller.
+/// The needs a hold puts to the controller.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Needs {
     /// No sleeping when idle. The power button still works.
@@ -70,9 +70,9 @@ impl std::fmt::Display for Needs {
     }
 }
 
-/// While this lives, the system gives this app what it needs.
+/// While this lives, the system meets this app's [`Needs`].
 ///
-/// Taking one, and saying what it needs, waits for nothing: the system is told, in order
+/// Taking one, and setting its needs, waits for nothing: the system is told, in order
 /// with everything else it's told, and has it before anything asked of it afterwards.
 #[must_use = "a hold is released as soon as it is dropped"]
 pub struct Hold {
@@ -248,7 +248,7 @@ impl Interval {
 }
 
 /// A timer came due. If it woke the system, this holds the system up until it's dropped,
-/// or for [`WAKE_LIMIT`], or what its timer said with [`Timer::at_most`] or
+/// or for [`WAKE_LIMIT`], or for the limit its timer set with [`Timer::at_most`] or
 /// [`Timer::no_limit`].
 #[must_use = "the system may go back to sleep as soon as this is dropped"]
 pub struct Wake {

@@ -1,7 +1,7 @@
 //! The panel's waveform, from where Amazon keeps it: a FAT32 filesystem with no partition of
 //! its own, in the raw area before p1, which their initramfs mounts at `/mnt/wfm` and feeds to
 //! the panel driver at every boot. Our kernel has no initramfs, so after a kexec the driver asks
-//! for the waveform as firmware, and this is what answers.
+//! for the waveform as firmware, and this module answers.
 //!
 //! Each panel has its own: two Paperwhites of the same model have had different ones. So the
 //! waveform is read from the device each time, never copied anywhere. The area is only ever
@@ -148,7 +148,7 @@ impl<'a> Fat<'a> {
         Ok(contents)
     }
 
-    /// What's in a directory, with long names where they're there and belong to the entry.
+    /// A directory's entries, with long names where they're there and belong to the entry.
     fn entries(&self, first: u32) -> Result<Vec<Entry>, String> {
         let raw = self.clusters_of(first)?;
         let mut entries = Vec::new();

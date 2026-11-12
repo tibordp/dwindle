@@ -1,5 +1,5 @@
-//! The port as a USB mouse. What's told to it through [`moved`] and the like goes to the
-//! computer as reports, as fast as it comes for them: whatever arrives in between is
+//! The port as a USB mouse. Input told to it through [`moved`] and the like goes to the
+//! computer as reports, as fast as it comes for them: input arriving in between is
 //! added up, except that every press and release gets a report of its own.
 //!
 //! A touchscreen says where a finger is about 63 times a second, and a computer asks for
@@ -125,8 +125,8 @@ fn string(text: &str) -> Vec<u8> {
     out
 }
 
-/// What a computer may ask to read. The kernel answers what's about the device; the
-/// rest is here.
+/// The replies to reads a computer may ask for. The kernel answers requests about the
+/// device; the rest are here.
 fn replies() -> Vec<Reply> {
     let reply = |request_type, request, value, index, data: &[u8]| Reply { request_type, request, value, index, data: data.to_vec() };
     let string_of = |kind: u8, index: u8| u16::from(kind) << 8 | u16::from(index);
@@ -155,7 +155,7 @@ enum Answer {
     Stall,
 }
 
-/// What a computer's request that writes gets.
+/// The answer to a computer's request that writes.
 fn answer(s: &Setup) -> Answer {
     match (s.request_type, s.request) {
         (OUT_DEVICE, SET_CONFIGURATION) => Answer::Configure(s.value as u8),
@@ -173,7 +173,7 @@ const LOOK: Duration = Duration::from_millis(200);
 const MOST_SAVED: f32 = 1000.0;
 /// How many reports a move is spread over: the touchscreen's 16 ms, at one a millisecond,
 /// as measured with a Mac. A computer's own acceleration goes by how big each report is,
-/// so it hardly sees any: speeding up is left to whatever's saying how far to move.
+/// so it hardly sees any: speeding up is left to the caller saying how far to move.
 const SPREAD_REPORTS: f32 = 16.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,7 +183,7 @@ pub enum Button {
     Middle = 4,
 }
 
-/// What's waiting to go to the computer.
+/// The input waiting to go to the computer.
 #[derive(Default)]
 struct Pending {
     /// A computer is listening; while none is, nothing's kept.
@@ -193,16 +193,16 @@ struct Pending {
     y: f32,
     x_rate: f32,
     y_rate: f32,
-    /// Movement due, of which what's a whole count goes in the next report.
+    /// Movement due, whose whole counts go in the next report.
     x_due: f32,
     y_due: f32,
     wheel: f32,
     pan: f32,
-    /// What's down, as told so far.
+    /// The buttons down, as told so far.
     pressed: u8,
-    /// What's down, for each change that hasn't gone yet.
+    /// The buttons down, for each change that hasn't gone yet.
     changes: VecDeque<u8>,
-    /// What's down, as last reported.
+    /// The buttons down, as last reported.
     reported: u8,
 }
 
@@ -237,7 +237,7 @@ fn pending() -> MutexGuard<'static, Option<Pending>> {
     PENDING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Does this to what's waiting, if a computer is listening.
+/// Applies `change` to the waiting input, if a computer is listening.
 fn tell(change: impl FnOnce(&mut Pending)) {
     if let Some(p) = pending().as_mut().filter(|p| p.listening) {
         change(p);
@@ -245,7 +245,7 @@ fn tell(change: impl FnOnce(&mut Pending)) {
     }
 }
 
-/// Moves the pointer by this much, in whatever a computer takes a mouse's counts as.
+/// Moves the pointer by this much, in a mouse's counts, which each computer scales its own way.
 pub fn moved(x: f32, y: f32) {
     tell(|p| p.moved(x, y));
 }
@@ -284,8 +284,8 @@ fn take(left: &mut f32, most: f32) -> f32 {
     taken
 }
 
-/// A signed byte to move by, keeping what's left over for the next. It's always towards
-/// zero: what's left over must never be worth a report of its own.
+/// A signed byte to move by, keeping the remainder for the next. It's always towards
+/// zero: the remainder must never be worth a report of its own.
 fn whole(moved: &mut f32) -> i8 {
     let whole = moved.trunc().clamp(-127.0, 127.0);
     *moved -= whole;
@@ -345,7 +345,7 @@ impl Reporter {
     }
 }
 
-/// Starts from nothing: whatever was waiting was for a computer no longer there.
+/// Starts from nothing: any waiting input was for a computer no longer there.
 fn listening(listening: bool) {
     *pending() = Some(Pending { listening, ..Pending::default() });
     changes::notify(Change::Usb);
@@ -393,7 +393,7 @@ fn serve(mut control: Control, stop: Arc<AtomicBool>) {
             }
         }
     }
-    // Closing this is what ends a report the computer never came for.
+    // Closing this ends a report the computer never came for.
     drop(control);
     if let Some(r) = reporter {
         r.join();
@@ -402,7 +402,7 @@ fn serve(mut control: Control, stop: Arc<AtomicBool>) {
 }
 
 /// Sets the endpoint up if the configuration calls for it, or takes it down. A computer
-/// choosing again what it already chose changes nothing.
+/// choosing the configuration it already chose changes nothing.
 fn configure(config: u8, reporter: &mut Option<Reporter>) {
     if config == 0 {
         if let Some(r) = reporter {

@@ -1,4 +1,4 @@
-//! What goes between an app and the host: length-prefixed messages.
+//! The protocol between an app and the host: length-prefixed messages.
 
 use std::fmt;
 use std::io;
@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::changes::Change;
 
 pub type CallId = u32;
-/// What the host keeps for an app. The app picks the number, so that one can be let go
-/// of even if the call that makes it is still under way.
+/// The id of something the host keeps for an app. The app picks the number, so that one can
+/// be let go of even if the call that makes it is still under way.
 pub type HandleId = u32;
 
 /// How big a message may be.
@@ -22,7 +22,7 @@ pub enum ToHost {
     Call { id: CallId, interface: String, method: u16, args: Vec<u8> },
     /// Nobody's waiting for this call any more.
     Cancel(CallId),
-    /// Whatever this is, it's no longer needed.
+    /// This handle is no longer needed.
     Release(HandleId),
 }
 
@@ -41,7 +41,7 @@ pub enum Error {
     /// This app doesn't say it imports this interface.
     NotImported(String),
     NoSuchMethod(String, u16),
-    /// What came with the call, or back from it, can't be understood.
+    /// The call's arguments, or its result, can't be understood.
     BadMessage,
     Failed(String),
     /// No app takes that kind of file.
@@ -107,7 +107,7 @@ pub fn send_with_fds(socket: RawFd, bytes: &[u8], fds: &[OwnedFd]) -> io::Result
     if sent < 0 { Err(io::Error::last_os_error()) } else { Ok(sent as usize) }
 }
 
-/// Reads some of what's on a socket into `buffer`, adding what came alongside to `fds`.
+/// Reads some bytes from a socket into `buffer`, adding the fds that came alongside to `fds`.
 /// Says how much was read: 0 is the end.
 pub fn receive_with_fds(socket: RawFd, buffer: &mut [u8], fds: &mut Vec<OwnedFd>) -> io::Result<usize> {
     let mut iov = libc::iovec { iov_base: buffer.as_mut_ptr().cast(), iov_len: buffer.len() };

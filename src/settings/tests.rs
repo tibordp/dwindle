@@ -36,7 +36,7 @@ fn a_bad_line_costs_only_itself_and_is_kept() {
     s.state().store = store;
     assert_eq!(s.get(&N, &[]), 7);
     assert_eq!(s.get(&T, &[]), None);
-    // What it couldn't read goes back out as it came.
+    // The values it couldn't read go back out as they came.
     let out = s.state().store.render();
     assert!(out.contains("n=lots\n") && out.contains("from-the-future=1\n") && out.contains("[things/x]\nkey=nothing\n"), "{out}");
 }

@@ -32,7 +32,7 @@ fn centre(ui: &Ui, n: usize) -> Point {
     Point::new(at.x + t.size.w / 2, at.y + t.size.h / 2)
 }
 
-/// Renders, copying what changed to `s` as an app's layer gets it.
+/// Renders, copying the changed areas to `s` as an app's layer gets it.
 fn render(ui: &mut Ui, s: &mut Surface) -> Vec<(Rect, Kind)> {
     let damage = ui.render();
     for (r, _) in &damage {
@@ -680,7 +680,7 @@ fn focus_stays_inside_a_dialog_and_comes_back_after() {
     tap(&mut ui, field, ms(0));
     let typing = ui.focused();
     assert_eq!(ui.purpose(), Some(Purpose::Text));
-    // Submitting the field is what opens it here.
+    // Submitting the field opens the dialog here.
     ui.key(KeyEvent::press(Key::Enter), ms(10));
     render(&mut ui, &mut s);
     assert_eq!(ui.focused(), None);
@@ -812,7 +812,7 @@ fn a_corner_widget_takes_its_touches_and_the_rest_reach_what_is_under_it() {
     render(&mut ui, &mut s);
     assert_eq!(s.get(W / 2, 10), theme::INK);
     let stroke = s.clone();
-    // The button doesn't draw, and clears what's drawn.
+    // The button doesn't draw, and clears the drawing.
     touch(&mut ui, TouchPhase::Down, clear, ms(30));
     render(&mut ui, &mut s);
     assert_eq!(s.get(W / 2, 10), theme::INK, "drawn stays while it's pressed");
@@ -837,7 +837,7 @@ fn a_sketchpad_draws_with_the_pen_it_has_and_the_eraser_takes_it_away() {
     assert_eq!((s.get(200, 100), s.get(200, 108), s.get(200, 120)), (theme::INK, theme::INK, theme::PAPER));
     ui.set_root(sketchpad().eraser(40).into());
     stroke(&mut ui, 1, 100);
-    // What it has drawn stays through a new tool, until it's erased.
+    // Its drawing stays through a new tool, until it's erased.
     ui.whole = true;
     render(&mut ui, &mut s);
     assert_eq!((s.get(200, 100), s.get(50, 100)), (theme::PAPER, theme::PAPER));
@@ -1390,7 +1390,7 @@ mod selecting {
         ui.set_root(tile("something far too long to fit on one line of a tile like this one"));
         ui.render();
         assert_ne!(ui.frame().pixels, short);
-        // What's below hasn't moved: a press where it was still lands on it.
+        // The button below hasn't moved: a press where it was still lands on it.
         tap(&mut ui, 30, 240, Duration::ZERO);
         ui.tick(LONG);
         assert_eq!(ui.output(), [2]);
@@ -1421,8 +1421,8 @@ mod selecting {
         assert_eq!(copied(&mut ui), ["one"]);
         assert_eq!(ui.output(), [" two"]);
 
-        // Past the end, the nearest word is selected. Paste asks, and what comes back
-        // takes its place.
+        // Past the end, the nearest word is selected. Paste asks, and the clipboard's
+        // text takes its place.
         let now = long_press(&mut ui, 400, 330);
         choose(&mut ui, 2, now);
         let node = ui.clipboard_ops().into_iter().find_map(|op| if let ClipboardOp::Paste(n) = op { Some(n) } else { None }).expect("it asked");
@@ -1479,7 +1479,7 @@ fn tap_any<O: 'static>(ui: &mut Ui<O>, at: Point, now: Duration) {
     ui.touch(Touch { finger: 0, at, phase: TouchPhase::Up }, now);
 }
 
-/// What's inside a field at the top of the screen, without its border.
+/// The pixels inside a field at the top of the screen, without its border.
 fn inside_field(ui: &Ui<String>) -> Vec<u8> {
     let f = ui.frame();
     (12..60).flat_map(|y| (16..W - 16).map(move |x| (x, y))).map(|(x, y)| f.get(x, y)).collect()
@@ -1575,7 +1575,7 @@ fn a_finger_sliding_a_field_leaves_its_cursor_and_a_tap_puts_it_down_as_it_lifts
 }
 
 
-/// A finger that moves a little where it is changes nothing, and it's most of what comes:
+/// A finger that moves a little where it is changes nothing, and most touches are that:
 /// nothing's laid out, painted or compared for it.
 #[test]
 fn a_finger_moving_where_it_is_asks_for_no_frame() {

@@ -2,8 +2,9 @@
 # Boots the real ARMv7 shim as PID 1 under QEMU, on an ext3 root as bare as the
 # Kindle's: read-only, with only console and null in /dev. Every boot is told panic=0,
 # so that if the shim didn't set the timeout itself, a dying PID 1 would hang and the
-# case would time out. A slot here reports what it sees on the serial port, and dies or
-# powers off as told. The kernel is OpenWrt's generic one, as Amazon's needs a Kindle.
+# case would time out. A slot here reports its PID, the panic timeout, the root's mount
+# mode and whether /etc/dwindle.slot is there on the serial port, and dies or powers off
+# as told. The kernel is OpenWrt's generic one, as Amazon's needs a Kindle.
 set -e
 cd "$(dirname "$0")/.."
 cargo zigbuild --release -p dwindle-shim --target armv7-unknown-linux-musleabihf >/dev/null 2>&1

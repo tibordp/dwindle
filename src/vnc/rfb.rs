@@ -1,5 +1,5 @@
 //! VNC's protocol (RFB, RFC 6143), the parts that are only bytes: the password check,
-//! pixel formats, packing rectangles and what keys mean.
+//! pixel formats, packing rectangles and keysyms.
 
 use des::Des;
 use des::cipher::generic_array::GenericArray;
@@ -13,7 +13,7 @@ const ENCODING_HEXTILE: i32 = 5;
 const ENCODING_ZRLE: i32 = 16;
 /// Not a way of sending pixels but a client being able to take a change of screen size.
 const ENCODING_DESKTOP_SIZE: i32 = -223;
-/// ZRLE's tiles, and what says how each is packed.
+/// ZRLE's tiles, and the subencodings saying how each is packed.
 const ZRLE_TILE: i32 = 64;
 const ZRLE_RAW: u8 = 0;
 const ZRLE_SOLID: u8 = 1;
@@ -25,8 +25,8 @@ const HEXTILE_RAW: u8 = 1;
 const HEXTILE_BACKGROUND: u8 = 2;
 const TILE: i32 = 16;
 
-/// What a client should send back for this challenge. It's DES, keyed with up to the first
-/// 8 bytes of the password with each byte's bits backwards, as VNC has always had it.
+/// The response a client should send back for this challenge. It's DES, keyed with up to the
+/// first 8 bytes of the password with each byte's bits backwards, as VNC has always had it.
 pub fn response(password: &str, challenge: &[u8; 16]) -> [u8; 16] {
     let mut key = [0u8; 8];
     for (k, byte) in key.iter_mut().zip(password.as_bytes()) {
@@ -57,7 +57,7 @@ pub struct PixelFormat {
 }
 
 impl PixelFormat {
-    /// What's offered, which every client understands.
+    /// The format offered, which every client understands.
     pub const fn default() -> PixelFormat {
         PixelFormat { bits: 32, depth: 24, big_endian: false, true_colour: true, max: [255, 255, 255], shift: [16, 8, 0] }
     }
@@ -75,7 +75,7 @@ impl PixelFormat {
         out
     }
 
-    /// What a client asked for, if it's something that makes sense.
+    /// The format a client asked for, if it makes sense.
     pub fn parse(bytes: &[u8; 16]) -> Option<PixelFormat> {
         let word = |at: usize| u16::from_be_bytes([bytes[at], bytes[at + 1]]);
         let format = PixelFormat {
@@ -171,7 +171,7 @@ pub fn grey_colour_map() -> Vec<u8> {
     out
 }
 
-/// What to send a client, going by what it says it understands, best first.
+/// The encodings to send a client, going by the ones it says it understands, best first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Encoding {
     Raw,
@@ -197,7 +197,7 @@ pub fn can_resize(offered: &[i32]) -> bool {
 }
 
 /// An update that says the screen's now this big, which is all it can say: a client asks for
-/// what's on it afterwards.
+/// its contents afterwards.
 pub fn resized(width: i32, height: i32) -> Vec<u8> {
     let mut out = vec![0, 0, 0, 1, 0, 0, 0, 0];
     out.extend_from_slice(&(width as u16).to_be_bytes());
@@ -217,7 +217,7 @@ pub fn from_landscape(rect: Rect, height: i32) -> Rect {
     Rect::new(rect.y, height - rect.right(), rect.h, rect.w)
 }
 
-/// What's kept between a client's updates: ZRLE's compression runs on from one to the next.
+/// The state kept between a client's updates: ZRLE's compression runs on from one to the next.
 pub struct Stream(Compress);
 
 impl Default for Stream {
@@ -284,7 +284,7 @@ fn hextile(out: &mut Vec<u8>, rect: Rect, pixels: &[u8], table: &Table) {
                         out.extend_from_slice(table.pixel(*grey));
                     }
                 }
-                // What the background is after one of these isn't something to rely on.
+                // The background after one of these can't be relied on.
                 background = None;
             }
         }
@@ -431,7 +431,7 @@ const KEY_CTRL: [u32; 2] = [0xffe3, 0xffe4];
 const KEY_META: [u32; 4] = [0xffe7, 0xffe8, 0xffeb, 0xffec];
 const KEY_ALT: [u32; 2] = [0xffe9, 0xffea];
 
-/// What a key going down or up means, keeping track of what's held along the way.
+/// The meaning of a key going down or up, keeping track of the modifiers held along the way.
 pub fn key_event(keysym: u32, down: bool, modifiers: &mut Modifiers) -> Option<KeyEvent> {
     let held = |which: &[u32]| which.contains(&keysym);
     if held(&KEY_SHIFT) {
@@ -654,7 +654,7 @@ mod tests {
         assert_eq!(out, [0, 0, 0, 1, 0, 3, 0, 4, 0, 1, 0, 1, 0, 0, 0, 0, 9, 9, 9, 0]);
     }
 
-    /// Reads back what ZRLE made of rectangles, as a client does, with one stream throughout.
+    /// Reads back ZRLE's encoding of rectangles, as a client does, with one stream throughout.
     struct ZrleClient {
         stream: flate2::Decompress,
         pixel: usize,
@@ -821,7 +821,7 @@ mod tests {
         let pixels: Vec<u8> = noise(4900, 9).map(|n| (n & 3) as u8 * 80).collect();
         assert_eq!(PixelFormat::default().table().compressed(255), [255, 255, 255], "the unused byte left out");
         zrle_round_trip(rect, &pixels, &PixelFormat::default().table());
-        // Big-endian, with the unused byte at the front of what's written.
+        // Big-endian, with the unused byte at the front of each pixel written.
         little[2] = 1;
         let big = PixelFormat::parse(&little).unwrap().table();
         assert_eq!(big.compressed(255), [255, 255, 255]);
@@ -845,7 +845,7 @@ mod tests {
 
     #[test]
     fn an_unused_byte_is_left_out_whatever_the_depth_says() {
-        // What a Mac's Screen Sharing was seen asking for.
+        // The format a Mac's Screen Sharing was seen asking for.
         let mut bytes = PixelFormat::default().encode();
         bytes[1] = 32;
         let asked = PixelFormat::parse(&bytes).unwrap().table();

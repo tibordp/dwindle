@@ -1,5 +1,5 @@
-//! A chroot's files as a tar archive, gzipped: what `chroot import` unpacks into an image, and
-//! `chroot export` makes of one. The helper does both as root, on the image alone.
+//! A chroot's files as a tar archive, gzipped: the format `chroot import` unpacks into an
+//! image, and `chroot export` makes of one. The helper does both as root, on the image alone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
@@ -13,7 +13,7 @@ use flate2::Compression;
 use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
 
-/// Counts what goes through it.
+/// Counts the bytes that go through it.
 struct Counted<R> {
     inner: R,
     bytes: u64,
@@ -27,7 +27,7 @@ impl<R: Read> Read for Counted<R> {
     }
 }
 
-/// An error with what it says it came from, as the tar crate says what failed and keeps why.
+/// An error with its sources, as the tar crate names the step that failed and keeps the cause.
 fn chain(e: &dyn std::error::Error) -> String {
     let mut said = e.to_string();
     let mut cause = e.source();
@@ -64,7 +64,7 @@ fn inside(root: &Path, name: &Path) -> Option<PathBuf> {
 /// Unpacks a tar archive, gzipped or not, into `root`, keeping owners, modes, times, links,
 /// device nodes and named pipes, and the extended attributes this kernel has: others, such as macOS's, are left out
 /// and named. Nothing in it gets out of `root`. Directories come last, deepest first, so that
-/// one without write permission doesn't keep what's in it out, as the tar crate does it.
+/// one without write permission doesn't keep its contents out, as the tar crate does it.
 pub fn unpack(input: impl Read, root: &Path) -> io::Result<String> {
     let mut input = BufReader::with_capacity(1 << 16, input);
     let gzipped = input.fill_buf()?.starts_with(&[0x1f, 0x8b]);
@@ -137,7 +137,7 @@ fn make_node(header: &tar::Header, path: &Path) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    // Something there already goes, as the tar crate does with what it unpacks over.
+    // Something there already goes, as the tar crate does with files it unpacks over.
     match fs::symlink_metadata(path) {
         Ok(m) if m.is_dir() => fs::remove_dir(path)?,
         Ok(_) => fs::remove_file(path)?,
@@ -208,7 +208,7 @@ pub fn pack(output: impl Write, root: &Path) -> io::Result<String> {
 
 /// Everything under `dir`, named as `name` is in the archive, on `device`, in name order so that
 /// the same image gives the same archive.
-/// What the walk has done so far.
+/// The walk's progress so far.
 #[derive(Default)]
 struct Walked {
     count: usize,
@@ -334,7 +334,7 @@ mod tests {
         header.set_entry_type(tar::EntryType::Regular);
         header.set_cksum();
         plain.append_data(&mut header.clone(), "inside", &b"ok"[..]).unwrap();
-        // What a hostile archive might try, which the tar crate won't write itself.
+        // Entries a hostile archive might hold, which the tar crate won't write itself.
         let mut escape = header.clone();
         escape.as_old_mut().name[..9].copy_from_slice(b"../escape");
         escape.set_cksum();

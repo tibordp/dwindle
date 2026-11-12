@@ -1,4 +1,4 @@
-//! The screen apps: what there is and how each runs, and those that stay in PID 1, as
+//! The screen apps: the list of them and how each runs, and those that stay in PID 1, as
 //! tokio tasks. The rest are in `dwindle-apps`, each in a process of its own: see
 //! [`crate::ui`].
 
@@ -28,7 +28,7 @@ use crate::ui::{App, Asleep, Chooser, Hidden, Place, Shell, SystemLayer};
 #[cfg(feature = "apps")]
 use crate::ui::Export;
 
-/// What the system sheet's gear opens.
+/// The app the system sheet's gear opens.
 const SETTINGS: &str = dwindle_api::system::SETTINGS_APP;
 
 /// The launcher's folders, and the apps in each, by name.
@@ -37,7 +37,7 @@ const FOLDERS: &[launcher::Folder] = &[("Games", Icon::Gamepad, &["snake", "mine
 
 pub(crate) use dwindle_api::files::size_text;
 
-/// What's on screen. Most apps start afresh on opening. Sketch's drawing, a note being
+/// The apps and system layers. Most apps start afresh on opening. Sketch's drawing, a note being
 /// written and a game under way are worth keeping.
 pub fn shell() -> Shell {
     #[allow(unused_mut)]
