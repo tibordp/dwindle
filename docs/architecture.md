@@ -534,7 +534,7 @@ same messages, which is why the host and compositor barely know.
 ```
  PID 1: relay                                     child: dwindle app NAME W H SOCKET BUFFER API
  ─────────────                                    ──────────────────────────────────────────────
- a screenful from dwindle_buffer ── mapped by both ───┐
+ a screenful, sealed memfd ───── mapped by both ───┐
  socketpair: UI ──────────────────────────────────────┤  close every fd but these three
  socketpair: API ─────────────────────────────────────┤  log to stderr only; panics say so there
  Command("/proc/self/exe"): env cleared,              │  nice 5, RLIMIT_AS 256 MB, PR_SET_NAME
@@ -564,7 +564,7 @@ Three channels, kept separate since they're different in kind:
 | | Carries | Direction |
 |---|---|---|
 | The UI socket | input, phases, `Present`, `Home`, `Back`, `Open`, copy and paste | both |
-| The buffer | one screenful of pixels, from `/dev/dwindle-buffer` | app writes, PID 1 reads |
+| The buffer | one screenful of pixels: a sealed memfd, or from `/dev/dwindle-buffer` | app writes, PID 1 reads |
 | The API socket | calls, cancels, releases, replies, notices, files | both |
 
 Both sockets carry postcard messages with a four-byte length in front, at most 4 MiB.
@@ -575,15 +575,16 @@ painting into its own frame, and its pending changes go out together, so a slow 
 fewer frames, not a queue of them. PID 1 clips every rectangle to the layer before copying.
 Getting the turns wrong could tear a frame but nothing else.
 
-**The buffer can't be taken away from PID 1.** It comes from a module of ours,
-[`dwindle_buffer`](../modules/README.md), because an app needs a writable descriptor to map it,
-and on a file that also lets it truncate: PID 1 would then get a SIGBUS reading it, and PID 1
-dying reboots the device. This kernel doesn't have memfd seals to stop that. The module's
-buffer isn't a file, so there's nothing to truncate, grow or write to, and all its pages are there
-for as long as anything has it open. Only root can open it, and PID 1 says its size before an
-app sees it, so an app can't get more. The module is built into main, for either
-kernel, and should the module not load, these apps say they can't start, and the rest carries
-on.
+**The buffer can't be taken away from PID 1.** An app needs a writable descriptor to map it,
+and on an ordinary file that also lets it truncate: PID 1 would then get a SIGBUS reading it,
+and PID 1 dying reboots the device. On a kernel with memfd (3.17 and later, so the Kindle basic
+10th generation's 4.1) it's a memfd sealed against shrinking and growing and against new seals,
+which the app can write to but never change the size of. The Paperwhite 3's 3.0 has no memfd,
+and there it comes from a module of ours, [`dwindle_buffer`](../modules/README.md): its buffer
+isn't a file, so there's nothing to truncate, grow or write to, and all its pages are there for
+as long as anything has it open. Only root can open it, and PID 1 says its size before an app
+sees it, so an app can't get more. The module is built into main, for either of the Paperwhite's
+kernels, and should it not load, these apps say they can't start, and the rest carries on.
 
 **PID 1 doesn't trust an app's messages.** Bad lengths and bytes that don't decode get an app killed
 on the spot, and `Open` only works for names in the table.

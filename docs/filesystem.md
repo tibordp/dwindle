@@ -42,8 +42,8 @@ on `/dev` (mode 755), populated by dwindle (there is no devtmpfs), and a `tmpfs`
 on `/var/run`. While the trackpad app has the USB port, `gadgetfs` is mounted on
 `/dev/gadget`.
 
-An app in a process of its own has a screenful of pixels from `/dev/dwindle-buffer`,
-which is memory and has no file.
+An app in a process of its own has a screenful of pixels in a sealed memfd, or on the Paperwhite
+3, whose kernel has no memfd, from `/dev/dwindle-buffer`, which is memory and has no file.
 
 `/var/run/resolv.conf` is written there, naming the stub resolver in PID 1, which asks the
 name servers of the Wi-Fi lease (none for a fixed address) or `/net/nameservers`; in
@@ -93,8 +93,8 @@ the binary.
   `kernel/compat-wireless/drivers/net/wireless/ath/ath6kl/ath6kl_sdio.ko`
   (with `board_data_file=` pointing into `/opt/ar6k`).
 - Ours, built into main for either kernel (`modules/README.md`), and not loaded by recovery:
-  `extra/dwindle_buffer.ko`, the first time an app in a process of its own starts, without
-  which those apps don't start, and say why; and `extra/gadgetfs-replies.ko`, GadgetFS patched,
+  `extra/dwindle_buffer.ko`, the first time an app in a process of its own starts on the
+  Paperwhite 3, without which those apps don't start there, and say why; and `extra/gadgetfs-replies.ko`, GadgetFS patched,
   while the trackpad app has the USB port, without which it says so; and
   `extra/dwindle_kexec.ko`, at every boot of main on Amazon's kernel to boot ours, and for the
   shell's `kexec`.

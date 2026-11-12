@@ -72,6 +72,18 @@ async fn next(messages: &Receiver<Msg>) -> Msg {
 }
 
 #[test]
+fn a_buffer_cant_be_made_shorter_or_longer() {
+    let (fd, buffer) = Buffer::create(WIDTH, HEIGHT).unwrap();
+    let length = libc::off_t::from(WIDTH * HEIGHT);
+    for size in [0, length - 1, length + 1] {
+        let result = unsafe { libc::ftruncate(fd.as_raw_fd(), size) };
+        assert_eq!((result, io::Error::last_os_error().raw_os_error()), (-1, Some(libc::EPERM)), "to {size}");
+    }
+    // Writing to it is fine: it's the app's to paint.
+    unsafe { buffer.at(WIDTH - 1, HEIGHT - 1).write(7) };
+}
+
+#[test]
 fn messages_come_out_as_they_went_in() {
     let to = ToApp::Pasted(7, "pasted".into());
     assert_eq!(wire::decode::<ToApp>(&encode(&to)[4..]).unwrap(), to);

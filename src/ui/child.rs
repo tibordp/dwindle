@@ -3,8 +3,9 @@
 //! The binary runs itself as `dwindle app NAME WIDTH HEIGHT SOCKET BUFFER API`, and the
 //! tree runs in [`ui_task`] there as it would here. Over the socket go its input and
 //! its frames, over another its calls to the system ([`crate::api`]); pixels go through
-//! the buffer, memory both have mapped, from a kernel module of ours as nothing an app could
-//! truncate is otherwise to be had. It writes the changed pixels there and says so, and doesn't
+//! the buffer, memory both have mapped that the app can't make shorter, which would take PID 1
+//! down as it read: a memfd sealed against changing size, or on a kernel without memfd (the
+//! Paperwhite 3's 3.0) memory from a module of ours. It writes the changed pixels there and says so, and doesn't
 //! write there again until it's told the pixels have been taken. Here, [`relay`] takes the place of the
 //! tree: the same input and the same messages to the host, so that the host and the
 //! compositor needn't know.
@@ -122,10 +123,12 @@ impl Buffer {
 
     /// A new one, and the `fd` it's mapped from.
     fn create(width: i32, height: i32) -> io::Result<(OwnedFd, Buffer)> {
-        make_buffers_available()?;
-        let device = std::fs::OpenOptions::new().read(true).write(true).open(BUFFER_DEVICE)?;
-        let fd = OwnedFd::from(device);
-        check(unsafe { libc::ioctl(fd.as_raw_fd(), BUFFER_SET_SIZE as _, (width * height) as libc::c_ulong) })?;
+        let length = (width * height) as usize;
+        let fd = match sealed_memfd(length) {
+            Ok(fd) => fd,
+            Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => from_module(length)?,
+            Err(e) => return Err(e),
+        };
         let buffer = Buffer::map(fd.as_raw_fd(), width, height)?;
         Ok((fd, buffer))
     }
@@ -371,10 +374,26 @@ fn user_for(name: &str, imports: &[&str]) -> process::User {
     process::User { uid: process::uid_of(name), groups }
 }
 
-/// Loads the module the first time an app needs a buffer, and makes its node, which the
-/// uevent for it may also be about to. So it's there as soon as the module is put on the disk.
-fn make_buffers_available() -> io::Result<()> {
-    sys::modules::misc_device(&sys::modules::BUFFER, BUFFER_DEVICE_NAME).map(|_| ())
+/// `length` bytes of memory in a memfd sealed so that its size can't change, nor its seals:
+/// the app can write to it, but never take a page from under PID 1. ENOSYS on a kernel older
+/// than 3.17.
+fn sealed_memfd(length: usize) -> io::Result<OwnedFd> {
+    let fd = check(unsafe { libc::memfd_create(c"dwindle-buffer".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING) })?;
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    check(unsafe { libc::ftruncate(fd.as_raw_fd(), length as libc::off_t) })?;
+    check(unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_ADD_SEALS, libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL) })?;
+    Ok(fd)
+}
+
+/// `length` bytes of memory from our module, which sets the size once and refuses any
+/// change to it: for a kernel without memfd. The module's loaded the first time it's needed,
+/// and its node made, which the uevent for it may also be about to.
+fn from_module(length: usize) -> io::Result<OwnedFd> {
+    sys::modules::misc_device(&sys::modules::BUFFER, BUFFER_DEVICE_NAME)?;
+    let device = std::fs::OpenOptions::new().read(true).write(true).open(BUFFER_DEVICE)?;
+    let fd = OwnedFd::from(device);
+    check(unsafe { libc::ioctl(fd.as_raw_fd(), BUFFER_SET_SIZE as _, length as libc::c_ulong) })?;
+    Ok(fd)
 }
 
 /// The sysctls that leave no SysV IPC to be had. Nothing here uses it, and its objects
