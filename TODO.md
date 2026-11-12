@@ -165,20 +165,20 @@ our own kernel comes by kexec, as on the PW3. p3 `keys`, p6 `miscdata` and p7 `s
 **The differences:**
 
 - **The board, in code:** `KINDLE_10` in `src/board.rs` has the panel's driver, touch
-  (protocol A on Amazon's kernel), power, the disk, the waveform's FAT12 partition and Wi-Fi.
-  USB isn't in it yet.
+  (protocol A on Amazon's kernel), power, the disk, the waveform's FAT12 partition, Wi-Fi and
+  USB.
 - **The panel's timings** need measuring again on its driver, `mxc_epdc_v2_fb`.
 - **The screen's size:** scaled in the toolkit (`docs/ui.md`, "Panels of other sizes"). Still to
   look at on the panel itself: the games' pixel-exact boards, the dots of `fill_dots`, and
   whether text wants hinting at 167 ppi.
-- **USB:** network and drive mode work on Amazon's kernel. Serial and Trackpad's HID wait for
-  our kernel, where configfs gadgets give both (`f_acm`, `f_hid`), with the same one mode at a
-  time, switched by rebinding the controller rather than loading modules.
+- **USB:** network, drive and serial work through configfs on both kernels. Trackpad's HID
+  waits: `f_hid` is in our kernel only, and the mouse (`usb/mouse.rs`) is written on GadgetFS,
+  so it'd need writing its reports to `/dev/hidg0` instead.
 
 **Our kernel, in order:**
 
-1. **Build it:** Amazon's 4.1.15 config plus IPv6, TUN, the cgroup freezer and cpuacct,
-   `MODULE_FORCE_LOAD` and configfs gadgets, released as `4.1.15-dwindle`, from
+1. **Build it:** Amazon's 4.1.15 config plus IPv6, TUN, `MODULE_FORCE_LOAD` and configfs
+   gadgets, released as `4.1.15-dwindle`, from
    `modules/build-kernel.sh` with a board to build for. Amazon's source leaves out
    `mxc_epdc_fb_lab126.c`, so the panel driver isn't built: the build checks that the CRCs of
    the symbols Amazon's `mxc_epdc_v2_fb.ko` imports are the same in ours.
@@ -187,6 +187,6 @@ our own kernel comes by kexec, as on the PW3. p3 `keys`, p6 `miscdata` and p7 `s
    `MODULE_FORCE_LOAD` allows, after p2 is mounted read-only at `/mnt/wfm` for its waveform.
 3. **kexec:** works by hand, with `kexec PATH`: dwindle comes up on our kernel with the panel,
    touch and Wi-Fi (see `modules/README.md`).
-4. **Bring-up on it:** USB through configfs, and the modules for our kernel installed.
+4. **Bring-up on it:** done, but for Trackpad's HID (above).
 5. **In main:** the kernel bundled per board, booted into at boot.
 6. Then recovery on the KT4, its slot, and stock removed, which frees the root's space.

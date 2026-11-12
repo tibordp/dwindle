@@ -347,7 +347,7 @@ The rule is that exactly one thread decides. Everything else states its needs.
    │                         Asleep::Screen  → the sleep screen, full refresh
    │                         clean up rough regions, wait for the panel, hold it
    │                battery: record the level, and when it fell asleep
-   │                usb:     on USB power, unload the gadget
+   │                usb:     on USB power, take the gadget off the port
    ├─ flush settings, steps suspending (wifi: on a board whose driver loses the chip,
    │  unload it), the wakeup_count handshake, set the RTC alarm, write "mem"
    │
@@ -719,20 +719,26 @@ and recovery leaves it alone. It's there except while a computer has it, as both
 would wreck it, so any code using it asks where it is each time, copes with the answer being
 nothing, and looks again on `Change::Store`.
 
-**The USB port** is one thing at a time, as this kernel's gadget drivers run one at a time, and
-changing means unloading one and loading another:
+**The USB port** is one thing at a time. On the Paperwhite 3, whose kernel's gadget drivers
+run one at a time, changing means unloading one and loading another. On the Kindle basic 10th
+generation it's one gadget made through configfs (`usb/configfs.rs`), on Amazon's kernel and
+on ours: changing takes it off the controller, links the mode's function into its
+configuration, sets the mode's ids, and binds it again, with nothing loaded or unloaded.
+Either way the computer sees the cable pulled and plugged back in:
 
 | Mode | Is | |
 |---|---|---|
-| Network | `g_ether`: CDC ECM, with its own DHCP server | the Kindle's `192.168.15.244`, the host's `.201` |
-| Drive | `g_file_storage` on p4 (`g_mass_storage` on the Kindle basic 10th generation) | the store is unmounted first; ejecting brings it back |
-| Serial | `g_serial` | the shell on `/dev/ttyGS0`, with no login: getting here takes the screen or a shell; not on the Kindle basic 10th generation yet, whose kernel has no `g_serial` |
+| Network | `g_ether` (`ecm`): CDC ECM, with its own DHCP server | the Kindle's `192.168.15.244`, the host's `.201` |
+| Drive | `g_file_storage` (`mass_storage`) on the store's partition | the store is unmounted first; ejecting brings it back |
+| Serial | `g_serial` (`acm`) | the shell on `/dev/ttyGS0`, with no login: getting here takes the screen or a shell |
 | Charge | nothing | |
 | Hid | GadgetFS, with a mouse written in `usb/mouse.rs` | borrowed by Trackpad, never chosen; needs a patched module on `/var/local`; not on the Kindle basic 10th generation yet |
 
-The gadgets are each board's (`board::Usb`): on the Kindle basic 10th generation's 4.1 they look
-their functions up through the kernel's module loader, which dwindle switches off, so the
-composite framework and the functions are loaded first, and stay loaded.
+The gadgets are each board's (`board::Gadgets`), with configfs's function names in brackets
+above. configfs sets the USB version to 2.0 and each mode's device class as the module gadgets
+have them: left at the kernel's 0, a Mac never wakes a serial port it's put to sleep. Bound
+straight after a wake, our kernel's controller isn't ready to tell the computer, so if the
+cable's in and nothing has taken the port up within 2 s, it's bound again.
 
 `usb::state` is a key: plugged in or not, the chosen mode, ejected or not. `usb::follow`, as a
 keyed service, brings the port to that state. A chosen mode is the setting `/usb/mode`;

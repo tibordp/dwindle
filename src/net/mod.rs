@@ -37,8 +37,8 @@ pub const HOST_IP: Ipv4Addr = Ipv4Addr::new(192, 168, 15, 201);
 pub const NETMASK: Ipv4Addr = Ipv4Addr::new(255, 255, 255, 0);
 
 /// Locally administered addresses ("dwn"), device side and host side.
-const DEV_MAC: &str = "02:64:77:6e:00:01";
-const HOST_MAC: &str = "02:64:77:6e:00:02";
+pub(crate) const DEV_MAC: &str = "02:64:77:6e:00:01";
+pub(crate) const HOST_MAC: &str = "02:64:77:6e:00:02";
 
 const SIOCGIFFLAGS: libc::c_ulong = 0x8913;
 const SIOCSIFFLAGS: libc::c_ulong = 0x8914;

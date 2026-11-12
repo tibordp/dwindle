@@ -1,8 +1,9 @@
 //! The USB port: the device the Kindle is to the computer at the other end of the cable.
-//! The gadget drivers on this kernel run one at a time, so it's one of a network, a
-//! drive, a serial console or nothing at all, and changing means unloading one and
-//! loading another. To the computer that looks like the cable being pulled and plugged
-//! back in. The mode is a setting, kept for every time the cable goes in. A drive the
+//! It's one of a network, a drive, a serial console or nothing at all at a time. Where the
+//! gadgets are modules, changing means unloading one and loading another; where they're made
+//! through configfs ([`configfs`]), the controller lets go of the gadget while its function is
+//! swapped. To the computer either looks like the cable being pulled and plugged back in.
+//! The mode is a setting, kept for every time the cable goes in. A drive the
 //! computer has ejected stays gone until the cable next goes in, then it's offered again.
 //! The kernel has the [user store](crate::store) mounted whenever a computer isn't being
 //! offered it.
@@ -11,6 +12,7 @@
 //! setting: the port goes back to the chosen mode once the app lets go, and a reboot
 //! forgets it.
 
+mod configfs;
 #[cfg(feature = "apps")]
 mod gadgetfs;
 #[cfg(feature = "apps")]
@@ -26,6 +28,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
 
+use crate::board::{GadgetModules, Gadgets};
 use crate::changes::{self, Change};
 use crate::power::{self, Hold};
 use crate::settings::{self, keys};
@@ -42,10 +45,17 @@ fn drive() -> &'static str {
     store::device()
 }
 
-/// The drive's backing file, in sysfs. Empty once the computer has ejected it, and missing
-/// while the modules are unloaded.
+fn gadgets() -> &'static Gadgets {
+    &crate::board::get().usb.gadgets
+}
+
+/// The drive's backing file, in sysfs or configfs. Empty once the computer has ejected it,
+/// and missing while the port isn't a drive.
 fn drive_backing() -> &'static str {
-    crate::board::get().usb.drive_backing
+    match gadgets() {
+        Gadgets::Modules(gadgets) => gadgets.drive_backing,
+        Gadgets::Configfs(_) => configfs::DRIVE_BACKING,
+    }
 }
 
 const BLKFLSBUF: libc::c_ulong = 0x1261;
@@ -76,20 +86,19 @@ impl Mode {
         }
     }
 
-    /// The gadget module, with its parameters, or `None` for none: charging, or a mode this
-    /// board doesn't have ([`Mode::available`]).
-    fn gadget(self) -> Option<(&'static Module, String)> {
-        let usb = &crate::board::get().usb;
-        let (drive, drive_params) = usb.drive;
+    /// Its gadget module, with its parameters, or `None` for none: charging, or a mode this
+    /// board doesn't have ([`Mode::unavailable`]).
+    fn module(self, gadgets: &GadgetModules) -> Option<(&'static Module, String)> {
+        let (drive, drive_params) = gadgets.drive;
         match self {
-            Mode::Network => Some((usb.network, net::gadget_params())),
+            Mode::Network => Some((gadgets.network, net::gadget_params())),
             // With the store mounted here, it's a drive with nothing in it: an ejected one.
             Mode::Drive if store::path().is_some() => Some((drive, drive_params.to_owned())),
             Mode::Drive => Some((drive, format!("file={} {drive_params}", self::drive()))),
-            Mode::Serial => usb.serial.map(|(module, params)| (module, params.to_owned())),
+            Mode::Serial => gadgets.serial.map(|(module, params)| (module, params.to_owned())),
             Mode::Charge => None,
             #[cfg(feature = "apps")]
-            Mode::Hid => usb.gadgetfs.map(|module| (module, String::new())),
+            Mode::Hid => gadgets.gadgetfs.map(|module| (module, String::new())),
             // Only an app can borrow the port, and recovery has none of those.
             #[cfg(not(feature = "apps"))]
             Mode::Hid => None,
@@ -98,11 +107,13 @@ impl Mode {
 
     /// Why the board doesn't have this mode, if it doesn't.
     pub fn unavailable(self) -> Option<String> {
-        let usb = &crate::board::get().usb;
-        let missing = match self {
-            Mode::Serial => usb.serial.is_none(),
-            Mode::Hid => usb.gadgetfs.is_none(),
-            Mode::Network | Mode::Drive | Mode::Charge => false,
+        let missing = match gadgets() {
+            Gadgets::Modules(gadgets) => match self {
+                Mode::Serial => gadgets.serial.is_none(),
+                Mode::Hid => gadgets.gadgetfs.is_none(),
+                Mode::Network | Mode::Drive | Mode::Charge => false,
+            },
+            Gadgets::Configfs(board) => !configfs::has(board, self),
         };
         missing.then(|| format!("{self} isn't available on the {} yet", crate::board::get().name))
     }
@@ -160,25 +171,30 @@ fn port() -> std::sync::MutexGuard<'static, Port> {
     PORT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Loads the stack and `mode`'s gadget, or just the cable detection if it has none. The
-/// stack is logged and carried on from, as only the gadget can tell whether it's
-/// working.
+/// Makes the port `mode`. Where the gadgets are modules, that's the stack and `mode`'s
+/// gadget, or just the cable detection if it has none: the stack is logged and carried on
+/// from, as only the gadget can tell whether it's working.
 fn load(mode: Mode) -> io::Result<()> {
     if let Some(why) = mode.unavailable() {
         return Err(io::Error::new(io::ErrorKind::Unsupported, why));
     }
-    let gadget = mode.gadget();
-    let stack = if gadget.is_some() { stack() } else { &stack()[..stack().len().min(1)] };
-    let needs = if gadget.is_some() { crate::board::get().usb.gadget_needs } else { &[] };
-    for module in stack.iter().chain(needs) {
-        match modules::load(module, "") {
-            Ok(()) => log!("module {}: loaded", module.name),
-            Err(e) => log!("module {e}"),
+    match gadgets() {
+        Gadgets::Modules(gadgets) => {
+            let gadget = mode.module(gadgets);
+            let stack = if gadget.is_some() { stack() } else { &stack()[..stack().len().min(1)] };
+            for module in stack {
+                match modules::load(module, "") {
+                    Ok(()) => log!("module {}: loaded", module.name),
+                    Err(e) => log!("module {e}"),
+                }
+            }
+            if let Some((module, params)) = gadget {
+                modules::load(module, &params)?;
+                log!("module {}: loaded", module.name);
+            }
         }
-    }
-    if let Some((module, params)) = gadget {
-        modules::load(module, &params)?;
-        log!("module {}: loaded", module.name);
+        // With the store mounted here, it's a drive with nothing in it: an ejected one.
+        Gadgets::Configfs(board) => configfs::bind(board, mode, if store::path().is_some() { "" } else { drive() })?,
     }
     match mode {
         Mode::Network => net::configure_usb(),
@@ -193,9 +209,9 @@ fn load(mode: Mode) -> io::Result<()> {
     Ok(())
 }
 
-/// Unloads `mode`'s gadget and the modules under it, but for `fsl_otg_arc`: the PMIC's cable
-/// detection holds it, and suspend works without unloading it. If the gadget won't go,
-/// everything stays as it was.
+/// Takes `mode` off the port. Where the gadgets are modules, that's unloading its gadget and
+/// the modules under it, but for `fsl_otg_arc`: the PMIC's cable detection holds it, and
+/// suspend works without unloading it. If the gadget won't go, everything stays as it was.
 fn unload(mode: Mode) -> io::Result<()> {
     if mode == Mode::Serial {
         // The console has the tty open until it hears about this.
@@ -206,15 +222,20 @@ fn unload(mode: Mode) -> io::Result<()> {
     if mode == Mode::Hid {
         mouse::stop();
     }
-    if let Some((module, _)) = mode.gadget() {
-        let mut tries = if mode == Mode::Serial { 30 } else { 0 };
-        while let Err(e) = modules::unload(module) {
-            if tries == 0 {
-                return Err(io::Error::new(e.kind(), format!("{}: {e}", module.name)));
+    match gadgets() {
+        Gadgets::Modules(gadgets) => {
+            if let Some((module, _)) = mode.module(gadgets) {
+                let mut tries = if mode == Mode::Serial { 30 } else { 0 };
+                while let Err(e) = modules::unload(module) {
+                    if tries == 0 {
+                        return Err(io::Error::new(e.kind(), format!("{}: {e}", module.name)));
+                    }
+                    tries -= 1;
+                    std::thread::sleep(Duration::from_millis(100));
+                }
             }
-            tries -= 1;
-            std::thread::sleep(Duration::from_millis(100));
         }
+        Gadgets::Configfs(_) => configfs::unbind(mode)?,
     }
     if mode == Mode::Drive {
         if let Err(e) = flush() {
@@ -308,13 +329,19 @@ fn wanted() -> Mode {
 /// app has borrowed the port, it's from when that's over. It blocks for as long as the
 /// modules take.
 pub fn choose(mode: Mode) -> io::Result<()> {
+    // Saved first: [`follow`] goes by the setting, and would otherwise put the old mode back
+    // as soon as it hears of the change.
+    let was = self::mode();
+    settings::set(&keys::USB_MODE, mode);
     if !BORROWED.load(Ordering::SeqCst) {
-        set(mode)?;
+        if let Err(e) = set(mode) {
+            settings::set(&keys::USB_MODE, was);
+            return Err(e);
+        }
         if ejected() {
             reoffer()?;
         }
     }
-    settings::set(&keys::USB_MODE, mode);
     Ok(())
 }
 
@@ -380,7 +407,7 @@ pub fn drive_in_use() -> bool {
     loaded() == Mode::Drive && !ejected() && power::usb_power().unwrap_or(true)
 }
 
-/// Loads the drive afresh, the only way to have it back once it's been ejected. Not if
+/// Offers the drive afresh, the only way to have it back once it's been ejected. Not if
 /// something here is using the store, which it says.
 fn reoffer() -> io::Result<()> {
     let port = port();
@@ -504,9 +531,6 @@ fn swap(port: &Port, was: Mode, want: Mode) -> io::Result<()> {
     Ok(())
 }
 
-/// The USB side of sleeping. The kernel refuses to suspend while attached to a USB host,
-/// so with USB power present the stack is unloaded until the user is back: the host sees
-/// the Kindle unplugged meanwhile, quiet wakes included.
 /// Takes the whole of USB down, cable detection too, for another kernel to bring up from
 /// nothing: the controller's driver doesn't leave it in a state to be started from.
 #[cfg(feature = "kexec")]
@@ -522,6 +546,9 @@ pub fn let_go_for_kexec() {
     }
 }
 
+/// The USB side of sleeping. The kernel refuses to suspend while attached to a USB host,
+/// so with USB power present the port's mode is taken off it until the user is back: the
+/// host sees the Kindle unplugged meanwhile, quiet wakes included.
 #[derive(Default)]
 pub struct Sleep;
 
@@ -539,7 +566,11 @@ impl power::Step for Sleep {
     fn wake(&self) {
         let mut port = port();
         if std::mem::take(&mut port.asleep) {
-            if let Err(e) = load(loaded()) {
+            let result = load(loaded()).and_then(|()| match gadgets() {
+                Gadgets::Configfs(_) => configfs::bound_after_wake(),
+                Gadgets::Modules(_) => Ok(()),
+            });
+            if let Err(e) = result {
                 log!("usb: {e}");
             }
         }

@@ -110,6 +110,14 @@ fn message(tag: u32, parts: &[&[u8]]) -> Vec<u8> {
     out
 }
 
+/// The controller's file under GadgetFS, on a board whose gadgets are modules.
+fn gadgetfs_controller() -> io::Result<&'static str> {
+    match &crate::board::get().usb.gadgets {
+        crate::board::Gadgets::Modules(gadgets) => Ok(gadgets.gadgetfs_controller),
+        crate::board::Gadgets::Configfs(_) => Err(io::Error::new(io::ErrorKind::Unsupported, "GadgetFS is for gadgets made of modules")),
+    }
+}
+
 /// The device, for as long as this lives: closing it takes the device off the bus and
 /// fails any transfer waiting on an endpoint.
 pub struct Control {
@@ -121,7 +129,7 @@ impl Control {
     /// Shows the computer a device with this configuration, as it's put at full speed and
     /// at high speed, these descriptors, and these answers to the reads it may ask for.
     pub fn open(full_speed: &[u8], high_speed: &[u8], device: &[u8], replies: &[Reply]) -> io::Result<Control> {
-        let mut file = File::options().read(true).write(true).custom_flags_nonblocking().open(crate::board::get().usb.gadgetfs_controller)?;
+        let mut file = File::options().read(true).write(true).custom_flags_nonblocking().open(gadgetfs_controller()?)?;
         file.write_all(&message(TAG_DEVICE_WITH_REPLIES, &[&encode_replies(replies), full_speed, high_speed, device]))?;
         Ok(Control { file, events: VecDeque::new() })
     }

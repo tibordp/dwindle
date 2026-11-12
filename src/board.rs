@@ -129,11 +129,21 @@ pub enum Leds {
 
 /// The USB device side.
 pub struct Usb {
-    /// Cable detection, the host controller and the device controller, in load order.
+    /// Cable detection, the host controller and the device controller, in load order, where
+    /// they're modules.
     pub stack: &'static [&'static Module],
-    /// Loaded before any gadget, in load order, and left loaded: the composite framework and
-    /// the functions the gadgets are made of, where they're modules of their own.
-    pub gadget_needs: &'static [&'static Module],
+    pub gadgets: Gadgets,
+}
+
+/// How the port becomes each mode.
+pub enum Gadgets {
+    /// A gadget module for each mode, one loaded at a time.
+    Modules(GadgetModules),
+    /// One gadget made through configfs, with a function for each mode: see `usb::configfs`.
+    Configfs(Configfs),
+}
+
+pub struct GadgetModules {
     /// The network gadget, CDC ECM.
     pub network: &'static Module,
     /// The drive gadget, and its parameters besides its file: the ids a Mac's eject needs to
@@ -147,6 +157,15 @@ pub struct Usb {
     pub drive_backing: &'static str,
     /// The controller's file under GadgetFS, named as its driver calls itself.
     pub gadgetfs_controller: &'static str,
+}
+
+/// The modules each part of a configfs gadget needs, in load order, on a kernel that has them
+/// as modules. A kernel with them built in loads none.
+pub struct Configfs {
+    /// configfs and the composite framework.
+    pub framework: &'static [&'static Module],
+    /// Each function, by the name configfs knows it by.
+    pub functions: &'static [(&'static str, &'static [&'static Module])],
 }
 
 pub struct Wifi {
@@ -194,14 +213,15 @@ pub static PAPERWHITE_3: Board = Board {
         // `fsl_otg_arc` handles cable detection; without `ehci_hcd` registered first the UDC
         // binds but never connects to the bus.
         stack: &[&modules::FSL_OTG_ARC, &modules::EHCI_HCD, &modules::ARCOTG_UDC],
-        gadget_needs: &[],
-        network: &modules::G_ETHER,
-        // As stock loads it.
-        drive: (&modules::G_FILE_STORAGE, "removable=1 vendor=0x1949 product=0x0004 release=0x0100"),
-        serial: Some((&modules::G_SERIAL, "use_acm=1 iProduct=dwindle")),
-        gadgetfs: Some(&modules::GADGETFS),
-        drive_backing: "/sys/devices/platform/fsl-usb2-udc/gadget/gadget-lun0/file",
-        gadgetfs_controller: "/dev/gadget/fsl-usb2-udc",
+        gadgets: Gadgets::Modules(GadgetModules {
+            network: &modules::G_ETHER,
+            // As stock loads it.
+            drive: (&modules::G_FILE_STORAGE, "removable=1 vendor=0x1949 product=0x0004 release=0x0100"),
+            serial: Some((&modules::G_SERIAL, "use_acm=1 iProduct=dwindle")),
+            gadgetfs: Some(&modules::GADGETFS),
+            drive_backing: "/sys/devices/platform/fsl-usb2-udc/gadget/gadget-lun0/file",
+            gadgetfs_controller: "/dev/gadget/fsl-usb2-udc",
+        }),
     },
     wifi: Wifi {
         // As stock loads them; the calibration file is the one for Wi-Fi-only boards.
@@ -258,24 +278,17 @@ pub static KINDLE_10: Board = Board {
         backlight: "/sys/class/backlight/bl",
     },
     usb: Usb {
-        // The ChipIdea controller is built into the kernel, and so is its cable detection.
+        // The ChipIdea controller is built into both kernels, and so is its cable detection.
+        // Amazon's has configfs and the functions as modules, ours has them built in.
         stack: &[],
-        gadget_needs: &[
-            &modules::CONFIGFS,
-            &modules::LIBCOMPOSITE,
-            &modules::U_ETHER,
-            &modules::USB_F_ECM,
-            &modules::USB_F_RNDIS,
-            &modules::USB_F_MASS_STORAGE,
-        ],
-        network: &modules::G_ETHER_LEGACY,
-        // With the ids Amazon's initramfs gives it.
-        drive: (&modules::G_MASS_STORAGE, "removable=1 idVendor=0x1949 idProduct=0x0004"),
-        // The kernel has no g_serial, and GadgetFS hasn't been tried on this controller.
-        serial: None,
-        gadgetfs: None,
-        drive_backing: "/sys/devices/soc0/soc/2100000.aips-bus/2184000.usb/ci_hdrc.0/gadget/lun0/file",
-        gadgetfs_controller: "",
+        gadgets: Gadgets::Configfs(Configfs {
+            framework: &[&modules::CONFIGFS, &modules::LIBCOMPOSITE],
+            functions: &[
+                ("ecm", &[&modules::U_ETHER, &modules::USB_F_ECM]),
+                ("mass_storage", &[&modules::USB_F_MASS_STORAGE]),
+                ("acm", &[&modules::U_SERIAL, &modules::USB_F_ACM]),
+            ],
+        }),
     },
     wifi: Wifi {
         // As stock loads it, with the NVRAM for Wi-Fi-only boards. The driver reads both files
