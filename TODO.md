@@ -140,3 +140,56 @@ The browser as built is in [docs/architecture.md](docs/architecture.md#the-brows
 - **Bit for bit:** Amazon's kernel built with GCC 4.9.1 and their build strings, to show that
   the booted kernel is theirs but for our changes.
 
+
+## The Kindle basic, 10th generation
+
+A port to a second device, surveyed read-only on 2026-11-12: a Kindle basic 10th generation
+(2019) on firmware 5.18.1.1.1. It's Lab126's "rex" board: an i.MX6SLL, 512 MB, Linux
+4.1.15-lab126 (SMP, device tree), with Amazon's source in `Kindle_src_5.18.1.1.1_4769670023`.
+Its config rebuilds unchanged, and a module built against it loads: no module signing, only
+`MODVERSIONS`.
+
+**The disk.** The eMMC is `mmcblk1`, with a GPT:
+
+| PW3 | KT4 |
+|---|---|
+| p1, the root, ext3 | p8 `system`, ext3; `/sbin/init` is a shell script, as the shim expects |
+| p3, `/var/local` | p9 `cache` |
+| p4, the user store | p10 `userdata`, with an MBR of its own and FAT32 at sector 16 |
+| the waveform: FAT32 at 0x1c41000, no partition | p2 `wfm`, FAT12, the same `waveform_to_use/*.wrf.gz` |
+
+p1 is an Android boot image (kernel, initramfs, device tree) checked by a signed U-Boot, so
+our own kernel comes by kexec, as on the PW3. p3 `keys`, p6 `miscdata` and p7 `snapshot`
+(Lab126's snapshot boot, `falcon`) are left alone.
+
+**The differences:**
+
+- **The board, in code.** The paths and numbers below differ per device. The plan is one
+  description per board, picked by the device tree's `compatible` at boot, so that one source
+  tree and its tests cover both; only the kernel built into main differs between builds.
+- **The panel:** `mxc_epdc_v2_fb`, 600 by 800 at 167 ppi (stride 608). `mxcfb_update_data`
+  is 80 bytes (`dither_mode` and `quant_bit` added, the `hist_*` fields moved to the end), so
+  `MXCFB_SEND_UPDATE` is `0x4050462E`, and the waveform modes are DU 1, GC16 2, GL16 3, A2 6.
+  The layouts and the panel timings need measuring again at the smaller size.
+- **The waveform reader** (`src/sys/waveform.rs`): FAT12 as well as FAT32, from p2.
+- **Touch:** `cyttsp5_mt` (Parade), event2; `gt9xx` is registered too, for other panels.
+- **Power:** a ROHM BD71827 (`bd71827_bat`, `bd71827_ac`, its RTC as rtc0, a power key on
+  event1 as well as the SoC's on event0), the light on `/sys/class/backlight/bl` (0-2399, an
+  LM3695), LEDs `amber` and `green`. Sleep is `mem`. No hall sensor.
+- **Wi-Fi:** a Broadcom 4343W on `bcmdhd`, with cfg80211. Whether it hands EAPOL to our own
+  supplicant and takes keys over nl80211 is the biggest unknown. Its firmware and NVRAM stay
+  on the device, in `/opt/brcm_4343w`.
+- **USB:** the ChipIdea `ci_hdrc` driver in place of `arcotg_udc`, with configfs and
+  FunctionFS available. `src/sys/udc.rs` and the GadgetFS patch were written for arcotg.
+- **Our kernel:** a full build of 4.1.15 for its `Module.symvers` (MODVERSIONS), IPv6, TUN,
+  the gadget changes. kexec has to pass a device tree rather than ATAGs, cope with an SMP
+  kernel on one core, and keep clear of the memory `falcon` reserves at 0x9ffc0000.
+
+**In order:**
+
+1. The board description, with the PW3 as the first board and nothing else changed.
+2. The KT4 board: panel, waveform, touch, power, store. Main without our kernel (`full`), on
+   Amazon's, tried for one boot through the shim, which falls back to Amazon's system until recovery is
+   ported.
+3. Wi-Fi and USB.
+4. Our kernel by kexec, then recovery and its slot.
