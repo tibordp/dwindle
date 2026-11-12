@@ -207,6 +207,14 @@ fn wakeup_count() -> io::Result<String> {
 /// Suspends to RAM until the power button is pressed or, with `wake_after`,
 /// the RTC alarm fires. Returns once the system is running again, with
 /// whether the alarm had fired by then (if not, the button woke us).
+/// The seconds to set the RTC alarm to, to go off no sooner than `after` but for a second:
+/// it counts whole seconds from the one it's in, part of which has gone already, so rounding
+/// down too would make it early by up to two seconds, and the wake asked for would be taken
+/// for a timer's.
+fn alarm_seconds(after: Duration) -> u64 {
+    after.as_secs_f64().ceil().max(1.0) as u64
+}
+
 pub(super) fn suspend(wake_after: Option<Duration>) -> io::Result<bool> {
     static LOCK: Mutex<()> = Mutex::new(());
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -217,7 +225,7 @@ pub(super) fn suspend(wake_after: Option<Duration>) -> io::Result<bool> {
     let count = wakeup_count()?;
     let _ = fs::write(WAKEALARM, "0");
     if let Some(after) = wake_after {
-        fs::write(WAKEALARM, format!("+{}", after.as_secs().max(1)))?;
+        fs::write(WAKEALARM, format!("+{}", alarm_seconds(after)))?;
     }
     if fs::write("/sys/power/wakeup_count", &count).is_err() {
         let _ = fs::write(WAKEALARM, "0");
@@ -228,4 +236,16 @@ pub(super) fn suspend(wake_after: Option<Duration>) -> io::Result<bool> {
     let by_alarm = wake_after.is_some() && read(WAKEALARM.into()).is_ok_and(|s| s.is_empty());
     let _ = fs::write(WAKEALARM, "0");
     result.map(|()| by_alarm)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_alarm_is_never_set_for_less_than_the_time_left() {
+        assert_eq!(alarm_seconds(Duration::from_millis(18_900)), 19);
+        assert_eq!(alarm_seconds(Duration::from_secs(20)), 20);
+        assert_eq!(alarm_seconds(Duration::from_millis(100)), 1);
+    }
 }

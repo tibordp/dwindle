@@ -99,7 +99,7 @@ fn services(runtime: tokio::runtime::Handle) -> Vec<Service> {
         Service::keyed("console", || usb::serial_up().then_some(()), |()| console::serve()),
         Service::keyed("dhcp", net::usb_index, |_| dhcp::server::serve(net::USB_IF)),
         Service::keyed("ssh", ssh::state, |()| ssh::serve(SSH_PORT)),
-        Service::thread("wifi", wifi::run).after("usb"),
+        Service::thread("wifi", wifi::run).after("usb").on_sleep(wifi::Sleep),
         Service::task("wifi-leases", wifi::keep_leases),
         Service::keyed("mdns-usb", || mdns::state(net::USB_IF), |state| mdns::serve(net::USB_IF, state)),
         Service::keyed("mdns-wifi", || mdns::state(wifi::IFNAME), |state| mdns::serve(wifi::IFNAME, state)),

@@ -252,7 +252,7 @@ impl<B: Backend> Controller<B> {
     fn handle(&mut self, msg: Msg) -> bool {
         let now = self.backend.now();
         match msg {
-            Msg::Hold { id, name, needs } => self.core.add_hold(id, HoldEntry { name, needs, since: now, until: None }),
+            Msg::Hold { id, name, needs } => self.core.add_hold(id, HoldEntry { name, needs, since: now, until: None, wake: false }),
             Msg::Needs(id, needs) => self.core.set_needs(id, needs),
             Msg::Limit(id, until) => self.core.limit(id, until),
             Msg::Release(id) => {
@@ -315,7 +315,7 @@ impl<B: Backend> Controller<B> {
             // For a minute unless the timer said otherwise: a wake is one nobody's looking
             // at, and an owner that's stuck mustn't keep it up for good.
             let until = timer.limit.map(|limit| now + limit);
-            self.core.add_hold(id, HoldEntry { name: format!("timer {}", timer.name), needs: Needs::AWAKE, since: now, until });
+            self.core.add_hold(id, HoldEntry { name: format!("timer {}", timer.name), needs: Needs::AWAKE, since: now, until, wake: true });
             Hold::from_parts(id, Needs::AWAKE, self.handle.clone())
         });
         // If the owner went away meanwhile, the hold is dropped and released.

@@ -307,7 +307,10 @@ The rule is that exactly one thread decides. Everything else states its needs.
 - **A hold** says `awake`, `light`, `low_latency` or `critical`, for as long as the value
   lives. `at_most` is a backstop for one that could leak, and `no_limit` takes a limit off
   again. SSH holds the system awake per connection, VNC holds it awake with low latency per
-  client, and a print job holds it up to a limit.
+  client, and a print job holds it up to a limit. In a quiet wake none of these count: only
+  a timer's `Wake` and a critical hold keep it up, as a press of the button or `suspend`
+  would let go of the rest, and a session whose link went with the sleep would otherwise
+  keep every quiet wake up.
 - **A timer** runs on `CLOCK_BOOTTIME`, so suspended time counts, and setting the clock
   doesn't disturb it. A lazy one fires at the next wake. A waking one sets the RTC, with
   `within(slack)` letting several share a wake. It hands its owner a `Wake`, a hold already
@@ -323,9 +326,12 @@ The rule is that exactly one thread decides. Everything else states its needs.
 - **Asking to sleep is answered**: `power::sleep` and `may_sleep` say why not, a critical
   hold or a build that doesn't sleep, and the shell's `suspend` then says the same.
 - **A step** runs before a user-visible sleep and after the full wake that follows, each on
-  its own thread with a 10 s limit. There are three, set by `on_sleep` in the table:
-  the screen, the battery's history and the USB port. They sleep in that order, and wake in
-  reverse.
+  its own thread with a 10 s limit. There are four, set by `on_sleep` in the table: the
+  USB port, Wi-Fi, the battery's history and the screen. They sleep from the last in the
+  table to the first, and wake in reverse. Wi-Fi's does something only on a board whose
+  driver doesn't keep the chip through a suspend (the Kindle basic 10th generation's
+  `bcmdhd`): it leaves the network and unloads the driver, and on waking the radio starts
+  afresh.
 - **The policy**: by default the light dims to a quarter after 5 minutes idle and the system
   sleeps after 10, or never while on USB power, as sleeping drops the link. `/power/*` sets these.
 
@@ -339,18 +345,20 @@ The rule is that exactly one thread decides. Everything else states its needs.
    │                         Asleep::Screen  → the sleep screen, full refresh
    │                         clean up rough regions, wait for the panel, hold it
    │                battery: record the level, and when it fell asleep
+   │                wifi:    on a board whose driver loses the chip asleep, unload it
    │                usb:     on USB power, unload the gadget
    ├─ flush settings, the wakeup_count handshake, set the RTC alarm, write "mem"
    │
    ▼ suspended
    │
-   ├─ the power button ── full wake ── steps wake (usb, battery, screen)
+   ├─ the power button ── full wake ── steps wake (usb, wifi, battery, screen)
    │                                   screen: Phase::Waking, one full refresh
    │
    └─ the alarm ── quiet wake (Awake::Dark): no steps, the light stays off, the panel held
                      due timers fire, lazy ones too, each waking one with its hold
                      an app can get something on the panel with system::show_asleep
-                     back to sleep once nothing holds it, at least 1 s after waking;
+                     back to sleep once nothing but a timer's wake or a critical hold
+                     holds it, at least 1 s after waking;
                      a wake's own hold lets go after a minute unless its timer says otherwise
                      the power button turns this into a full wake
 ```

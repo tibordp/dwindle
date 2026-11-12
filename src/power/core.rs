@@ -8,8 +8,9 @@ use std::time::Duration;
 /// Don't sleep on our own if a wake-up is due sooner than this: resuming
 /// costs more than staying up.
 pub const MIN_SLEEP: Duration = Duration::from_secs(5);
-/// How long a quiet wake stays up when nothing holds it, for lazy timers
-/// that came due and for the work they start to take a hold.
+/// How long a quiet wake stays up when nothing holds it, for lazy timers that came due. Work
+/// a waking timer starts keeps its [`super::Wake`]: in a quiet wake, nothing else holds the
+/// system up but a critical hold.
 pub const DARK_GRACE: Duration = Duration::from_secs(1);
 /// How long the CPU runs at full speed after someone was last here: the
 /// governor takes its time to notice a burst of work, and the screen's
@@ -55,6 +56,9 @@ pub struct HoldEntry {
     pub since: Duration,
     /// Released at this time if still held: a backstop against leaks.
     pub until: Option<Duration>,
+    /// Handed out by a waking timer as it fired, to its owner: the one kind besides a
+    /// critical hold that keeps a quiet wake up.
+    pub wake: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -314,7 +318,12 @@ impl Core {
         self.timers.values().for_each(|t| soon(t.deadline));
         self.holds.values().filter_map(|h| h.until).for_each(&mut soon);
 
-        let held = self.any(|n| n.awake || n.critical);
+        // A quiet wake is for the timers that woke it: only the holds they handed out keep it
+        // up, and critical ones. The rest (a session, a USB mode, a print) are let go of by a
+        // press of the button or `suspend` too, and wait for a full wake; a session that died
+        // with the link while asleep would otherwise keep every quiet wake up.
+        let keeps = |h: &HoldEntry| h.needs.critical || (h.needs.awake && (self.awake == Awake::Full || h.wake));
+        let held = self.holds.values().any(keeps);
         let want_sleep = self.can_sleep
             && !self.any(|n| n.critical)
             && if self.sleep_requested {
@@ -418,7 +427,7 @@ mod tests {
     }
 
     fn hold(name: &str, needs: Needs) -> HoldEntry {
-        HoldEntry { name: name.into(), needs, since: Duration::ZERO, until: None }
+        HoldEntry { name: name.into(), needs, since: Duration::ZERO, until: None, wake: false }
     }
 
     fn timer(deadline: u64, slack: u64, wakes: bool) -> TimerEntry {
@@ -578,7 +587,7 @@ mod tests {
         core.add_timer(1, timer(1000, 0, true));
         assert_eq!(core.slept(s(1000), true), Awake::Dark);
         assert_eq!(core.due(s(1000)).len(), 1);
-        core.add_hold(9, hold("timer t1000", Needs::AWAKE));
+        core.add_hold(9, HoldEntry { wake: true, ..hold("timer t1000", Needs::AWAKE) });
         let plan = core.plan(s(1003));
         assert_eq!((plan.light, plan.sleep), (Light::Off, None));
         core.release(9);
@@ -589,6 +598,26 @@ mod tests {
         core.slept(s(5000), true);
         let plan = core.plan(s(5000));
         assert_eq!((plan.sleep, plan.next), (None, Some(s(5000) + DARK_GRACE)));
+    }
+
+    #[test]
+    fn a_quiet_wake_is_held_up_only_by_its_timers_wakes_and_critical_holds() {
+        let mut core = Core::new(s(0), policy(), true);
+        // An SSH session from before the sleep, say, whose link went with it.
+        core.add_hold(1, hold("ssh", Needs::AWAKE));
+        core.add_timer(2, timer(1000, 0, true));
+        assert_eq!(core.slept(s(1000), true), Awake::Dark);
+        core.due(s(1000));
+        assert_eq!(core.plan(s(1000) + DARK_GRACE).sleep, Some(None), "an ordinary hold doesn't keep it up");
+        core.add_hold(3, HoldEntry { wake: true, ..hold("timer t1000", Needs::AWAKE) });
+        assert_eq!(core.plan(s(1002)).sleep, None, "the timer's wake does");
+        core.release(3);
+        core.add_hold(4, hold("disk image", Needs::CRITICAL));
+        assert_eq!(core.plan(s(1003)).sleep, None, "so does a critical hold");
+        core.release(4);
+        // Awake fully, the ordinary hold counts again.
+        core.button(s(1004));
+        assert_eq!(core.plan(s(5000)).sleep, None);
     }
 
     #[test]

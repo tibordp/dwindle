@@ -124,6 +124,9 @@ pub struct Usb {
 pub struct Wifi {
     /// Driver modules in load order, with their parameters.
     pub modules: &'static [(&'static Module, &'static str)],
+    /// The driver doesn't keep the chip through a suspend, so it's unloaded before one and
+    /// loaded again after: see [`crate::net::wifi::Sleep`].
+    pub off_asleep: bool,
 }
 
 /// The Kindle Paperwhite 3 (7th generation, Wi-Fi), Lab126's "Wario" board, on Amazon's
@@ -170,6 +173,7 @@ pub static PAPERWHITE_3: Board = Board {
             (&modules::CFG80211, ""),
             (&modules::ATH6KL_SDIO, "recovery_enable=1 suspend_mode=1 board_data_file=/opt/ar6k/target/AR6003/hw2.1.1/bin/AR6003_wfo_calfile.bin"),
         ],
+        off_asleep: false,
     },
 };
 
@@ -215,6 +219,9 @@ pub static KINDLE_10: Board = Board {
             &modules::BCMDHD,
             "iface_name=wlan0 firmware_path=/opt/brcm_4343w/wifi/firmware/fw_bcmdhd_sr.bin nvram_path=/opt/brcm_4343w/wifi/nvram/nvram_wfo.txt",
         )],
+        // It resets the chip on every wake, as Lab126 changed it, and its last events as it
+        // stops wake the system again at once.
+        off_asleep: true,
     },
 };
 

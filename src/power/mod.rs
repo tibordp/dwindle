@@ -8,7 +8,9 @@
 //!   ones set the RTC alarm (the controller shares one wake between timers
 //!   that allow some slack), and hand their owner a [`Wake`] that holds the
 //!   system up until it is dropped, or for [`WAKE_LIMIT`] unless the timer
-//!   says otherwise. Lazy ones fire on the next wake.
+//!   says otherwise. Lazy ones fire on the next wake. In a quiet wake, one
+//!   for timers with the screen still asleep, only those wakes keep the
+//!   system up, and critical holds: any other hold waits for a full wake.
 //! - [`Step`]s run once before the user-visible sleep and once at the wake
 //!   after it: the sleep banner, USB. Quiet wakes for timers skip them.
 //! - Touches and the button count as someone being here ([`activity`],

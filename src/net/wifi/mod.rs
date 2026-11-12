@@ -164,6 +164,11 @@ enum Request {
     Link(oneshot::Sender<Option<LinkDetails>>),
     /// A lease for the link `id`, or why there isn't one.
     Lease(u64, io::Result<Lease>),
+    /// The system's about to sleep, on a board whose driver doesn't keep the chip through it:
+    /// leave the network and unload the driver, then say so.
+    Sleep(mpsc::Sender<()>),
+    /// Awake again: load the driver and start afresh.
+    Wake,
 }
 
 fn send(r: Request) -> io::Result<()> {
@@ -382,10 +387,70 @@ pub fn run() -> io::Result<()> {
             let _ = send(Request::Reload);
         })
     });
-    let radio = Radio::start().inspect_err(|e| set_status(Status::Failed(e.to_string())))?;
-    radio.run(&REQUESTS.1.lock().unwrap_or_else(|e| e.into_inner()));
-    Ok(())
+    let requests = REQUESTS.1.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        let radio = Radio::start().inspect_err(|e| set_status(Status::Failed(e.to_string())))?;
+        match radio.run(&requests) {
+            Ended::Woke => log!("wifi: awake; starting the radio again"),
+            Ended::Gone(why) => {
+                set_status(Status::Failed(why.to_string()));
+                return Err(why);
+            }
+        }
+    }
 }
+
+/// How [`Radio::run`] ended.
+enum Ended {
+    /// Its interface went away, or came back as another, by itself.
+    Gone(io::Error),
+    /// It slept with the driver unloaded, and the system's awake again.
+    Woke,
+}
+
+/// The step that takes Wi-Fi down for a sleep and brings it back, on a board whose driver
+/// doesn't keep the chip through one ([`crate::board::Wifi::off_asleep`]): on the Kindle basic
+/// 10th generation, bcmdhd resets the chip on every wake, and its last events would wake the
+/// system as it went to sleep.
+#[derive(Default)]
+pub struct Sleep;
+
+impl power::Step for Sleep {
+    fn sleep(&self) {
+        let wifi = &crate::board::get().wifi;
+        if !wifi.off_asleep {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let told = send(Request::Sleep(tx)).is_ok() && rx.recv_timeout(Duration::from_secs(5)).is_ok();
+        if !told {
+            // The radio isn't running: the driver goes all the same.
+            unload_driver();
+        }
+    }
+
+    fn wake(&self) {
+        if crate::board::get().wifi.off_asleep {
+            let _ = REQUESTS.0.send(Request::Wake);
+        }
+    }
+}
+
+/// Unloads the board's Wi-Fi driver, last loaded first.
+fn unload_driver() {
+    for (module, _) in crate::board::get().wifi.modules.iter().rev() {
+        if let Err(e) = modules::unload(module) {
+            log!("wifi: unloading {}: {e}", module.name);
+        }
+    }
+}
+
+/// The last link's number, across the radio starting again, so that a lease for a link before
+/// can't be taken for one after.
+static LINKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How often the radio checks that its interface is the one it opened.
+const CHECK_INTERFACE: Duration = Duration::from_secs(2);
 
 /// EAPOL frames to and from the AP, as Ethernet payloads.
 struct Eapol {
@@ -567,7 +632,7 @@ impl Radio {
             phase: Phase::Idle,
             scanning: false,
             scan_waiters: Vec::new(),
-            link: 0,
+            link: LINKS.load(std::sync::atomic::Ordering::SeqCst),
             backoff: MIN_BACKOFF,
             last_ip: None,
             ipv6: None,
@@ -575,8 +640,12 @@ impl Radio {
         })
     }
 
-    fn run(mut self, requests: &Receiver<Request>) {
+    /// Runs until the interface goes away, or comes back as another: bcmdhd, on the Kindle
+    /// basic 10th generation, probes its chip afresh on every wake, and the interface that
+    /// comes of it is a new one. Returns why, for the thread to start the radio again.
+    fn run(mut self, requests: &Receiver<Request>) -> Ended {
         self.networks = networks();
+        let mut checked = Instant::now();
         self.turn(settings::get(&keys::WIFI_ENABLED));
         if self.enabled {
             if !self.networks.is_empty() {
@@ -586,9 +655,22 @@ impl Radio {
         }
         loop {
             while let Ok(r) = requests.try_recv() {
+                if let Request::Sleep(done) = r {
+                    return self.sleep(requests, done);
+                }
                 self.request(r);
             }
             self.tick();
+            if checked.elapsed() >= CHECK_INTERFACE {
+                checked = Instant::now();
+                let now = unsafe { libc::if_nametoindex(c"wlan0".as_ptr()) };
+                if now != self.ifindex {
+                    let why = if now == 0 { format!("{IFNAME} went away") } else { format!("{IFNAME} came back as another interface") };
+                    log!("wifi: {why}; starting the radio again");
+                    self.link_down();
+                    return Ended::Gone(io::Error::new(io::ErrorKind::NotFound, why));
+                }
+            }
             let mut fds = [
                 libc::pollfd { fd: self.events.fd(), events: libc::POLLIN, revents: 0 },
                 libc::pollfd { fd: self.eapol.fd, events: libc::POLLIN, revents: 0 },
@@ -641,6 +723,11 @@ impl Radio {
                 self.search();
             }
             Request::Reload => self.reload(),
+            // Taken by the loop, before it gets here; and a wake that finds it awake.
+            Request::Sleep(done) => {
+                let _ = done.send(());
+            }
+            Request::Wake => {}
             Request::Lease(id, lease) if id == self.link => self.leased(lease),
             Request::Lease(..) => {}
             Request::Link(tx) => {
@@ -696,6 +783,36 @@ impl Radio {
         self.nl.trigger_scan(self.ifindex, ssids)?;
         self.scanning = true;
         Ok(())
+    }
+
+    /// Leaves the network and unloads the driver for a sleep, says so with `done`, and waits
+    /// for the wake, answering the requests it can meanwhile.
+    fn sleep(mut self, requests: &Receiver<Request>, done: mpsc::Sender<()>) -> Ended {
+        log!("wifi: off for the sleep");
+        self.drop_link();
+        self.link_down();
+        set_status(Status::Off);
+        drop(self);
+        unload_driver();
+        let _ = done.send(());
+        loop {
+            match requests.recv() {
+                Ok(Request::Wake) | Err(_) => return Ended::Woke,
+                Ok(Request::Scan(tx)) => {
+                    let _ = tx.send(Err(io::Error::other("asleep")));
+                }
+                Ok(Request::Info(tx)) => {
+                    let _ = tx.send("asleep\n".into());
+                }
+                Ok(Request::Link(tx)) => {
+                    let _ = tx.send(None);
+                }
+                Ok(Request::Sleep(done)) => {
+                    let _ = done.send(());
+                }
+                Ok(Request::Join(_) | Request::Reload | Request::Lease(..)) => {}
+            }
+        }
     }
 
     /// Takes in a change to the remembered networks: leaves the one joined
@@ -1020,7 +1137,7 @@ impl Radio {
         if new_link {
             log!("wifi: {how}; asking for an address");
             self.power_save = None;
-            self.link += 1;
+            self.link = LINKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             let ssid = self.current.as_ref().map(|n| n.ssid.clone()).unwrap_or_default();
             LINK.send_replace(Some(Link { id: self.link, mac: self.mac, previous: self.last_ip, ssid }));
         } else {
