@@ -187,8 +187,6 @@ our own kernel comes by kexec, as on the PW3. p3 `keys`, p6 `miscdata` and p7 `s
    `MODULE_FORCE_LOAD` allows, after p2 is mounted read-only at `/mnt/wfm` for its waveform.
 3. **kexec:** works by hand, with `kexec PATH`: dwindle comes up on our kernel with the panel,
    touch and Wi-Fi (see `modules/README.md`).
-4. **Bring-up on it:** USB through configfs, and the modules for our kernel installed. Sleep:
-   on our kernel, a sleep never wakes. Going through it with `pm_test=core` works, devices and
-   all, so it's the SoC's low-power state or the way back from it, through the boot ROM.
+4. **Bring-up on it:** USB through configfs, and the modules for our kernel installed.
 5. **In main:** the kernel bundled per board, booted into at boot.
 6. Then recovery on the KT4, its slot, and stock removed, which frees the root's space.
