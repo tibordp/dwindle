@@ -53,11 +53,25 @@ pub struct WaveformArea {
 /// The E Ink panel.
 pub struct Panel {
     pub framebuffer: &'static str,
+    /// Amazon's driver, where it can't be built from their source: see [`AmazonsPanel`].
+    pub amazons_driver: Option<AmazonsPanel>,
     /// Its width in pixels, upright: things are laid out for 1072 and scaled to this.
     pub width: i32,
     pub driver: crate::ui::display::Driver,
     /// The panel's and touchscreen's modules, in load order.
     pub modules: &'static [&'static Module],
+}
+
+/// Amazon's panel driver, loaded into a kernel of ours from the initramfs in the boot image,
+/// as Amazon's source can't build it. Their own kernel has it loaded by their initramfs.
+pub struct AmazonsPanel {
+    /// The partition with the boot image.
+    pub boot_image: &'static str,
+    /// The module, in the initramfs.
+    pub module: &'static str,
+    /// Where the driver reads the waveform from, as `waveform_to_use/<name>`: the waveform's
+    /// partition is mounted there, read-only.
+    pub waveform_at: &'static str,
 }
 
 pub struct Touch {
@@ -151,6 +165,7 @@ pub static PAPERWHITE_3: Board = Board {
     waveform: WaveformArea { device: "/dev/mmcblk0", start: 0x1c4_1000, end: 0x200_0000 },
     panel: Panel {
         framebuffer: "/dev/fb0",
+        amazons_driver: None,
         width: 1072,
         driver: crate::ui::display::Driver::Wario,
         // Amazon's eink module is loaded only on their kernel, as ours has no use for it.
@@ -205,6 +220,11 @@ pub static KINDLE_10: Board = Board {
     waveform: WaveformArea { device: "/dev/mmcblk1p2", start: 0, end: 0x40_0000 },
     panel: Panel {
         framebuffer: "/dev/fb0",
+        amazons_driver: Some(AmazonsPanel {
+            boot_image: "/dev/mmcblk1p1",
+            module: "lib/modules/4.1.15-lab126/kernel/drivers/video/fbdev/mxc/mxc_epdc_v2_fb.ko",
+            waveform_at: "/mnt/wfm",
+        }),
         width: 600,
         driver: crate::ui::display::Driver::Rex,
         // The panel's driver is loaded already, by Amazon's initramfs.

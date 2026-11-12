@@ -1,5 +1,6 @@
 //! Thin wrappers over the syscalls an init needs.
 
+pub mod bootimage;
 pub mod clock;
 pub mod control;
 pub mod devices;
@@ -96,6 +97,31 @@ pub fn load_module(path: &Path, params: &str) -> io::Result<()> {
 pub fn load_module_image(image: &[u8], params: &str) -> io::Result<()> {
     let params = cstr(params);
     let ret = unsafe { libc::syscall(libc::SYS_init_module, image.as_ptr(), image.len(), params.as_ptr()) };
+    if ret == 0 {
+        return Ok(());
+    }
+    match io::Error::last_os_error() {
+        e if e.raw_os_error() == Some(libc::EEXIST) => Ok(()),
+        e => Err(e),
+    }
+}
+
+/// Loads a kernel module from an image in memory with its version checks waived: its vermagic
+/// and the CRCs of the symbols it imports aren't compared with the kernel's. Only for a module
+/// that can't be built for the kernel, and whose build checks it would see the same kernel
+/// anyway: Amazon's panel driver on the Kindle basic 10th generation, whose kernel has
+/// `CONFIG_MODULE_FORCE_LOAD` for it (`modules/README.md`). It being there already is fine.
+pub fn load_module_image_unchecked(image: &[u8], params: &str) -> io::Result<()> {
+    /// `MODULE_INIT_IGNORE_MODVERSIONS | MODULE_INIT_IGNORE_VERMAGIC`.
+    const IGNORE_VERSIONS: libc::c_long = 1 | 2;
+    let fd = unsafe { libc::memfd_create(c"module".as_ptr(), libc::MFD_CLOEXEC) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let file = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
+    std::io::Write::write_all(&mut &file, image)?;
+    let params = cstr(params);
+    let ret = unsafe { libc::syscall(libc::SYS_finit_module, libc::c_long::from(fd), params.as_ptr(), IGNORE_VERSIONS) };
     if ret == 0 {
         return Ok(());
     }

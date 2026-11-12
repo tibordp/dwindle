@@ -131,6 +131,12 @@ fn services(runtime: tokio::runtime::Handle) -> Vec<Service> {
 fn bring_up_panel() -> io::Result<()> {
     let amazons = modules::Kernel::running() == modules::Kernel::Amazons;
     let panel = &board::get().panel;
+    if let Some(driver) = &panel.amazons_driver
+        && !amazons
+        && let Err(e) = load_amazons_panel_driver(driver)
+    {
+        log!("panel: Amazon's driver: {e}");
+    }
     for module in panel.modules {
         if module.name == modules::EINK.name && !amazons {
             continue;
@@ -160,6 +166,25 @@ fn bring_up_panel() -> io::Result<()> {
         std::thread::sleep(Duration::from_millis(100));
     }
     Err(io::Error::other(format!("{} did not appear within 30s", panel.framebuffer)))
+}
+
+/// Amazon's panel driver, into a kernel of ours, which can't build it: from the initramfs in
+/// the boot image, with its version checks waived (`modules/README.md` says why that's safe),
+/// and the waveform's partition mounted read-only where it reads the waveform from.
+fn load_amazons_panel_driver(driver: &board::AmazonsPanel) -> io::Result<()> {
+    let (name, _) = sys::waveform::read()?;
+    let partition = board::get().waveform.device;
+    match sys::mount(partition, driver.waveform_at, "vfat", libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC, None) {
+        Ok(()) => {}
+        Err(e) if e.raw_os_error() == Some(libc::EBUSY) => {}
+        Err(e) => return Err(io::Error::new(e.kind(), format!("mounting {partition} at {}: {e}", driver.waveform_at))),
+    }
+    let ramdisk = sys::bootimage::ramdisk(driver.boot_image)?;
+    let module = sys::bootimage::file(&ramdisk, driver.module)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no {} in {}'s initramfs", driver.module, driver.boot_image)))?;
+    sys::load_module_image_unchecked(module, &format!("waveform={name}"))?;
+    log!("panel: Amazon's driver loaded, {} bytes, with the waveform {name}", module.len());
+    Ok(())
 }
 
 /// The mounts, kernel settings and device nodes everything else takes for granted.
