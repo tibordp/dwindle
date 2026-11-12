@@ -171,8 +171,6 @@ our own kernel comes by kexec, as on the PW3. p3 `keys`, p6 `miscdata` and p7 `s
 - **The screen's size:** scaled in the toolkit (`docs/ui.md`, "Panels of other sizes"). Still to
   look at on the panel itself: the games' pixel-exact boards, the dots of `fill_dots`, and
   whether text wants hinting at 167 ppi.
-- **Wi-Fi:** `bcmdhd` works on Amazon's kernel, joined to an open network. A WPA2 network,
-  through our own handshake, hasn't been tried on it yet.
 - **USB:** the ChipIdea `ci_hdrc` driver in place of `arcotg_udc`, with configfs and
   FunctionFS available. `src/sys/udc.rs` and the GadgetFS patch were written for arcotg.
 - **Our kernel:** a full build of 4.1.15 for its `Module.symvers` (MODVERSIONS), IPv6, TUN,
