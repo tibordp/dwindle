@@ -109,7 +109,7 @@ impl<M: 'static> Widget<M> for Code {
         c.constrain(Size::new(c.max.w, c.max.w))
     }
 
-    fn paint(&self, tree: &Tree, cx: &mut PaintCx, p: &mut Painter) {
+    fn paint(&self, tree: &Tree, _: &mut PaintCx, p: &mut Painter) {
         // A whole number of pixels per module, for crisp edges.
         let scale = tree.size.w / (self.side + 2 * QUIET);
         let origin = (tree.size.w - scale * self.side) / 2;
@@ -119,11 +119,6 @@ impl<M: 'static> Widget<M> for Code {
                     p.fill_rect(Rect::new(origin + x * scale, origin + y * scale, scale, scale), theme::INK);
                 }
             }
-        }
-        // Black on white in dark mode too, quiet zone and all: not every scanner reads a code
-        // the other way round.
-        if cx.inverted {
-            p.invert_rect(Rect::new(0, 0, tree.size.w, tree.size.h));
         }
     }
 }

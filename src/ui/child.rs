@@ -60,8 +60,6 @@ enum ToApp {
     Pasted(NodeId, String),
     /// The pixels last presented have been taken.
     Taken,
-    /// The screen is inverted for dark mode, or not.
-    Inverted(bool),
 }
 
 /// Messages from an app.
@@ -280,7 +278,6 @@ async fn run_tree(root: Element<Request>, socket: UnixStream, buffer: Buffer) {
                 Ok(ToApp::Phase(phase)) => Input::Phase(phase),
                 Ok(ToApp::Pasted(node, text)) => Input::Pasted(node, text),
                 Ok(ToApp::Taken) => Input::Taken,
-                Ok(ToApp::Inverted(on)) => Input::Inverted(on),
                 // Closing the input ends the tree.
                 Err(_) => return,
             };
@@ -519,7 +516,6 @@ fn input_to_message(input: Input<Request>) -> Option<ToApp> {
         Input::Insets(covered) => Some(ToApp::Insets(covered)),
         Input::Phase(phase) => Some(ToApp::Phase(phase)),
         Input::Pasted(node, text) => Some(ToApp::Pasted(node, text)),
-        Input::Inverted(on) => Some(ToApp::Inverted(on)),
         Input::Root(_) | Input::Taken => None,
     }
 }

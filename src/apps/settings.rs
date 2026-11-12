@@ -261,7 +261,6 @@ enum Msg {
     Forget(String),
     Dismiss,
     Light(u32),
-    Dark(bool),
     SetTimeout(Timeout, Option<u64>),
     #[cfg(feature = "timezones")]
     SetZone(String),
@@ -396,9 +395,6 @@ impl Component for Settings {
             }
             Msg::Dismiss => s.asking = None,
             Msg::Light(step) => power::set_light(level_of(step, backlight::max().unwrap_or(4095))),
-            Msg::Dark(on) => {
-                settings::set(&keys::DARK, on);
-            }
             Msg::SetTimeout(which, seconds) => {
                 settings::set(which.key(), seconds.map(Duration::from_secs));
                 s.stack.pop();
@@ -632,7 +628,7 @@ fn root_page() -> Element<Msg> {
     let signal = Icon::Wifi { on: status != wifi::Status::Off, connected: matches!(status, wifi::Status::Connected { .. }) };
     rows([
         entry(signal, "Wi-Fi", status.to_string(), Page::Wifi),
-        entry(Icon::Sun, "Display & power", "brightness, dark mode, dimming, sleeping".to_owned(), Page::Power),
+        entry(Icon::Sun, "Display & power", "brightness, dimming, sleeping".to_owned(), Page::Power),
         entry(Icon::Clock, "Time", clock::format_local(clock::now()), Page::Time),
         entry(Icon::Tablet, "Device", net::hostname(), Page::Device),
         entry(Icon::Usb, "USB", usb_title(usb::active()).to_owned(), Page::Usb),
@@ -1048,14 +1044,7 @@ fn power_page() -> Element<Msg> {
     if cfg!(feature = "sleep") {
         items.extend([timeout(Timeout::Sleep), timeout(Timeout::UsbSleep)]);
     }
-    column([
-        text("Brightness").into(),
-        slider(step, LIGHT_STEPS).on_change(Msg::Light).into(),
-        checkbox("Dark mode", settings::get(&keys::DARK)).on_toggle(Msg::Dark).into(),
-        expand(rows(items)).into(),
-    ])
-    .spacing(theme::SPACE_M)
-    .into()
+    column([text("Brightness").into(), slider(step, LIGHT_STEPS).on_change(Msg::Light).into(), expand(rows(items)).into()]).spacing(theme::SPACE_M).into()
 }
 
 fn timeout_page(which: Timeout) -> Element<Msg> {

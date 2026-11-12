@@ -245,19 +245,6 @@ their last picture to stay up, through suspend too.
   holding it for a second offers the power menu, over whatever is on screen.
   Held for very long, the hardware resets the device, however stuck it is.
 
-### Dark mode
-
-Settings' Display & power page has a Dark mode checkbox, `/display/dark` in the settings.
-With it on, the compositor inverts the screen on its way to the panel, so every app, the
-keyboard and the sheet are white on black with nothing of their own to change, and the
-switch is one flash of the whole screen. Pictures stay as they are: every tree is told the
-screen is inverted (`Input::Inverted`, through an app's socket for an app in a process of
-its own), and `PaintCx::inverted` says so while painting, so the image view and the picture
-widget invert their own pixels, which the compositor's inversion turns back. QR code does the
-same with its code and the margin round it, as not every scanner reads a code the other way
-round. Sketch's drawings, Paper's pages and the games' boards are inverted with the rest.
-The screen's mirror, VNC and `screen dump` show the screen as the panel does.
-
 ### Kiosk mode
 
 `kiosk APP` in the shell keeps one app in front until the next boot, or until `kiosk off`; only

@@ -477,18 +477,6 @@ enum Msg {
     Ended { layer: LayerId, why: String, started: bool },
     /// Kiosk mode: its state, after `Some` sets it, to an app or off.
     Kiosk(Option<Option<String>>, Reply<Option<&'static str>>),
-    /// Dark mode on or off, as the setting says.
-    Dark(bool),
-}
-
-/// Dark mode is on: the compositor inverts the screen, and every tree is told so.
-static DARK: AtomicBool = AtomicBool::new(false);
-
-/// Tells a tree just started that the screen is inverted, if it is.
-fn tell_if_dark<O>(input: &tmpsc::UnboundedSender<Input<O>>) {
-    if DARK.load(Ordering::SeqCst) {
-        let _ = input.send(Input::Inverted(true));
-    }
 }
 
 /// One app kept in front for the rest of this boot, with no way to another from the screen, and
@@ -542,9 +530,6 @@ enum Input<O: 'static> {
     /// The last frame presented has been taken, for an app in a process of its own.
     #[cfg_attr(not(feature = "apps"), allow(dead_code))]
     Taken,
-    /// The screen is inverted for dark mode, or not: a picture inverts itself to come out as
-    /// it is.
-    Inverted(bool),
 }
 
 /// A tree's link to its host. Each of these says whether anyone's still
@@ -683,10 +668,6 @@ fn take<O: 'static>(ui: &mut Ui<O>, link: &mut impl Link<O>, input: Input<O>, sh
             ui.set_insets(covered);
             return true;
         }
-        Input::Inverted(on) => {
-            ui.set_inverted(on);
-            return true;
-        }
         Input::Root(root) => {
             ui.set_root(root);
             return true;
@@ -768,7 +749,6 @@ impl Overlay {
         };
         let (id, surface) = c.add_layer(area, 60);
         let (input, rx) = tmpsc::unbounded_channel();
-        tell_if_dark(&input);
         run_here(runtime, who, (layer.root)(0, &[]), surface, rx, false, tx.clone(), |r| Some(Msg::System(r)));
         Overlay { id, input, root: layer.root, place: layer.place, opened: 0 }
     }
@@ -850,20 +830,14 @@ pub fn run(fb_path: &str, touch_path: &'static str, shell: Shell, runtime: tokio
     let (tx, rx) = mpsc::channel();
     spawn_touch(touch_path, w as u32, h as u32, tx.clone());
     let _ = TX.set(tx.clone());
-    DARK.store(crate::settings::get(&crate::settings::keys::DARK), Ordering::SeqCst);
-    crate::settings::watch("/display", || {
-        let _ = send(Msg::Dark(crate::settings::get(&crate::settings::keys::DARK)));
-    });
 
     let outbox = SharedOutbox::default();
     let panel = outbox.clone();
     std::thread::Builder::new().name("panel".into()).spawn(move || panel_thread(fb, panel)).expect("spawn panel");
     let mut c = Compositor::new(Epdc { screen: Surface::new(w, h, 255), outbox, mirror: Weak::new() });
-    c.set_inverted(DARK.load(Ordering::SeqCst));
     let area = Rect::new(0, h - keyboard::HEIGHT, w, keyboard::HEIGHT);
     let (id, surface) = c.add_layer(area, 50);
     let (input, keys) = tmpsc::unbounded_channel();
-    tell_if_dark(&input);
     run_here(&runtime, Who::Keyboard, keyboard::keyboard(Purpose::Text), surface, keys, false, tx.clone(), |t| Some(Msg::Typed(t)));
     let keyboard = Keyboard { id, area, input, purpose: None };
     let sheet = Overlay::start(&mut c, &runtime, Who::Sheet, shell.sheet, &tx);
@@ -1072,16 +1046,6 @@ impl Host {
                 self.going_down(exit, now);
                 let _ = done.send(());
             }
-            Msg::Dark(on) => {
-                if DARK.swap(on, Ordering::SeqCst) != on {
-                    log!("ui: dark mode {}", if on { "on" } else { "off" });
-                    self.c.set_inverted(on);
-                    let _ = self.keyboard.input.send(Input::Inverted(on));
-                    for tree in [&self.sheet.input, &self.power.input].into_iter().chain(self.choosing.as_ref().map(|c| &c.input)).chain(self.apps.iter().filter_map(|s| s.layer.as_ref().map(|l| &l.input))) {
-                        let _ = tree.send(Input::Inverted(on));
-                    }
-                }
-            }
             Msg::Resume => {
                 if let Some((reply, _)) = self.showing_asleep.take() {
                     let _ = reply.send(Ok(()));
@@ -1132,7 +1096,6 @@ impl Host {
         let screen = self.c.screen();
         let (id, surface) = self.c.add_layer(screen, 0);
         let (input, rx) = tmpsc::unbounded_channel();
-        tell_if_dark(&input);
         let kiosk = self.kiosk.as_ref().is_some_and(|k| k.app == self.front);
         let slot = &mut self.apps[self.front];
         run_here(&self.runtime, Who::App(id), (self.stopped)(slot.app.label, not_started, kiosk), surface, rx, true, self.tx.clone(), |r| Some(Msg::System(r)));
@@ -1439,7 +1402,6 @@ impl Host {
                 let screen = self.c.screen();
                 let (id, surface) = self.c.add_layer(Rect::new((screen.w - w) / 2, (screen.h - h) / 2, w, h), 70);
                 let (input, rx) = tmpsc::unbounded_channel();
-                tell_if_dark(&input);
                 run_here(&self.runtime, Who::App(id), (self.chooser.root)(&name, &labels), surface, rx, true, self.tx.clone(), |r| Some(Msg::System(r)));
                 self.c.set_visible(id, true, Kind::Content);
                 self.c.wait_for(&[id], now);
@@ -1537,7 +1499,6 @@ impl Host {
             None => {
                 let (id, surface) = if slot.app.landscape { self.c.add_landscape_layer(0) } else { self.c.add_layer(screen, 0) };
                 let (input, rx) = tmpsc::unbounded_channel();
-                tell_if_dark(&input);
                 let pid = Arc::<AtomicU32>::default();
                 #[cfg(feature = "apps")]
                 if slot.app.process {

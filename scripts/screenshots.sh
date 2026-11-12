@@ -1,14 +1,14 @@
 #!/bin/sh
 # Takes the screenshots in site/screenshots/ from a running Dwindle, over SSH: the home screen,
-# the Games folder, the system sheet, each game part played, Notes, the calendar, Settings,
-# and some of them in dark mode. Run it again after changing the UI.
+# the Games folder, the system sheet, each game part played, Notes, the calendar and
+# Settings. Run it again after changing the UI.
 #
 #   scripts/screenshots.sh            from dwindle.local
 #   DWINDLE_HOST=HOST scripts/screenshots.sh
 #
 # The games start from the saves in scripts/screenshots/, put in place over SFTP, and Notes
 # shows only the note there. The Dwindle's own saves are copied first and put back at the
-# end, its own notes are set aside and put back, and the dark mode setting is put back too.
+# end, and its own notes are set aside and put back.
 # Taps go where this version's layout puts things. It needs your key in the Dwindle's
 # authorized_keys, and ImageMagick's magick.
 set -eu
@@ -46,9 +46,7 @@ for app in chess 2048 minesweeper sudoku; do
         echo "$file" >> "$tmp/own"
     fi
 done
-dark=$(d settings /display/dark | sed -n '1s/.*= //p')
 restore() {
-    d settings /display/dark "$dark" >/dev/null
     while read -r file; do
         app=$(basename "$file" .json)
         put "$tmp/own-$app.json" "$file"
@@ -65,7 +63,6 @@ restore() {
 }
 trap restore EXIT
 
-d settings /display/dark false >/dev/null
 open launcher
 for app in chess 2048 minesweeper sudoku; do
     put "$FIXTURES/$app.json" "/var/local/apps/$app/$app.json"
@@ -119,10 +116,3 @@ d screen sheet >/dev/null
 
 open settings
 shot settings 4
-
-# Dark mode.
-d settings /display/dark true >/dev/null
-open launcher
-shot home-dark 5
-open chess
-shot chess-dark 4

@@ -4,7 +4,7 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use crate::geom::{Point, Rect};
+use crate::geom::Point;
 use crate::surface::{Painter, Surface};
 use crate::widget::{Constraints, LayoutCx, PaintCx, Size, Tree, Widget};
 
@@ -71,15 +71,10 @@ impl<M: 'static> Widget<M> for ImageView {
         c.constrain(shown)
     }
 
-    fn paint(&self, tree: &Tree, cx: &mut PaintCx, p: &mut Painter) {
+    fn paint(&self, tree: &Tree, _: &mut PaintCx, p: &mut Painter) {
         let sampled: &Sampled = tree.state();
         let surface = sampled.surface.as_ref().unwrap_or(&self.surface);
-        let at = Point::new((tree.size.w - surface.width).max(0) / 2, (tree.size.h - surface.height).max(0) / 2);
-        p.image(surface, at);
-        // A photo stays a photo in dark mode.
-        if cx.inverted {
-            p.invert_rect(Rect::new(at.x, at.y, surface.width, surface.height));
-        }
+        p.image(surface, Point::new((tree.size.w - surface.width).max(0) / 2, (tree.size.h - surface.height).max(0) / 2));
     }
 }
 

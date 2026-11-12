@@ -28,10 +28,6 @@
         --line: #fff;
         --rule: #444;
     }
-    /* The screenshots go dark the way a Dwindle does: inverted. */
-    .screen img:not(.dark) {
-        filter: invert(1);
-    }
 }
 
 * {

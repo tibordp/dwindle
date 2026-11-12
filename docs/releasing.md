@@ -67,5 +67,5 @@ release's binaries rather than building them; README.md has the rest.
 changes on main. Its fonts are the ones dwindle draws with. `scripts/screenshots.sh` takes the
 screenshots in `site/screenshots/` from a running Dwindle over SSH (`DWINDLE_HOST`, by default
 `dwindle.local`): it starts the games from the saves in `scripts/screenshots/`, taps where the
-current layout puts things, and puts back the Dwindle's own saves, notes and dark mode setting
+current layout puts things, and puts back the Dwindle's own saves and notes
 afterwards. Run it again after a change to the UI, and commit the new pictures.
