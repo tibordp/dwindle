@@ -52,7 +52,7 @@ tz-rs = { version = "0.7", optional = true }
 [features]
 default = ["full", "kernel"]
 # Every facility but our kernel: the set that builds, and runs in tests, with no kernel built.
-full = ["apps", "chroots", "kexec", "persistence", "resolver", "sleep", "timezones"]
+full = ["apps", "bluetooth", "chroots", "kexec", "persistence", "resolver", "sleep", "timezones"]
 # Everything kept on /var/local: settings, log files, the entropy seed, the SSH
 # host key, authorized_keys and the SSH password.
 persistence = ["dep:argon2", "dep:base64ct"]
@@ -73,6 +73,8 @@ kernel = ["kexec"]
 # Linux userlands to run programs in, each an image in a mount namespace and a cgroup of
 # its own: docs/architecture.md. They need our kernel.
 chroots = ["apps", "persistence", "dep:dwindle-ext3", "dep:tar"]
+# Bluetooth, on a board with a controller: brought up and given to the kernel's stack.
+bluetooth = []
 # Suspending, whether asked for or when idle.
 sleep = []
 # Showing local time, with the tz database built in. Without it, everything's UTC.

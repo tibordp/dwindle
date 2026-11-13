@@ -31,6 +31,8 @@ pub mod admin;
 #[cfg(feature = "apps")]
 pub mod api;
 pub mod board;
+#[cfg(feature = "bluetooth")]
+pub mod bluetooth;
 pub mod apps;
 pub mod changes;
 #[cfg(feature = "chroots")]

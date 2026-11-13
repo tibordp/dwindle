@@ -246,16 +246,16 @@ impl Type for Option<Duration> {
     }
 }
 
-/// 32 bytes as 64 hex digits, or `nothing`.
-impl Type for Option<[u8; 32]> {
+/// N bytes as 2N hex digits, or `nothing`.
+impl<const N: usize> Type for Option<[u8; N]> {
     fn parse(text: &str) -> Result<Self, String> {
         if text == "nothing" {
             return Ok(None);
         }
-        let bytes: Option<Vec<u8>> = (text.len() == 64)
-            .then(|| (0..64).step_by(2).map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok()).collect())
+        let bytes: Option<Vec<u8>> = (text.len() == 2 * N)
+            .then(|| (0..2 * N).step_by(2).map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok()).collect())
             .flatten();
-        bytes.map(|b| Some(b.try_into().unwrap())).ok_or_else(|| "not 64 hex digits".into())
+        bytes.map(|b| Some(b.try_into().unwrap())).ok_or_else(|| format!("not {} hex digits", 2 * N))
     }
 
     fn format(&self) -> String {

@@ -124,6 +124,14 @@ pub const CHROOT_MOUNT_TARGET: Key<Text> =
 #[cfg(feature = "chroots")]
 pub const CHROOT_MOUNT_READONLY: Key<bool> = Key::new("/chroots/*/mounts/*/readonly", false, "whether the mount is read-only");
 
+#[cfg(feature = "bluetooth")]
+pub const BLUETOOTH_KEY: Key<Option<[u8; 16]>> =
+    Key::new("/bluetooth/devices/*/key", None, "link key from pairing with the device; set by `bluetooth pair`").secret();
+#[cfg(feature = "bluetooth")]
+pub const BLUETOOTH_KEY_TYPE: Key<u32> = Key::new("/bluetooth/devices/*/key-type", 0, "the link key's type, as the controller gave it");
+#[cfg(feature = "bluetooth")]
+pub const BLUETOOTH_NAME: Key<Text> = Key::new("/bluetooth/devices/*/name", Text(Cow::Borrowed("")), "the device's name, as it gave it when paired");
+
 pub(super) static ALL: &[&dyn Entry] = &[
     #[cfg(feature = "chroots")]
     &CHROOT_IMAGE,
@@ -158,6 +166,12 @@ pub(super) static ALL: &[&dyn Entry] = &[
     &WIFI_ROUTER,
     &WIFI_ADDRESS6,
     &WIFI_ROUTER6,
+    #[cfg(feature = "bluetooth")]
+    &BLUETOOTH_KEY,
+    #[cfg(feature = "bluetooth")]
+    &BLUETOOTH_KEY_TYPE,
+    #[cfg(feature = "bluetooth")]
+    &BLUETOOTH_NAME,
     #[cfg(feature = "apps")]
     &WEATHER_PLACE,
     #[cfg(feature = "apps")]

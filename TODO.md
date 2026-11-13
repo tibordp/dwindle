@@ -140,14 +140,28 @@ Bluetooth and no sound card; the Paperwhite 3 has neither.
 **Bluetooth**, all in PID 1 above the kernel, as Wi-Fi is: our kernel has the core, Classic and
 LE, L2CAP and the UART transport; A2DP has never been the kernel's anywhere. In order:
 
-1. **The controller:** the Broadcom 4343W powered, its firmware
-   (`/opt/brcm_4343w/bluetooth/firmware/*.hcd`) loaded over the UART, the baud rate raised, and
-   the kernel's HCI line discipline attached, for `hci0`.
-2. **Pairing**, through the kernel's management socket: finding headphones and pairing
-   (usually with no PIN), with the link keys in `/var/local`, and a Bluetooth page in Settings.
-3. **SDP:** a small server with the source's record, which some headphones look up first.
-4. **A2DP source:** AVDTP's signalling, an SBC encoder of our own (there's no pure-Rust one),
-   and RTP packets paced to the stream.
+1. ~~**The controller**~~, done 2026-11-13: `bluetooth on` in the shell, `hci0` at 3 Mbaud,
+   off for each suspend (docs/architecture.md, Networking). Learned, and still open:
+   - The bus's low frequency slows commands about 3.3 times and loses nothing, but A2DP's data
+     doesn't keep up at it: a playing stream holds the CPU fast, which holds the bus high
+     (docs/architecture.md).
+   - Lab126's sleep protocol (`/proc/bluetooth/sleep/proto`) can't be used as it is: while it
+     counts the controller as asleep, it turns the UART's flow control off, which stops the
+     controller sending until its HOST_WAKE line rises, and that only rises with the
+     controller's own sleep mode on (Broadcom's 0xFC27). That sleep mode in turn needs
+     BT_WAKE raised before every send, which stock's own stack did and the kernel's line
+     discipline doesn't. So while Bluetooth is on, the controller never sleeps.
+   - Waking the system from Bluetooth, for a page-turning remote, say, would need the
+     controller kept on through a suspend, with HOST_WAKE as a wake source.
+2. ~~**Pairing**~~, done 2026-11-13 in the shell (`bluetooth scan`, `pair`, `forget`), tried
+   with a Bowers & Wilkins Px7 S2e. Still to do: a Bluetooth page in Settings, and Bluetooth
+   on across reboots (it starts off each boot).
+3. ~~**SDP**~~, done 2026-11-13: the Px7 S2e looks up the source's record before it answers
+   AVDTP at all.
+4. ~~**A2DP source**~~, done 2026-11-13 as `bluetooth play` in the shell, a WAV file or a test
+   tone. Still open: a stream that the sink pauses and resumes is sent in a burst to catch up
+   with the clock; nothing resamples, so a file plays only at a rate the sink takes; and the
+   SBC encoder's check against ffmpeg (`cargo test -- --ignored sbc`) runs only by hand.
 5. **AVRCP:** the headphones' play, pause and skip, and their volume.
 6. **The sound API**, and **a music player**: a library from `Music/` on the store, decoded with
    `symphonia` (MP3, FLAC, Vorbis, AAC, WAV).

@@ -29,6 +29,8 @@ pub struct Board {
     pub power: Power,
     pub usb: Usb,
     pub wifi: Wifi,
+    /// The Bluetooth controller, on a board that has one.
+    pub bluetooth: Option<Bluetooth>,
 }
 
 /// The eMMC and the partitions dwindle uses.
@@ -174,6 +176,26 @@ pub struct Wifi {
     pub off_asleep: bool,
 }
 
+/// A Broadcom Bluetooth controller on a UART, which takes its firmware over the UART before
+/// the kernel is given it: see [`crate::bluetooth`].
+pub struct Bluetooth {
+    /// Powers the controller on and off: `1` or `0`.
+    pub power: &'static str,
+    pub uart: &'static str,
+    /// Lab126's switch for the UART: `1` moves it to its fast clock and lets its interrupts
+    /// through. At `0`, the driver drops them unhandled, and a powered controller's first
+    /// byte locks the board up until the watchdog resets it.
+    pub uart_switch: &'static str,
+    /// The UART's clock once switched, in Hz. The driver keeps the rate the clock had when it
+    /// started, 4 MHz under Amazon's command line, and sets speeds for that: see
+    /// [`crate::bluetooth`].
+    pub uart_clock: u32,
+    /// Broadcom's firmware, an `.hcd` file.
+    pub firmware: &'static str,
+    /// The controller's address, as twelve hex digits.
+    pub address: &'static str,
+}
+
 /// The Kindle Paperwhite 3 (7th generation, Wi-Fi), Lab126's "Wario" board, on Amazon's
 /// firmware 5.16.2.1.1.
 pub static PAPERWHITE_3: Board = Board {
@@ -228,6 +250,7 @@ pub static PAPERWHITE_3: Board = Board {
         ],
         off_asleep: false,
     },
+    bluetooth: None,
 };
 
 /// The Kindle basic 10th generation (2019), Lab126's "Rex" board, an i.MX6SLL, on Amazon's
@@ -300,6 +323,16 @@ pub static KINDLE_10: Board = Board {
         // stops wake the system again at once.
         off_asleep: true,
     },
+    // A BCM4343W, as is its Wi-Fi, powered through Lab126's driver. Stock gave the controller
+    // to Broadcom's own stack rather than the kernel's.
+    bluetooth: Some(Bluetooth {
+        power: "/proc/bluetooth/btenable",
+        uart: "/dev/ttymxc2",
+        uart_switch: "/proc/bluetooth/sleep/uart_clk",
+        uart_clock: 80_000_000,
+        firmware: "/opt/brcm_4343w/bluetooth/firmware/BCM4343A1_001.002.009.0152.0516.hcd",
+        address: "/proc/device-tree/idme/bt_mac_addr/value",
+    }),
 };
 
 /// The board this is running on.

@@ -243,6 +243,7 @@ empty in another process.
 | `changes.rs` | the notices |
 | `store.rs`, `usb.rs`, `usb/` | the user store, and the USB port's mode |
 | `net/` | interfaces, DHCP both ways, Wi-Fi with its own WPA2 and open networks, mDNS, SNTP, the resolver and its stub |
+| `bluetooth/` | the Bluetooth controller brought up and given to the kernel as `hci0` |
 | `admin/` | SSH and who may log in, the shell, its line editor and the terminals it runs on, SFTP, the serial console |
 | `print/`, `vnc/` | a network printer and a VNC server (main build) |
 | `ui/` | the host around the compositor, the panel, touch, and `child`: apps in processes |
@@ -268,6 +269,7 @@ main and recovery, and the build fails if the recovery binary mentions `/var/loc
 | `kexec` | the shell's `kexec`, through our module | no `kexec` |
 | `kernel` | our kernel and modules built into the binary, and booted into at boot | Amazon's kernel, with modules from the root |
 | `resolver` | a stub resolver, which asks `.local` names over mDNS | `resolv.conf` names the name servers themselves |
+| `bluetooth` | the shell's `bluetooth`, on a board with a controller | no Bluetooth |
 
 Release builds are `armv7-unknown-linux-musleabihf`, static, with `panic = "abort"`, fat LTO
 and one codegen unit: the main binary is about 15.6 MB with our kernel and modules in it,
@@ -1033,6 +1035,61 @@ small, because it talks directly to netlink and ioctls.
   30 s.
 
 Nothing on the network gets an answer while the system sleeps.
+
+**Bluetooth** is on the Kindle basic 10th generation only: a Broadcom 4343W, as is its Wi-Fi,
+on a UART, `/dev/ttymxc2`. The shell's `bluetooth on` brings it up, in PID 1:
+
+1. Power on, through Lab126's `/proc/bluetooth/btenable`.
+2. The UART's switch, `/proc/bluetooth/sleep/uart_clk`, to `1`, before the UART is opened. It
+   moves the UART's clock from the 4 MHz oscillator, as Amazon's `uart_at_4m` has it, to
+   80 MHz, and lets the UART's interrupts through. At `0`, the driver drops them unhandled, and
+   the powered controller's first byte locks the board up until the watchdog resets it.
+3. The UART to 3 Mbaud, which the controller is told first. The driver keeps the 4 MHz it
+   read as it started and sets speeds for that, so it's asked for each speed scaled by 4 MHz
+   over 80 MHz, through `BOTHER`.
+4. Broadcom's firmware, the `.hcd` file in `/opt/brcm_4343w`, sent as the HCI commands it's
+   made of, in about 0.5 s. The controller restarts into it at 115200, and is given the address
+   from the device tree's `idme` and 3 Mbaud again.
+5. The kernel's HCI line discipline on the UART, which makes `hci0`, and `hci0` powered up.
+
+PID 1 keeps the UART open while Bluetooth is on; `bluetooth off` closes it, which removes
+`hci0`, then turns the switch and the power off, in that order. Bluetooth is turned off for
+each suspend, as the controller would otherwise draw current all the while, and on again after
+the wake, about a second later.
+
+Once `hci0` is up, it's set up through the kernel's management socket: Secure Simple Pairing
+on, not connectable, the hostname as its name, the link keys kept in the settings loaded, and
+powered on. Pairing (`bluetooth scan`, `bluetooth pair`) is with no PIN and nothing to confirm,
+as headphones pair, and only ever started by Dwindle. A listener in PID 1 with a management
+socket of its own keeps each new link key under `/bluetooth/devices/ADDRESS`, and answers a
+request to confirm, or for a PIN, yes only for the device being paired with and no for any
+other.
+
+`bluetooth play` streams a WAV file, or a test tone, to a paired sink over A2DP:
+- **SDP:** a server on PSM 1 answers with Dwindle's one record, an A2DP Source. Some sinks
+  (the Px7 S2e) look it up before they answer AVDTP.
+- **AVDTP:** over an L2CAP channel to the sink's PSM 25, authenticated and encrypted with the
+  link key: Discover, the first free audio sink whose capabilities have SBC, Set Configuration
+  (the file's rate, joint stereo, 16 blocks, 8 subbands, loudness, the highest bitpool both
+  take up to 53), Open, then Start. Commands the sink sends meanwhile are answered: about our
+  endpoint, a pause, a delay report, an end.
+- **The stream:** a second L2CAP channel to PSM 25, of RTP packets, each as many SBC frames as
+  fit in the channel's MTU (7 in 895 bytes), sent when their first sample is due. Playing holds
+  the system awake and the CPU at its top speed (`Needs::fast_cpu`), which keeps the memory bus
+  fast: at its low frequency the UART only just carries the stream, about 360 kbit/s at 48 kHz,
+  and packets fall further behind the clock until the sink runs dry. Measured on 2026-11-13
+  over 187 s: 1,932 of 10,040 packets more than 100 ms late with the bus left to scale, and
+  none more than 20 ms late with the hold, each sent in 2 ms at most.
+- **SBC** is Dwindle's own encoder (`bluetooth/sbc.rs`), the specification's for 8 subbands,
+  checked against ffmpeg's decoder by an ignored test: 65.7 dB of SNR on a tone, with the
+  73 samples of delay the specification gives.
+
+`bluetooth test` writes names of 248 bytes to the controller through the kernel and reads each
+back. Measured on 2026-11-13, nothing came back different, at any bus speed: hardware flow
+control holds the controller off while the UART is slow to read. The bus's low frequency, which
+it drops to when nothing asks for more, makes each command about 3.3 times as slow: 92 round
+trips a second against 301 with the bus high, and 324 with the CPU at 996 MHz, which asks for
+the bus high itself.
 
 ## Ways in
 

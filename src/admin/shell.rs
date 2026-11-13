@@ -175,6 +175,30 @@ const HELP_CLEAN: &str = "  clean [--delete]    list the files Amazon's system a
 #[cfg(not(feature = "persistence"))]
 const HELP_CLEAN: &str = "";
 
+#[cfg(feature = "bluetooth")]
+const HELP_BLUETOOTH: &str = "  bluetooth           whether Bluetooth is on, the controller's address and
+                      versions, and the devices paired with
+  bluetooth on|off    power the controller, load its firmware and give it to
+                      the kernel as hci0; or take it away and power it off
+  bluetooth scan [SECS]
+                      look for devices for up to SECS (default 20); a device
+                      must be in pairing mode, or visible, to be found
+  bluetooth pair ADDRESS
+                      pair with the device at ADDRESS (08:84:9D:6E:AD:C7) and
+                      keep its link key; the device must be in pairing mode
+  bluetooth forget ADDRESS
+                      forget a device paired with
+  bluetooth play ADDRESS [PATH]
+                      play a WAV file (16-bit, 44.1 or 48 kHz), or a tone of 5 s,
+                      to the paired headphones or speaker at ADDRESS
+  bluetooth test [SECS]
+                      write names of 248 bytes to the controller and read each
+                      back for SECS (default 10), counting those that come back
+                      different
+";
+#[cfg(not(feature = "bluetooth"))]
+const HELP_BLUETOOTH: &str = "";
+
 #[cfg(feature = "resolver")]
 const HELP_DNS: &str = "  dns flush           clear the DNS cache
 ";
@@ -220,12 +244,15 @@ const HELP_KEXEC: &str = "  kexec PATH [CMDLINE] boot the zImage at PATH in plac
 const HELP_KEXEC: &str = "";
 
 fn help() -> String {
-    format!("{HELP}{HELP_DNS}{HELP_SSH}{HELP_CLEAN}{HELP_CHROOT}{HELP_KEXEC}{HELP_KIOSK}{HELP_RECOVERY}")
+    format!("{HELP}{HELP_BLUETOOTH}{HELP_DNS}{HELP_SSH}{HELP_CLEAN}{HELP_CHROOT}{HELP_KEXEC}{HELP_KIOSK}{HELP_RECOVERY}")
 }
 
 /// Every command, for completion; as in [`help`].
 const COMMANDS: &[&str] = &[
-    "app", "arm", "battery", "cat",
+    "app", "arm", "battery",
+    #[cfg(feature = "bluetooth")]
+    "bluetooth",
+    "cat",
     #[cfg(feature = "chroots")]
     "chroot",
     #[cfg(feature = "persistence")]
@@ -300,6 +327,14 @@ pub(super) fn complete(words: &[String], partial: &str) -> Vec<String> {
         ["chroot", "import" | "export", _] => return files(partial, Path::new("/")),
         #[cfg(feature = "chroots")]
         ["chroot", "add", _] => return files(partial, Path::new("/")),
+        #[cfg(feature = "bluetooth")]
+        ["bluetooth"] => words(&["on", "off", "scan", "pair", "forget", "play", "test"]),
+        #[cfg(feature = "bluetooth")]
+        ["bluetooth", "play"] => crate::bluetooth::paired_addresses(),
+        #[cfg(feature = "bluetooth")]
+        ["bluetooth", "play", _] => return files(partial, Path::new("/")),
+        #[cfg(feature = "bluetooth")]
+        ["bluetooth", "forget"] => crate::bluetooth::paired_addresses(),
         ["services"] => vec!["stop".into(), "start".into()],
         ["services", "stop" | "start"] => service::reports().iter().map(|r| r.name.to_string()).collect(),
         ["cat" | "ls" | "write"] | ["screen", "dump"] => return files(partial, Path::new("/")),
@@ -634,6 +669,47 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
             }
             _ => Output::err("usage: dns flush\n".into()),
         }),
+        #[cfg(feature = "bluetooth")]
+        "bluetooth" => match args.as_slice() {
+            [] => crate::bluetooth::status().map(Output::ok),
+            ["on"] => blocking(crate::bluetooth::on).await.map(Output::ok),
+            ["off"] => blocking(crate::bluetooth::off).await.map(|()| Output::ok(String::new())),
+            ["scan", rest @ ..] => {
+                let secs = match rest {
+                    [] => Some(20),
+                    [secs] => secs.parse::<u64>().ok(),
+                    _ => None,
+                };
+                match secs {
+                    Some(secs) => blocking(move || crate::bluetooth::scan(Duration::from_secs(secs))).await.map(Output::ok),
+                    None => Ok(Output::err("usage: bluetooth scan [SECS]\n".into())),
+                }
+            }
+            ["pair", address] => {
+                let address = address.to_string();
+                blocking(move || crate::bluetooth::pair(&address)).await.map(Output::ok)
+            }
+            ["play", address, rest @ ..] if rest.len() <= 1 => {
+                let (address, path) = (address.to_string(), rest.first().map(|p| p.to_string()));
+                blocking(move || crate::bluetooth::play(&address, path.as_deref())).await.map(Output::ok)
+            }
+            ["forget", address] => {
+                let address = address.to_string();
+                blocking(move || crate::bluetooth::forget(&address)).await.map(Output::ok)
+            }
+            ["test", rest @ ..] => {
+                let secs = match rest {
+                    [] => Some(10),
+                    [secs] => secs.parse::<u64>().ok(),
+                    _ => None,
+                };
+                match secs {
+                    Some(secs) => blocking(move || crate::bluetooth::test(Duration::from_secs(secs))).await.map(Output::ok),
+                    None => Ok(Output::err("usage: bluetooth test [SECS]\n".into())),
+                }
+            }
+            _ => Ok(Output::err("usage: bluetooth [on | off | scan [SECS] | pair ADDRESS | forget ADDRESS | play ADDRESS [PATH] | test [SECS]]\n".into())),
+        },
         "udc" => blocking(|| Ok(udc::dump())).await.map(Output::ok),
         "usb" => match args.as_slice() {
             [] => {
