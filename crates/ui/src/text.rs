@@ -20,7 +20,7 @@ use swash::zeno::{Angle, Format, Transform};
 use crate::geom::{Point, Rect};
 use crate::surface::{Grey, Painter};
 
-const ICONS: &[u8] = include_bytes!("../assets/icons.ttf");
+pub(crate) const ICONS: &[u8] = include_bytes!("../assets/icons.ttf");
 
 /// The kind of face text is set in; the build decides which fonts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -117,6 +117,11 @@ impl TextLayout {
 
     pub fn lines(&self) -> usize {
         self.layout.len()
+    }
+
+    /// Where the first line's baseline is, down from the layout's top.
+    pub fn baseline(&self) -> f32 {
+        self.layout.lines().next().map_or(0.0, |line| line.metrics().baseline)
     }
 }
 

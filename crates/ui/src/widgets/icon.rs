@@ -200,7 +200,8 @@ impl Icon {
         })
     }
 
-    /// Draws it around `c`, `size` pixels per em.
+    /// Draws it around `c`, `size` pixels per em: with its middle there, which is [`MIDDLE`]
+    /// above its baseline, wherever the line's leading puts that.
     pub fn draw(self, fonts: &mut Fonts, p: &mut Painter, c: Point, size: f32, ink: Grey) {
         let Some(glyph) = self.glyph() else {
             if let Icon::Pen(width) = self {
@@ -211,9 +212,15 @@ impl Icon {
         };
         let style = TextStyle { grey: ink, ..TextStyle::new(FontClass::Icons, size) };
         let text = fonts.layout(&[Span::new(glyph.to_string(), style)], None, Some(1));
-        fonts.draw(p, &text, Point::new(c.x - text.width() / 2, c.y - text.height() / 2));
+        let top = c.y - (text.baseline() - MIDDLE * size).round() as i32;
+        fonts.draw(p, &text, Point::new(c.x - text.width() / 2, top));
     }
 }
+
+/// How far above the baseline the icons have their middle, in ems: halfway between the icon
+/// font's ascent and descent, which its glyphs are drawn around. Centring the line box instead
+/// put them high by half the line's leading.
+const MIDDLE: f32 = 0.4;
 
 /// An icon on its own, doing nothing, in a square as wide as it's big.
 pub struct IconView {
@@ -542,5 +549,33 @@ mod press_tests {
     fn a_press_shows_unless_its_instant() {
         assert_eq!(pressed(icon_button(Icon::Back)), (2, vec![7]));
         assert_eq!(pressed(icon_button(Icon::Back).instant()), (0, vec![7]));
+    }
+}
+
+#[cfg(test)]
+mod placing_tests {
+    use super::*;
+    use crate::runtime::Ui;
+    use crate::widget::Element;
+
+    #[test]
+    fn the_middle_is_halfway_between_the_icon_fonts_ascent_and_descent() {
+        let font = swash::FontRef::from_index(crate::text::ICONS, 0).unwrap();
+        let m = font.metrics(&[]);
+        let middle = (m.ascent - m.descent) / 2.0 / f32::from(m.units_per_em);
+        assert!((middle - MIDDLE).abs() < 0.001, "the icon font's middle is {middle} em");
+    }
+
+    #[test]
+    fn a_chess_piece_sits_in_the_middle_of_its_square() {
+        // A king's ink runs from 0.004 to 0.796 em above the baseline: as much above the middle
+        // as below.
+        let king = Icon::Chess { piece: ChessPiece::King, filled: true };
+        let mut ui = Ui::new(Element::<()>::new(icon(king).size(160.0)), 200, 200);
+        ui.render();
+        let frame = ui.frame();
+        let inked: Vec<i32> = (0..200).filter(|&y| (0..200).any(|x| frame.get(x, y) < 128)).collect();
+        let (top, bottom) = (inked[0], inked[inked.len() - 1]);
+        assert!(((top + bottom) - 199).abs() <= 2, "the king runs from {top} to {bottom} in a square of 200");
     }
 }
