@@ -9,8 +9,11 @@
 //! tears the namespace down and the image is free: nothing here keeps track of that. [`stop`]
 //! freezes the cgroup and kills its processes.
 //!
-//! This needs our kernel, with cgroups and `setns` for mount namespaces: see
-//! `modules/README.md`. The setting up in the new process is [`helper`]'s.
+//! This needs cgroups and `setns` for mount namespaces, which our kernels have and Amazon's
+//! 3.0 doesn't: see `modules/README.md`. The Kindle basic 10th generation's kernel has no
+//! cgroup controllers dwindle uses, so there the cgroups are a hierarchy with none, which says
+//! which processes are a chroot's and no more. The setting up in the new process is
+//! [`helper`]'s.
 
 mod archive;
 pub mod helper;
@@ -88,15 +91,22 @@ pub enum Who {
     Root,
 }
 
-/// Mounts the cgroup hierarchy and devpts, once `/var/run` is there. Without our kernel there
-/// are no chroots, and the cgroup mount says so.
+/// Mounts the cgroup hierarchy and devpts, once `/var/run` is there: with the freezer, which
+/// stops a chroot with nothing forking in between, and CPU accounting, or where the kernel has
+/// neither, a hierarchy with no controllers. A kernel with no cgroups has no chroots, and the
+/// mount says so.
 pub fn boot() {
     let _ = fs::create_dir_all("/dev/pts");
     if let Err(e) = sys::mount("devpts", "/dev/pts", "devpts", libc::MS_NOSUID | libc::MS_NOEXEC, Some("mode=620,gid=5")) {
         log!("chroots: mount /dev/pts: {e}");
     }
     let _ = fs::create_dir_all(CGROUP);
-    match sys::mount("cgroup", CGROUP, "cgroup", libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC, Some("freezer,cpuacct")) {
+    let mount = |options| sys::mount("cgroup", CGROUP, "cgroup", libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC, Some(options));
+    let mounted = mount("freezer,cpuacct").or_else(|e| {
+        log!("chroots: no freezer or CPU accounting on this kernel ({e}); stopping a chroot kills its processes in rounds");
+        mount("none,name=dwindle")
+    });
+    match mounted {
         Ok(()) => {
             let _ = fs::create_dir_all(GROUPS);
         }
@@ -108,7 +118,7 @@ pub fn boot() {
 /// Whether there can be chroots on this kernel, and if not, why.
 pub fn available() -> io::Result<()> {
     if !Path::new(GROUPS).is_dir() || !Path::new("/proc/self/ns/mnt").exists() {
-        return Err(io::Error::other("chroots need dwindle's kernel, with cgroups and mount namespaces"));
+        return Err(io::Error::other("chroots need cgroups and mount namespaces, which this kernel doesn't have"));
     }
     Ok(())
 }
@@ -748,7 +758,8 @@ fn free_bytes(path: &Path) -> io::Result<u64> {
 }
 
 /// Stops everything in the chroot: freezes it, so nothing forks in between, kills it all, and
-/// waits for it to be gone and the image let go of. Says how many there were.
+/// waits for it to be gone and the image let go of. Without the freezer, whatever a process
+/// forked as the rest were killed is killed in the next round. Says how many there were.
 pub fn stop(name: &str) -> io::Result<usize> {
     let group = group(name);
     let pids = tasks(name);
@@ -756,17 +767,30 @@ pub fn stop(name: &str) -> io::Result<usize> {
         return Ok(0);
     }
     let state = format!("{group}/freezer.state");
-    fs::write(&state, "FROZEN")?;
-    let frozen = until(Duration::from_secs(2), || fs::read_to_string(&state).is_ok_and(|s| s.trim() == "FROZEN"));
-    if !frozen {
-        log!("chroots: not everything in {name} froze; killing the processes in {name} anyway");
+    let freezer = Path::new(&state).exists();
+    if freezer {
+        fs::write(&state, "FROZEN")?;
+        let frozen = until(Duration::from_secs(2), || fs::read_to_string(&state).is_ok_and(|s| s.trim() == "FROZEN"));
+        if !frozen {
+            log!("chroots: not everything in {name} froze; killing the processes in {name} anyway");
+        }
     }
+    let kill = |pids: &[u32]| {
+        for pid in pids {
+            unsafe { libc::kill(*pid as i32, libc::SIGKILL) };
+        }
+    };
     let pids = tasks(name);
-    for pid in &pids {
-        unsafe { libc::kill(*pid as i32, libc::SIGKILL) };
+    kill(&pids);
+    if freezer {
+        fs::write(&state, "THAWED")?;
     }
-    fs::write(&state, "THAWED")?;
-    if !until(Duration::from_secs(5), || tasks(name).is_empty()) {
+    let gone = until(Duration::from_secs(5), || {
+        let left = tasks(name);
+        kill(&left);
+        left.is_empty()
+    });
+    if !gone {
         return Err(io::Error::other(format!("{name} still has processes running after being killed")));
     }
     let image = get(name).map(|c| c.image).unwrap_or_default();
