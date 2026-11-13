@@ -3,9 +3,10 @@
 //! gadgets are modules, changing means unloading one and loading another; where they're made
 //! through configfs ([`configfs`]), the controller lets go of the gadget while its function is
 //! swapped. To the computer either looks like the cable being pulled and plugged back in.
-//! The mode is a setting, kept for every time the cable goes in. A drive the
-//! computer has ejected stays gone until the cable next goes in, then it's offered again.
-//! The kernel has the [user store](crate::store) mounted whenever a computer isn't being
+//! The mode is a setting, kept for every time the cable goes in. As a drive, the port offers
+//! the [user store](crate::store) to a computer once one takes the port up, and has it back
+//! when the computer ejects it or the cable comes out; a charger never takes the port up, so
+//! the store stays here. The kernel has the store mounted whenever a computer isn't being
 //! offered it.
 //!
 //! An app can also borrow the port as an input device, with [`borrow_hid`]. That's not a
@@ -149,8 +150,10 @@ impl settings::Type for Mode {
 static LOADED: AtomicU8 = AtomicU8::new(Mode::Network as u8);
 /// An app has the port as HID, over the chosen mode. Written with [`PORT`] held.
 static BORROWED: AtomicBool = AtomicBool::new(false);
-/// The cable's been out since the computer ejected the drive.
-static PULLED_SINCE_EJECT: AtomicBool = AtomicBool::new(false);
+/// The store is here, with the drive empty, and goes to the next computer the cable is
+/// plugged into: from boot, and once the cable's out after the computer had the drive. A
+/// computer that ejects the drive and stays plugged in doesn't get it again.
+static OFFER_TO_NEXT: AtomicBool = AtomicBool::new(false);
 /// `g_serial` is there for the console to use.
 static SERIAL_UP: AtomicBool = AtomicBool::new(false);
 
@@ -265,18 +268,35 @@ fn mounted(mounts: &str, device: &str) -> bool {
     mounts.lines().any(|l| l.split_whitespace().next() == Some(device))
 }
 
-/// Both the kernel and the computer writing to a filesystem would wreck it.
+/// Both the kernel and the computer writing to a filesystem would wreck it. A drive with the
+/// store here is an empty one, which is fine.
 fn check(want: Mode) -> io::Result<()> {
-    if want == Mode::Drive && (store::path().is_some() || mounted(&fs::read_to_string("/proc/mounts")?, drive())) {
+    if want == Mode::Drive && store::path().is_none() && mounted(&fs::read_to_string("/proc/mounts")?, drive()) {
         return Err(io::Error::other(format!("{} is mounted", drive())));
     }
     Ok(())
+}
+
+/// Whether a computer has taken the port up, where the kernel says (`/sys/class/udc`, from 3.1
+/// on), or whether the cable's in, where it doesn't. A charger powers the cable but never
+/// takes the port up.
+pub(crate) fn computer_there() -> bool {
+    let state = fs::read_dir("/sys/class/udc").ok().and_then(|mut d| d.next()).and_then(|e| e.ok()).map(|e| fs::read_to_string(e.path().join("state")));
+    match state {
+        Some(Ok(state)) => state.trim() == "configured",
+        _ => power::usb_power().unwrap_or(true),
+    }
 }
 
 /// The port as it comes up at boot: the chosen mode, or a network if that doesn't work.
 pub fn start() {
     let _port = port();
     let want = mode();
+    // A drive starts empty, with the store here, until a computer takes the port up.
+    if want == Mode::Drive {
+        mount_store();
+        OFFER_TO_NEXT.store(true, Ordering::SeqCst);
+    }
     match check(want).and_then(|()| load(want)) {
         Ok(()) => LOADED.store(want as u8, Ordering::SeqCst),
         Err(e) => {
@@ -399,6 +419,11 @@ pub fn ejected() -> bool {
     loaded() == Mode::Drive && fs::read_to_string(drive_backing()).is_ok_and(|file| file.trim().is_empty())
 }
 
+/// Whether the drive is empty, with the store here, until a computer takes the port up.
+pub fn waiting_for_computer() -> bool {
+    ejected() && OFFER_TO_NEXT.load(Ordering::SeqCst)
+}
+
 /// Whether taking away the drive could hurt: it's plugged into something that may be
 /// using it.
 pub fn drive_in_use() -> bool {
@@ -411,13 +436,28 @@ fn reoffer() -> io::Result<()> {
     let port = port();
     if !port.asleep {
         store::unmount()?;
-        PULLED_SINCE_EJECT.store(false, Ordering::SeqCst);
+        OFFER_TO_NEXT.store(false, Ordering::SeqCst);
         if let Err(e) = unload(Mode::Drive).and_then(|()| load(Mode::Drive)) {
             mount_store();
             return Err(e);
         }
     }
     Ok(())
+}
+
+/// The store back here from a drive offered to a computer that's gone without ejecting it:
+/// the drive goes, which puts the computer's writes where the kernel sees them, and comes
+/// back empty. Recovery leaves the store alone, so there the drive stays offered.
+fn take_back() -> io::Result<()> {
+    let port = port();
+    if port.asleep || !cfg!(feature = "apps") || loaded() != Mode::Drive || ejected() {
+        return Ok(());
+    }
+    unload(Mode::Drive)?;
+    mount_store();
+    OFFER_TO_NEXT.store(true, Ordering::SeqCst);
+    log!("usb: the cable came out with the drive still offered; the store is back here");
+    load(Mode::Drive)
 }
 
 /// The computer's writes before ejecting the drive are there to see, and the store is
@@ -464,12 +504,21 @@ fn stay_awake(mode: Mode, wanted: bool) {
 /// in a computer it watches for the eject, since nothing says when that happens.
 pub async fn follow((plugged, mode, was_ejected): (bool, Mode, bool)) -> io::Result<()> {
     settle().await?;
-    if was_ejected {
-        tokio::task::spawn_blocking(after_eject).await.map_err(io::Error::other)?;
-        if !plugged {
-            PULLED_SINCE_EJECT.store(true, Ordering::SeqCst);
-        } else if PULLED_SINCE_EJECT.load(Ordering::SeqCst) {
-            tokio::task::spawn_blocking(reoffer).await.map_err(io::Error::other)??;
+    if mode == Mode::Drive && loaded() == Mode::Drive {
+        if was_ejected {
+            tokio::task::spawn_blocking(after_eject).await.map_err(io::Error::other)?;
+            if !plugged {
+                OFFER_TO_NEXT.store(true, Ordering::SeqCst);
+            } else if OFFER_TO_NEXT.load(Ordering::SeqCst) {
+                // A computer takes the port up, where a charger never does.
+                while !computer_there() {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                tokio::task::spawn_blocking(reoffer).await.map_err(io::Error::other)??;
+                return Ok(());
+            }
+        } else if !plugged {
+            tokio::task::spawn_blocking(take_back).await.map_err(io::Error::other)??;
             return Ok(());
         }
     }
@@ -495,8 +544,11 @@ fn change(port: &Port, want: Mode) -> io::Result<()> {
     if was == want {
         return Ok(());
     }
-    if want == Mode::Drive {
+    // With no computer there to take it, a drive starts empty, with the store here.
+    if want == Mode::Drive && computer_there() {
         store::unmount()?;
+    } else if want == Mode::Drive {
+        OFFER_TO_NEXT.store(true, Ordering::SeqCst);
     }
     if let Err(e) = check(want).and_then(|()| swap(port, was, want)) {
         if want == Mode::Drive {

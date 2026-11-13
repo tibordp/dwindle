@@ -207,16 +207,6 @@ fn whole(moved: &mut f32) -> i8 {
     whole as i8
 }
 
-/// Whether the controller says a computer has configured the gadget, where the kernel says
-/// (`/sys/class/udc`, from 3.1 on), or whether the cable's in, where it doesn't.
-fn computer_there() -> bool {
-    let state = std::fs::read_dir("/sys/class/udc").ok().and_then(|mut d| d.next()).and_then(|e| e.ok()).map(|e| std::fs::read_to_string(e.path().join("state")));
-    match state {
-        Some(Ok(state)) => state.trim() == "configured",
-        _ => crate::power::usb_power().unwrap_or(true),
-    }
-}
-
 /// Whether the last report has gone, so another can be written, waiting up to `wait`.
 fn writable(file: &File, wait: Duration) -> bool {
     let mut poll = libc::pollfd { fd: file.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
@@ -235,7 +225,7 @@ fn next_report(stop: &AtomicBool) -> Option<[u8; REPORT_SIZE]> {
             _ => {
                 let (guard, timeout) = DUE.wait_timeout(waiting, LOOK).unwrap_or_else(|e| e.into_inner());
                 waiting = guard;
-                if timeout.timed_out() && !computer_there() {
+                if timeout.timed_out() && !super::computer_there() {
                     return None;
                 }
             }
@@ -250,7 +240,7 @@ fn report(mut file: File, stop: Arc<AtomicBool>) {
     let mut there = false;
     while !stop.load(Ordering::SeqCst) {
         if !there {
-            if computer_there() && writable(&file, LOOK) && file.write_all(&[0; REPORT_SIZE]).is_ok() {
+            if super::computer_there() && writable(&file, LOOK) && file.write_all(&[0; REPORT_SIZE]).is_ok() {
                 there = true;
                 listening(true);
                 log!("usb mouse: on a computer");
@@ -260,7 +250,7 @@ fn report(mut file: File, stop: Arc<AtomicBool>) {
             continue;
         }
         if !writable(&file, LOOK) {
-            if !computer_there() {
+            if !super::computer_there() {
                 there = false;
                 listening(false);
             }

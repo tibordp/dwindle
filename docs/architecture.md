@@ -762,7 +762,7 @@ Either way the computer sees the cable pulled and plugged back in:
 | Mode | Is | |
 |---|---|---|
 | Network | `g_ether` (`ecm`): CDC ECM, with its own DHCP server | the Kindle's `192.168.15.244`, the host's `.201` |
-| Drive | `g_file_storage` (`mass_storage`) on the store's partition | the store is unmounted first; ejecting brings it back |
+| Drive | `g_file_storage` (`mass_storage`) on the store's partition | offered once a computer takes the port up, the store unmounted first; ejecting, or pulling the cable, brings it back |
 | Serial | `g_serial` (`acm`) | the shell on `/dev/ttyGS0`, with no login: getting here takes the screen or a shell |
 | Charge | nothing | |
 | Hid | `g_hid` (`hid`), with the mouse's descriptor from `usb/mouse.rs`, which writes its reports to `/dev/hidg0` | borrowed by Trackpad, never chosen; on the Kindle basic 10th generation only on our kernel, as Amazon's has no `f_hid` |
@@ -772,6 +772,15 @@ above. configfs sets the USB version to 2.0 and each mode's device class as the 
 have them: left at the kernel's 0, a Mac never wakes a serial port it's put to sleep. Bound
 straight after a wake, our kernel's controller isn't ready to tell the computer, so if the
 cable's in and nothing has taken the port up within 2 s, it's bound again.
+
+**A drive** starts empty, with the store here: at boot, when chosen with no computer there,
+and once the cable's out after a computer had it. It's offered when a computer takes the port
+up, which the controller's state in `/sys/class/udc` says (`configured`); a charger powers the
+cable but never does, so the store stays here on one. The Paperwhite 3's kernel has no
+`/sys/class/udc`, so there power on the cable is taken for a computer. A computer that ejects
+the drive and stays plugged in doesn't get it again until the cable's been out. Pulled without
+an eject, the drive goes, which puts the computer's writes where the kernel sees them, and the
+store is mounted here again.
 
 `usb::state` is a key: plugged in or not, the chosen mode, ejected or not. `usb::follow`, as a
 keyed service, brings the port to that state. A chosen mode is the setting `/usb/mode`;

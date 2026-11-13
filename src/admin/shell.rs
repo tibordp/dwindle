@@ -715,7 +715,14 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
             [] => {
                 let (now, chosen) = (usb::active(), usb::mode());
                 let then = if now == usb::Mode::Hid { format!(", then {chosen}") } else { String::new() };
-                Ok(Output::ok(format!("{now}{then}{}\n", if usb::ejected() { ", ejected" } else { "" })))
+                let drive = if usb::waiting_for_computer() {
+                    ", waiting for a computer; the store is on the Kindle until then"
+                } else if usb::ejected() {
+                    ", ejected"
+                } else {
+                    ""
+                };
+                Ok(Output::ok(format!("{now}{then}{drive}\n")))
             }
             [mode] => match usb::Mode::parse(mode) {
                 Some(mode) => blocking(move || usb::choose(mode)).await.map(|()| Output::ok(String::new())),
