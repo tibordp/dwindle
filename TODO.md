@@ -109,6 +109,43 @@ The browser as built is in [docs/architecture.md](docs/architecture.md#the-brows
 - **A link to the same place twice** going there again: for now the second does nothing.
 - **Back from a file** opened from Files going back to Files.
 
+## Sound and Bluetooth
+
+Agreed on 2026-11-13, for a music player on the Kindle basic 10th generation, which has
+Bluetooth and no sound card; the Paperwhite 3 has neither.
+
+**Sound is a facility of PID 1's**, with no ALSA between apps and it:
+
+- An app asks the system API for the output, and has it to itself. It sends plain PCM, at the
+  rate it decodes to; PID 1 resamples to the output's rate, applies the volume, and hands it on.
+  No mixer for now, and no system sounds (a splash, touch feedback): a mixer can come later
+  behind the same API.
+- **Still to decide:** whether a second app asking takes the output over, the first told and
+  paused, or is refused until the first lets go.
+- Outputs behind one interface: A2DP to paired headphones first; an ALSA device, such as a
+  USB DAC, later, which needs the USB port as a host, which neither Kindle uses yet.
+- Decoding is the app's, in its own process, so a bad file can't take PID 1 down.
+- One volume, on the system sheet beside the light: the headphones' own through AVRCP's absolute
+  volume where they have it, otherwise PID 1 scaling the samples.
+- A stream playing holds the system awake, with the screen asleep; pausing lets go.
+- For chroots, ALSA's loopback (`snd-aloop`) could make a sound card whose other end PID 1
+  reads, if programs there playing sound turns out to matter.
+
+**Bluetooth**, all in PID 1 above the kernel, as Wi-Fi is: our kernel has the core, Classic and
+LE, L2CAP and the UART transport; A2DP has never been the kernel's anywhere. In order:
+
+1. **The controller:** the Broadcom 4343W powered, its firmware
+   (`/opt/brcm_4343w/bluetooth/firmware/*.hcd`) loaded over the UART, the baud rate raised, and
+   the kernel's HCI line discipline attached, for `hci0`.
+2. **Pairing**, through the kernel's management socket: finding headphones and pairing
+   (usually with no PIN), with the link keys in `/var/local`, and a Bluetooth page in Settings.
+3. **SDP:** a small server with the source's record, which some headphones look up first.
+4. **A2DP source:** AVDTP's signalling, an SBC encoder of our own (there's no pure-Rust one),
+   and RTP packets paced to the stream.
+5. **AVRCP:** the headphones' play, pause and skip, and their volume.
+6. **The sound API**, and **a music player**: a library from `Music/` on the store, decoded with
+   `symphonia` (MP3, FLAC, Vorbis, AAC, WAV).
+
 ## The kernel
 
 - **More IPv6:** name servers from router advertisements (RDNSS), for a network with no IPv4.
