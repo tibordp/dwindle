@@ -118,6 +118,11 @@ Bluetooth and no sound card; the Paperwhite 3 has neither.
 
 - An app asks the system API for the output, and has it to itself. It sends plain PCM, at the
   rate it decodes to; PID 1 resamples to the output's rate, applies the volume, and hands it on.
+- The samples go through a ring in a sealed memfd, as an app's screen does: a header with the
+  app's write position and PID 1's read position, counts of frames that only grow, and an
+  eventfd each way for room and for samples. PID 1 clamps the app's position, which it can't
+  trust, so a wrong one is silence or a closed stream, never a read outside the ring. The API
+  socket carries opening, pausing, resuming, draining and the position played.
   No mixer for now, and no system sounds (a splash, touch feedback): a mixer can come later
   behind the same API.
 - **Still to decide:** whether a second app asking takes the output over, the first told and
