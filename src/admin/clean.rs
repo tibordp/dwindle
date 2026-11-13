@@ -31,7 +31,9 @@ const KEEP: &[&str] = &[
     "/lib/firmware",
     "/lib/modules",
     "/lost+found",
+    // Wi-Fi firmware: the Paperwhite 3's, and the Kindle basic 10th generation's.
     "/opt/ar6k",
+    "/opt/brcm_4343w",
     "/sbin/init",
     // State.
     "/var/local/apps",

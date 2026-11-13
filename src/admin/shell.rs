@@ -159,6 +159,15 @@ const HELP_SSH: &str = "  ssh                 list the keys that can log in over
 #[cfg(not(feature = "persistence"))]
 const HELP_SSH: &str = "";
 
+#[cfg(not(feature = "persistence"))]
+const HELP_RECOVERY: &str = "  recovery            where this build was started from, and whether it's recovery
+  recovery replace    make this build recovery, as the Replace recovery tile does:
+                      /sbin/dwindle.recovery becomes the file it was started from,
+                      and the previous recovery is kept as /sbin/dwindle.recovery.prev
+";
+#[cfg(feature = "persistence")]
+const HELP_RECOVERY: &str = "";
+
 #[cfg(feature = "persistence")]
 const HELP_CLEAN: &str = "  clean [--delete]    list the files Amazon's system and the jailbreak left on
                       the disk that dwindle doesn't use; --delete removes them
@@ -211,7 +220,7 @@ const HELP_KEXEC: &str = "  kexec PATH [CMDLINE] boot the zImage at PATH in plac
 const HELP_KEXEC: &str = "";
 
 fn help() -> String {
-    format!("{HELP}{HELP_DNS}{HELP_SSH}{HELP_CLEAN}{HELP_CHROOT}{HELP_KEXEC}{HELP_KIOSK}")
+    format!("{HELP}{HELP_DNS}{HELP_SSH}{HELP_CLEAN}{HELP_CHROOT}{HELP_KEXEC}{HELP_KIOSK}{HELP_RECOVERY}")
 }
 
 /// Every command, for completion; as in [`help`].
@@ -230,7 +239,9 @@ const COMMANDS: &[&str] = &[
     #[cfg(feature = "apps")]
     "kiosk",
     "light", "log", "ls", "power",
-    "poweroff", "ps", "reboot", "rmmod", "screen", "services", "settings", 
+    "poweroff", "ps", "reboot",
+    #[cfg(not(feature = "persistence"))]
+    "recovery", "rmmod", "screen", "services", "settings", 
     #[cfg(feature = "persistence")]
     "ssh",
     "status", "stay", "suspend", "udc", "usb", "wifi", "write",
@@ -740,6 +751,28 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
             }
             blocking(move || sys::arm(&slot)).await.map(|()| Output::ok(format!("armed: next boot runs {}\n", args.first().copied().unwrap_or(sys::MAIN_SLOT))))
         }
+        #[cfg(not(feature = "persistence"))]
+        "recovery" => match args.as_slice() {
+            [] => Ok(Output::ok(match sys::started_from() {
+                Some(from) if sys::is_recovery() => format!("started from {}, which is also recovery\n", from.display()),
+                Some(from) => format!("started from {}; recovery replace makes it recovery\n", from.display()),
+                None => format!("started from {}: this is recovery\n", sys::RECOVERY),
+            })),
+            ["replace"] => {
+                let Some(from) = sys::started_from().filter(|_| !sys::is_recovery()) else {
+                    return Output::err("recovery: this build is recovery already\n".into());
+                };
+                blocking(sys::become_recovery).await.map(|()| {
+                    crate::log!("recovery: {} is now {}", sys::RECOVERY, from.display());
+                    Output::ok(format!(
+                        "{recovery} is now {from}, the build running now; the previous recovery is kept as {recovery}.prev\n",
+                        recovery = sys::RECOVERY,
+                        from = from.display()
+                    ))
+                })
+            }
+            _ => Ok(Output::err("usage: recovery [replace]\n".into())),
+        },
         "reboot" => Ok(Output { after: After::Reboot, ..Output::ok("rebooting\n".into()) }),
         "poweroff" => Ok(Output { after: After::PowerOff, ..Output::ok("powering off\n".into()) }),
         _ => Ok(Output::with_status(format!("unknown command {cmd:?}; try help\n"), 127)),
@@ -1391,7 +1424,10 @@ mod tests {
         documented.sort();
         documented.dedup();
         assert_eq!(documented, COMMANDS);
+        #[cfg(feature = "persistence")]
         assert_eq!(complete(&[], "re"), ["reboot"]);
+        #[cfg(not(feature = "persistence"))]
+        assert_eq!(complete(&[], "re"), ["reboot", "recovery"]);
         assert_eq!(complete(&["power".into()], ""), ["dim", "sleep", "usb-sleep"]);
     }
 

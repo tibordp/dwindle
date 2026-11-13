@@ -21,7 +21,9 @@ trusted. `scripts/kindle.sh recovery` installs the recovery build as `trial`, ar
 reboots. Booted from any slot but recovery's, the recovery build's home page has a
 `Replace recovery` tile, which makes the build running then the recovery: a hard link to
 `/sbin/dwindle.recovery.new`, renamed over `/sbin/dwindle.recovery`, with a sync on either
-side. So the new recovery is the file that booted and was tried, not another copy of it.
+side. So the new recovery is the file that booted and was tried, not another copy of it. The
+recovery build's shell has the same as `recovery replace`, for a screen that can't reach the
+tile's dialog.
 The previous recovery is kept as `/sbin/dwindle.recovery.prev`. Should the slot's file
 have been replaced since the boot, nothing changes. A recovery that doesn't work would reboot
 forever, with only a serial adapter to get out of that, as a firmware update takes getting a
