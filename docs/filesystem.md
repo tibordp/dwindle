@@ -122,7 +122,8 @@ user of its own (see [ui.md](ui.md)), and has `/var/local/apps/NAME`, mode 0700,
 | `settings.new` | transiently | the safe save's temporary file |
 | `boot.log` | appended and fsynced per line | this boot's log |
 | `boot.log.1` | renamed from `boot.log` at boot | the previous boot's log |
-| `dmesg.log` | before dwindle reboots or powers off | the kernel log, for the post-mortem |
+| `kernel.log` | appended and fsynced as the kernel logs | this boot's kernel log, up to 4 MiB |
+| `kernel.log.1` | renamed from `kernel.log` at boot | the previous boot's kernel log |
 | `battery-history` (+ `.new`) | safe save, hourly while awake and before each sleep or shutdown | the battery's level over the last two days, for the status app |
 | `random-seed` (+ `.new`) | safe save at boot | entropy credited at the next boot |
 | `ssh_host_ed25519_key` (+ `.new`) | safe save, once, if missing or unreadable | the SSH host key |

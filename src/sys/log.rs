@@ -1,7 +1,8 @@
 //! Logging to stderr, the kernel ring buffer and (once /var/local is mounted)
 //! a file that is fsynced after every line, so it survives a hard reset.
 //! The most recent lines are also kept in memory, and every line is
-//! broadcast to followers (`log -f`).
+//! broadcast to followers (`log -f`). On main, the kernel's own log is kept in
+//! a file of its own as it's logged, for the same reason.
 
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
@@ -103,6 +104,107 @@ pub fn attach_file(path: &Path) -> io::Result<()> {
     file.sync_all()?;
     sinks.file = Some(file);
     Ok(())
+}
+
+/// The kernel's log as `/dev/kmsg` gives it, written to a file as it's logged: every record
+/// since the kernel started, then each as it comes, fsynced, so that a hang which ends in the
+/// watchdog's reset leaves the kernel's last lines on the disk.
+#[cfg(feature = "persistence")]
+struct KernelLog {
+    kmsg: File,
+    file: File,
+    written: u64,
+}
+
+#[cfg(feature = "persistence")]
+static KERNEL_LOG: Mutex<Option<KernelLog>> = Mutex::new(None);
+
+/// How much of one boot's kernel log is kept, against a driver that logs without end.
+#[cfg(feature = "persistence")]
+const KERNEL_LOG_MAX: u64 = 4 << 20;
+
+/// Starts keeping the kernel's log in `path`, appended to, from the first record the kernel
+/// still has.
+#[cfg(feature = "persistence")]
+pub fn keep_kernel_log(path: &Path) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let kmsg = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open("/dev/kmsg")?;
+    let file = OpenOptions::new().create(true).append(true).open(path)?;
+    // Never closed: the thread below polls it for as long as dwindle runs.
+    let fd = kmsg.as_raw_fd();
+    *KERNEL_LOG.lock().unwrap_or_else(|e| e.into_inner()) = Some(KernelLog { kmsg, file, written: 0 });
+    flush_kernel_log();
+    std::thread::Builder::new().name("kernel log".into()).spawn(move || loop {
+        let mut poll = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        if unsafe { libc::poll(&mut poll, 1, -1) } > 0 {
+            flush_kernel_log();
+        }
+    })?;
+    Ok(())
+}
+
+/// Writes the kernel's records since the last time to the kernel log's file, and syncs the
+/// file.
+#[cfg(feature = "persistence")]
+pub fn flush_kernel_log() {
+    use std::io::Read;
+    let mut kernel = KERNEL_LOG.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(log) = kernel.as_mut() else { return };
+    let mut text = String::new();
+    let mut record = [0u8; 8192];
+    loop {
+        match log.kmsg.read(&mut record) {
+            Ok(0) => break,
+            Ok(n) => text.push_str(&kernel_line(&record[..n])),
+            // The kernel overwrote records before they were read; the next read goes on
+            // from the oldest it has.
+            Err(e) if e.raw_os_error() == Some(libc::EPIPE) => text.push_str("(kernel log records lost here, overwritten before they were read)\n"),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            // Nothing more for now.
+            Err(_) => break,
+        }
+    }
+    if text.is_empty() || log.written >= KERNEL_LOG_MAX {
+        return;
+    }
+    log.written += text.len() as u64;
+    if log.written >= KERNEL_LOG_MAX {
+        text.push_str("(the rest of this boot's kernel log isn't kept: the file reached 4 MiB)\n");
+    }
+    let _ = log.file.write_all(text.as_bytes());
+    let _ = log.file.sync_all();
+}
+
+/// A `/dev/kmsg` record as `dmesg` shows it: its priority, its time since boot and its text.
+/// A record is `PRIORITY,SEQUENCE,MICROSECONDS,FLAGS;TEXT`, then lines of its own keys.
+#[cfg(feature = "persistence")]
+fn kernel_line(record: &[u8]) -> String {
+    let record = String::from_utf8_lossy(record);
+    let line = record.lines().next().unwrap_or_default();
+    let Some((header, text)) = line.split_once(';') else {
+        return format!("{line}\n");
+    };
+    let mut fields = header.split(',');
+    let priority = fields.next().unwrap_or("?");
+    // Lab126's kernels put the time in the text already.
+    if text.starts_with('[') {
+        return format!("<{priority}>{text}\n");
+    }
+    let micros: u64 = fields.nth(1).and_then(|m| m.parse().ok()).unwrap_or(0);
+    format!("<{priority}>[{:5}.{:06}] {text}\n", micros / 1_000_000, micros % 1_000_000)
+}
+
+#[cfg(all(test, feature = "persistence"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kernel_record_reads_as_dmesg_shows_it() {
+        assert_eq!(kernel_line(b"6,339,4542375,-;imx2-wdt 20bc000.wdog: Device shutdown\n SUBSYSTEM=platform\n"), "<6>[    4.542375] imx2-wdt 20bc000.wdog: Device shutdown\n");
+        assert_eq!(kernel_line(b"14,800,108549802,-;dwindle: shell: status\n"), "<14>[  108.549802] dwindle: shell: status\n");
+        assert_eq!(kernel_line(b"6,5,314866,-;[    0.314866] bt_pwrctrl_init called..\n"), "<6>[    0.314866] bt_pwrctrl_init called..\n", "Lab126's, with the time");
+    }
 }
 
 #[macro_export]

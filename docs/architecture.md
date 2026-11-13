@@ -1111,8 +1111,9 @@ and a notice.
 | Recovery won't run | it reboots forever, with only a serial adapter out: why recovery changes so rarely |
 
 **The log** goes to stderr, `/dev/kmsg`, a ring in memory and, on main, `boot.log`, fsynced per
-line, so it survives a hard reset. The boot before is `boot.log.1`, and the kernel's log goes to
-`dmesg.log` before an orderly exit. A child's stderr arrives as `NAME: …`.
+line, so it survives a hard reset. The boot before is `boot.log.1`. The kernel's log goes to
+`kernel.log` as the kernel logs it, fsynced, so a hang that ends in the watchdog's reset leaves
+its last lines there; the boot before is `kernel.log.1`. A child's stderr arrives as `NAME: …`.
 
 ## Testing
 

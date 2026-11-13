@@ -234,6 +234,13 @@ fn boot() {
             if let Err(e) = sys::log::attach_file(Path::new(&current)) {
                 log!("log file: {e}");
             }
+            let kernel = format!("{LOG_DIR}/kernel.log");
+            let _ = std::fs::rename(&kernel, format!("{LOG_DIR}/kernel.log.1"));
+            if let Err(e) = sys::log::keep_kernel_log(Path::new(&kernel)) {
+                log!("kernel log file: {e}");
+            }
+            // The kernel's log as it was at an orderly reboot, before kernel.log took its place.
+            let _ = std::fs::remove_file(format!("{LOG_DIR}/dmesg.log"));
             rng::seed();
             settings::load(Path::new(SETTINGS));
         }
