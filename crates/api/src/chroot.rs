@@ -60,7 +60,6 @@ pub struct Chroot {
     pub release: String,
     /// Whether this kernel lets a chroot have a release of its own: ours on the Paperwhite 3
     /// does, others don't.
-    #[serde(default)]
     pub release_settable: bool,
     /// dwindle's mounts in it, by source: `proc`, `store` and the rest, or a path.
     pub mounts: Vec<String>,
