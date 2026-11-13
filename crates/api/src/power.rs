@@ -38,14 +38,19 @@ pub struct Needs {
     pub low_latency: bool,
     /// No sleeping at all, not even for the power button.
     pub critical: bool,
+    /// The CPU at its top speed, which keeps the memory bus fast too: for work that has to
+    /// keep up with a clock, such as a Bluetooth audio stream, which the UART can't carry at
+    /// the bus's low frequency.
+    pub fast_cpu: bool,
 }
 
 impl Needs {
-    pub const NOTHING: Needs = Needs { awake: false, light: false, low_latency: false, critical: false };
+    pub const NOTHING: Needs = Needs { awake: false, light: false, low_latency: false, critical: false, fast_cpu: false };
     pub const AWAKE: Needs = Needs { awake: true, ..Needs::NOTHING };
     pub const LIGHT: Needs = Needs { light: true, ..Needs::NOTHING };
     pub const LOW_LATENCY: Needs = Needs { low_latency: true, ..Needs::NOTHING };
     pub const CRITICAL: Needs = Needs { awake: true, critical: true, ..Needs::NOTHING };
+    pub const FAST_CPU: Needs = Needs { fast_cpu: true, ..Needs::NOTHING };
 }
 
 impl BitOr for Needs {
@@ -57,13 +62,14 @@ impl BitOr for Needs {
             light: self.light || o.light,
             low_latency: self.low_latency || o.low_latency,
             critical: self.critical || o.critical,
+            fast_cpu: self.fast_cpu || o.fast_cpu,
         }
     }
 }
 
 impl std::fmt::Display for Needs {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let names = [(self.critical, "critical"), (self.awake && !self.critical, "awake"), (self.light, "light"), (self.low_latency, "low-latency")];
+        let names = [(self.critical, "critical"), (self.awake && !self.critical, "awake"), (self.light, "light"), (self.low_latency, "low-latency"), (self.fast_cpu, "fast-cpu")];
         let names: Vec<&str> = names.iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect();
         f.write_str(if names.is_empty() { "nothing" } else { "" })?;
         f.write_str(&names.join(" "))

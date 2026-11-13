@@ -156,6 +156,11 @@ impl Hold {
         self.with(Needs::LOW_LATENCY)
     }
 
+    /// The CPU at its top speed, and with it the memory bus.
+    pub fn fast_cpu(self) -> Hold {
+        self.with(Needs::FAST_CPU)
+    }
+
     /// No sleeping, even when the user asks: for work that must not be
     /// cut short, like writing a disk image.
     pub fn critical(self) -> Hold {

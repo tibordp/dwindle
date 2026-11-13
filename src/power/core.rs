@@ -381,10 +381,11 @@ impl Core {
             }
         };
 
-        let fast_cpu = sleep.is_none() && self.awake == Awake::Full && now < self.last_activity + FAST_CPU;
-        if fast_cpu {
+        let recent = self.awake == Awake::Full && now < self.last_activity + FAST_CPU;
+        if sleep.is_none() && recent {
             soon(self.last_activity + FAST_CPU);
         }
+        let fast_cpu = sleep.is_none() && (recent || self.any(|n| n.fast_cpu));
 
         Plan { light, low_latency: self.any(|n| n.low_latency), sleep, fast_cpu, again, next }
     }
@@ -526,6 +527,16 @@ mod tests {
         assert!(plan.fast_cpu);
         assert!(plan.next.is_some_and(|n| n <= s(10) + FAST_CPU), "{plan:?}");
         assert!(!core.plan(s(10) + FAST_CPU).fast_cpu);
+    }
+
+    #[test]
+    fn a_hold_can_keep_the_cpu_fast() {
+        let mut core = Core::new(s(0), policy(), true);
+        assert!(!core.plan(s(10)).fast_cpu);
+        core.add_hold(1, hold("bluetooth audio", Needs::AWAKE | Needs::FAST_CPU));
+        assert!(core.plan(s(10)).fast_cpu, "long after any activity");
+        core.set_needs(1, Needs::AWAKE);
+        assert!(!core.plan(s(10)).fast_cpu);
     }
 
     #[test]
