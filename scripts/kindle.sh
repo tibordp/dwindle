@@ -81,7 +81,7 @@ build_shim() {
 build_recovery() {
     [ -z "${DWINDLE_RELEASE:-}" ] || return 0
     CARGO_TARGET_DIR=$RECOVERY_TARGET cargo zigbuild --release --no-default-features --target "$TARGET"
-    if LC_ALL=C strings "$RECOVERY_BIN" | grep -E '/var/local|authorized_keys|3\.0\.35-dwindle'; then
+    if LC_ALL=C strings "$RECOVERY_BIN" | grep -E '/var/local|authorized_keys|3\.0\.35-dwindle|4\.1\.15-dwindle'; then
         echo "recovery must not depend on /var/local or our kernel: see docs/recovery.md" >&2
         exit 1
     fi

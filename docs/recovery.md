@@ -57,7 +57,7 @@ feature, new or existing. If so, it has to manage without the features left out.
 | `sleep` | It never suspends. |
 | `timezones` | Everything's UTC, and the tz database isn't in the binary. |
 | `kexec` | No `kexec` in the shell. |
-| `kernel` | No kernel of ours built in, nor modules: recovery stays on Amazon's kernel, with IPv4 only, and its modules come from the root, as stock left them. `scripts/kindle.sh build` fails if the recovery binary mentions `3.0.35-dwindle`. |
+| `kernel` | No kernel of ours built in, nor modules: recovery stays on Amazon's kernel, with IPv4 only, and its modules come from the root, as stock left them. `scripts/kindle.sh build` fails if the recovery binary mentions `3.0.35-dwindle` or `4.1.15-dwindle`. |
 | `chroots` | No chroots, nor the cgroup hierarchy or devpts. |
 | `resolver` | No stub resolver: `/var/run/resolv.conf` names the name servers themselves. |
 
@@ -70,7 +70,7 @@ As a backstop, `scripts/kindle.sh build` fails if the recovery binary mentions
 |---|---|---|
 | The binary | the root filesystem | nothing runs |
 | USB and panel modules | `/lib/modules` on the root filesystem | loaded optimistically: logged, and it carries on without |
-| Wi-Fi modules and firmware | the root filesystem, `/opt/ar6k` | no Wi-Fi |
+| Wi-Fi modules and firmware | the root filesystem, `/opt/ar6k` on the Paperwhite 3, `/opt/brcm_4343w` on the Kindle basic 10th generation | no Wi-Fi |
 | `/etc/resolv.conf`, a symlink into `/var/run` | the root filesystem | no name lookups |
 | The waveform | nothing of ours: see below | |
 
@@ -105,6 +105,14 @@ reformats it if that fails. So diags can't be counted on to boot.
 
 So there's a recovery of Amazon's below ours, which doesn't depend on anything of
 ours. This is from its strings and the boot log, not from reading the code.
+
+On the Kindle basic 10th generation, the initramfs is in the Android boot image on p1, and its
+`/init` is the same program, going by its strings: it mounts the waveform's partition, p2, at
+`/mnt/wfm`, loads the panel's driver from its own `/lib/modules` with the waveform's name,
+reads the same two files on the root, and looks for updates on the user store, p10. Recovery,
+on Amazon's kernel, takes the panel as that leaves it, as on the Paperwhite 3. On our kernel,
+main mounts the waveform's partition and loads the panel's driver itself
+([filesystem.md](filesystem.md)).
 
 ## The home page
 

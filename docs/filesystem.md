@@ -8,6 +8,10 @@ a path.
 The recovery build doesn't use any of the files on `/var/local`: see
 [recovery.md](recovery.md).
 
+The sections below are the Kindle Paperwhite 3's. The Kindle basic 10th generation's
+differences are in [their own section](#the-kindle-basic-10th-generation): the rest is the
+same on both.
+
 ## Partitions (eMMC, `mmcblk0`)
 
 | Partition | Size | Contents | dwindle |
@@ -196,9 +200,52 @@ Not storage, but the kernel interfaces dwindle writes and reads:
 |---|---|
 | `resolv.conf` | the stub resolver, or in recovery the name servers, as above |
 | `store/` | where the user store is mounted |
-| `cgroup/` | the cgroup hierarchy, freezer and cpuacct, mounted at boot on our kernel; `chroots/NAME/` for each chroot that's been run |
+| `cgroup/` | the cgroup hierarchy, freezer and cpuacct, mounted at boot on our kernel, or with no controllers (`name=dwindle`) on the Kindle basic 10th generation's; `chroots/NAME/` for each chroot that's been run |
 | `chroots/NAME/` | empty: the mount point for a chroot's image, in its own namespace only |
 | `chroots/hostname`, `chroots/localtime` | written as a chroot starts, and bound into it |
+
+## The Kindle basic 10th generation
+
+Its eMMC is `mmcblk1`, with a GPT, and U-Boot in `mmcblk1boot0`:
+
+| Partition | Name | Contents | dwindle |
+|---|---|---|---|
+| `mmcblk1p1` | boot | an Android boot image: Amazon's kernel, its initramfs (uncompressed newc cpio) and the device tree | read only, for Amazon's panel driver, out of the initramfs ([`sys/bootimage.rs`](../src/sys/bootimage.rs)) |
+| `mmcblk1p2` | wfm | 4 MiB, FAT12: `waveform_to_use/*.wrf.gz` and `images/*.raw.gz` | on our kernel, the waveform's name read from it, and mounted read-only at `/mnt/wfm`, where Amazon's panel driver reads the waveform itself; never written |
+| `mmcblk1p3` | keys | Amazon's | untouched |
+| `mmcblk1p4`, `p5` | reserved | | untouched |
+| `mmcblk1p6` | miscdata | Amazon's | untouched |
+| `mmcblk1p7` | snapshot | Lab126's "Falcon", which our kernel doesn't use (`nofalcon`) | untouched |
+| `mmcblk1p8` | system | the root filesystem, ext3 | as `mmcblk0p1` on the Paperwhite 3 |
+| `mmcblk1p9` | cache | `/var/local`, ext3 | as `mmcblk0p3` |
+| `mmcblk1p10` | userdata | the user store: an MBR of its own, with its FAT32 filesystem 8 KiB in | as `mmcblk0p4` |
+
+Nothing before p1 holds the waveform here, but U-Boot, the boot image and the waveform's
+partition are left as they are all the same.
+
+On the root besides: `/opt/brcm_4343w/wifi/firmware/fw_bcmdhd_sr.bin` and
+`/opt/brcm_4343w/wifi/nvram/nvram_wfo.txt`, the Wi-Fi firmware and its NVRAM, which `bcmdhd`
+reads itself by the paths it's given (stock's files, not dwindle's to pass on); and `/mnt/wfm`,
+empty, where the waveform's partition is mounted. Amazon's modules are under
+`/lib/modules/4.1.15-lab126`: `kernel/drivers/net/wireless/bcmdhd/bcmdhd.ko`,
+`kernel/drivers/input/touchscreen/cyttsp5{,_i2c}.ko`, and USB's (see above). Its panel's
+driver is loaded by Amazon's initramfs on Amazon's kernel, and by main from the boot image on
+ours. On our kernel, these modules come from the binary.
+
+Devices: `/dev/input/event1` (the power button, the PMIC's), `/dev/input/event2`
+(touchscreen), `/dev/mmcblk1p1` and `/dev/mmcblk1p2`, read-only, `/dev/mmcblk1p9` (mounted),
+and `/dev/mmcblk1p10` and `/dev/loop0` (the user store). `/dev/dwindle-buffer` isn't used, as
+both kernels have sealed memfds.
+
+Kernel interfaces, in place of the Paperwhite 3's:
+
+- Power: `/sys/class/power_supply/bd71827_bat` and `bd71827_ac`,
+  `/sys/class/power_supply/imx_usb_charger/present`, `/sys/bus/platform/devices/rex_hall/hall_detect`
+  (the lid), `/sys/class/backlight/bl`, and `/sys/class/leds/{green,amber}`.
+- Touch: `/sys/bus/i2c/devices/1-0024/enable_grip_suppression`.
+- USB: configfs, as above.
+- `/proc/device-tree`, written out as a flattened device tree for a kexec into our kernel
+  ([`sys/fdt.rs`](../src/sys/fdt.rs)).
 
 ## Writes from the shell
 

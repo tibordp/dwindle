@@ -1,27 +1,33 @@
 # dwindle
 
-A userland for the Kindle Paperwhite 3, written in Rust: one binary that runs as PID 1 in
-place of Amazon's software and does the work itself: booting, networking, SSH and a shell,
+A userland for the Kindle Paperwhite 3 and the Kindle basic 10th generation, written in Rust:
+one binary that runs as PID 1 in place of Amazon's software and does the work itself: booting, networking, SSH and a shell,
 the E Ink screen and its apps, and power management. Most apps run as the same binary, each
 in a process of its own; other software runs only in chroots.
 [`docs/architecture.md`](docs/architecture.md) describes how it fits together.
 
 A Kindle running dwindle is called a Dwindle here.
 
-## The device
+## The devices
 
-dwindle runs on the Kindle Paperwhite 3 (7th generation, Wi-Fi), on Amazon's firmware
-5.16.2.1.1, jailbroken, with SSH working in stock. The first install refuses unless
-`/sbin/init` is that firmware's. Other Kindles, the 3G models' modem, and other firmware
-versions aren't supported.
+dwindle runs on two Kindles, jailbroken, with SSH working in stock:
+
+- **The Kindle Paperwhite 3** (7th generation, Wi-Fi), on Amazon's firmware 5.16.2.1.1. The
+  first install refuses unless `/sbin/init` is that firmware's.
+- **The Kindle basic 10th generation** (2019), on Amazon's firmware 5.18.1.1.1. Its panel is
+  600×800, and the screen is laid out as on the Paperwhite and scaled. Releases and
+  `scripts/kindle.sh` don't cover it yet: building and installing for it is by hand, below.
+
+Other Kindles, the 3G models' modem, and other firmware versions aren't supported.
+[`docs/architecture.md`](docs/architecture.md) has how the two differ.
 
 ## Features
 
 - **Boot:** mounts the filesystems, makes the device nodes, loads the kernel modules and
   serves firmware to the drivers, and keeps a log on flash that survives a hard reset.
 - **Kernel:** Amazon's kernel rebuilt from their source, with IPv6 and a few additions, built
-  into the main binary. The main build boots into it on every boot by kexec, through a module
-  of ours, since Amazon's kernel has no kexec.
+  into the main binary for the board it's for. The main build boots into it on every boot by
+  kexec, through a module of ours, since Amazon's kernel has no kexec.
 - **Networking:** USB networking (CDC ECM, which macOS and Linux support without extra
   drivers) with a DHCP server for the computer on the cable, and Wi-Fi (WPA2-Personal, or open) with a
   built-in supplicant and DHCP client. IPv6 alongside IPv4, by SLAAC or a fixed address, on
@@ -63,8 +69,9 @@ The safeguards:
   from a trial slot, and its Replace recovery tile makes it recovery. See
   [`docs/recovery.md`](docs/recovery.md).
 - **Below that,** Amazon's own recovery takes an update file on the user store, over USB.
-- **The raw area before the first partition is never written.** The panel's waveform is
-  there, and without it the panel can't show anything.
+- **The panel's waveform is never written.** It's in the raw area before the first partition
+  on the Paperwhite 3, and on a partition of its own on the Kindle basic 10th generation, and
+  without it the panel can't show anything.
 
 Installing the shim is the one risky step: a shim that didn't run would leave nothing to
 boot. Back up the whole eMMC first, from stock:
@@ -75,7 +82,9 @@ ssh -p 2222 root@KINDLE 'dd if=/dev/mmcblk0boot0 bs=1M' > mmcblk0boot0.img
 ssh -p 2222 root@KINDLE 'dd if=/dev/mmcblk0boot1 bs=1M' > mmcblk0boot1.img
 ```
 
-`KINDLE` and the port are wherever stock's SSH server answers.
+`KINDLE` and the port are wherever stock's SSH server answers. On the Kindle basic 10th
+generation, the eMMC is `mmcblk1`, so the commands read `mmcblk1`, `mmcblk1boot0` and
+`mmcblk1boot1`.
 
 ## Installing a release
 
@@ -108,6 +117,19 @@ ssh root@dwindle.local reboot
 A Dwindle is `dwindle.local` (or the name in `/system/hostname`) while it's awake, over Wi-Fi
 or USB; over USB it's also `192.168.15.244`. `help` in the shell lists its commands.
 
+### On the Kindle basic 10th generation
+
+There's no release for the Kindle basic 10th generation, and `scripts/kindle.sh install`
+refuses its stock. Build dwindle for it (see Building, with `DWINDLE_BOARD=kindle10`), then
+from stock's shell, with the root remounted
+read-write: copy the shim to `/sbin/init`, keeping stock's as `/sbin/init.orig`, the main build
+to `/sbin/dwindle.main`, and the recovery build to `/sbin/dwindle.trial`; write `trial` to
+`/etc/dwindle.slot` and reboot. That boots the recovery build from the trial slot: log in with
+the password on its screen, and `recovery replace` in its shell (or its Replace recovery tile)
+makes it recovery; then `arm` and `reboot` boot main. Once dwindle is running,
+`clean` lists stock's files, and `clean --delete` removes them, which frees the root's space:
+there's room for main and recovery beside stock, but not for much more.
+
 ## Building
 
 You need:
@@ -126,6 +148,18 @@ modules/build.sh
 scripts/kindle.sh build
 scripts/test.sh
 ```
+
+Those build the Paperwhite 3's. For the Kindle basic 10th generation, the kernel and the module for
+Amazon's kernel are built with `BOARD=kindle10`, and dwindle with `DWINDLE_BOARD=kindle10`, in
+a target directory of its own:
+
+```sh
+BOARD=kindle10 modules/build-kernel.sh
+BOARD=kindle10 modules/build.sh
+DWINDLE_BOARD=kindle10 CARGO_TARGET_DIR=target/kt4 cargo zigbuild --release --target armv7-unknown-linux-musleabihf
+```
+
+The recovery build and the shim are the same for both.
 
 `scripts/kindle.sh build` builds the main build, the recovery build and the shim;
 `scripts/test.sh` tests the main build with our kernel and without it, and the recovery
@@ -170,7 +204,8 @@ cargo run -p dwindle-sim
 - `crates/sim`: the simulator.
 - `crates/shim`: `/sbin/init`, which chooses the slot to boot. `scripts/test-shim.sh` and
   `scripts/test-shim-qemu.sh` run it through its cases.
-- `modules/`: building our kernel and modules from Amazon's source.
+- `src/board.rs`: everything that differs between the two Kindles.
+- `modules/`: building our kernels and modules from Amazon's source.
 - `kernel/`: not in git: Amazon's source, and the kernel and modules built from it.
 - `scripts/`: building, testing, installing, releasing.
 - [`docs/filesystem.md`](docs/filesystem.md): every path dwindle touches, partition by

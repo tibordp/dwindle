@@ -3,8 +3,8 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>dwindle: a userland for the Kindle Paperwhite 3</title>
-    <meta name="description" content="dwindle replaces the Kindle Paperwhite 3's software with one Rust binary: its own boot, networking, SSH, an E Ink UI and apps.">
+    <title>dwindle: a userland for Kindles</title>
+    <meta name="description" content="dwindle replaces the software of the Kindle Paperwhite 3 and the Kindle basic 10th generation with one Rust binary: its own boot, networking, SSH, an E Ink UI and apps.">
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -19,10 +19,11 @@
 
     <section class="intro">
         <div>
-            <h1>A new userland for the Kindle Paperwhite&nbsp;3</h1>
+            <h1>A new userland for Kindles</h1>
             <p>
-                dwindle is one Rust binary that runs as PID&nbsp;1 in place of Amazon's software,
-                and does the work itself: booting, Wi-Fi and USB networking, SSH, the E Ink
+                dwindle is one Rust binary that runs as PID&nbsp;1 in place of Amazon's software on
+                the Kindle Paperwhite&nbsp;3 and the Kindle basic 10th&nbsp;generation, and does the
+                work itself: booting, Wi-Fi and USB networking, SSH, the E Ink
                 screen and its apps, and power management. A Kindle running it is a Dwindle.
             </p>
             <a class="button primary" href="https://github.com/tibordp/dwindle/releases">Download</a>
@@ -129,17 +130,18 @@
         <h2>Before you install</h2>
         <div class="points">
             <div>
-                <h3>The device</h3>
+                <h3>The devices</h3>
                 <p>A Kindle Paperwhite 3 (7th generation, Wi-Fi) on Amazon's firmware 5.16.2.1.1,
-                jailbroken, with SSH working. Other Kindles and other firmware versions aren't
-                supported. dwindle doesn't read e-books, and has nothing of Amazon's store.</p>
+                or a Kindle basic 10th generation (2019) on 5.18.1.1.1, jailbroken, with SSH
+                working. Other Kindles and other firmware versions aren't supported. dwindle
+                doesn't read e-books, and has nothing of Amazon's store.</p>
             </div>
             <div>
                 <h3>The risks</h3>
                 <p>dwindle replaces the system that boots. Amazon's system stays on the disk beside
                 it, and booting dwindle lasts one boot, so after any failure the next boot is a
-                recovery build. The raw area before the first partition, where the panel's
-                waveform is, is never written. Back up the whole eMMC before installing all the
+                recovery build. The panel's waveform, which Amazon keeps apart from the
+                filesystems, is never written. Back up the whole eMMC before installing all the
                 same: the
                 <a href="https://github.com/tibordp/dwindle#risks-and-the-safeguards">README</a>
                 says how.</p>
@@ -151,8 +153,10 @@
                 <pre>DWINDLE_RELEASE=path/to/dwindle-VERSION scripts/kindle.sh install
 scripts/kindle.sh arm
 scripts/kindle.sh ssh reboot</pre>
-                <p>The <a href="https://github.com/tibordp/dwindle#installing-a-release">README</a>
-                has the details, and how to build dwindle yourself.</p>
+                <p>Those steps are for the Paperwhite 3. The Kindle basic 10th generation has no release
+                yet: dwindle has to be built for it and installed by hand. The
+                <a href="https://github.com/tibordp/dwindle#installing-a-release">README</a>
+                has the details for both, and how to build dwindle.</p>
             </div>
         </div>
     </section>

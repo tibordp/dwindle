@@ -36,6 +36,10 @@ release workflow.
   page in the main build shows it, and a release ships it, so after a change of dependencies,
   run the script and commit the new `THIRD-PARTY.md`.
 
+Releases and CI are the Kindle Paperwhite 3's: its kernel, and dwindle built with it. The
+Kindle basic 10th generation's main build, with its own kernel (`DWINDLE_BOARD=kindle10`), is
+built by hand for now, as the README says.
+
 `.github/workflows/release.yml` runs for a tag `v*`. It checks that the tag is the workspace's
 version, builds the kernel, then the main, recovery and shim builds with `scripts/kindle.sh
 build` (which checks that the recovery build doesn't depend on our kernel or on `/var/local`),

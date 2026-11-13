@@ -1,7 +1,8 @@
 # How dwindle fits together
 
-dwindle replaces everything Amazon runs on a Kindle Paperwhite 3 after the bootloader: the
-main build boots a kernel of its own, built from Amazon's source. This is the whole of it, from the bootloader to a finger on the screen: the parts,
+dwindle replaces everything Amazon runs on a Kindle Paperwhite 3 or a Kindle basic 10th
+generation after the bootloader: the main build boots a kernel of its own, built from Amazon's
+source. This is the whole of it, from the bootloader to a finger on the screen: the parts,
 each one's responsibilities, and how they talk. For the detail of a part, follow the
 links; the other documents go deeper and this one doesn't repeat them:
 
@@ -13,14 +14,29 @@ links; the other documents go deeper and this one doesn't repeat them:
 
 These describe the parts that exist. Plans not built yet are in [../TODO.md](../TODO.md).
 
-## The machine
+## The machines
 
-An i.MX6 SoloLite: one Cortex-A9 core, 396 to 996 MHz, with no hardware division, and 512
-MiB of RAM. A 1072×1448 E Ink panel at 300 ppi behind an EPDC, a multitouch
-screen, a frontlight, a MAX77696 PMIC (battery, charger, RTC, lights), an ath6kl Wi-Fi
-chip and a USB port, used as a device. U-Boot boots Amazon's 3.0.35 kernel, which has no
-devtmpfs and no `getrandom`, loads firmware through userspace, and loads only modules built
-from Amazon's source. The main build replaces that kernel with ours at boot (see Booting).
+Two boards, which `board.rs` tells apart at boot: everything that differs between them, from
+the disk's partitions to the panel's driver, is a field of [`board::Board`](../src/board.rs),
+so the code above it is the same.
+
+| | Kindle Paperwhite 3 (2015, "Wario") | Kindle basic 10th generation (2019, "Rex") |
+|---|---|---|
+| SoC | i.MX6 SoloLite: one Cortex-A9, 396 to 996 MHz | i.MX6SLL: one Cortex-A9, up to 996 MHz |
+| RAM | 512 MiB | 512 MiB |
+| Panel | 1072×1448, 300 ppi, behind an EPDC | 600×800, 167 ppi, behind the same EPDC family; the toolkit lays out at 1072 wide and scales ([ui.md](ui.md)) |
+| Touch | Cypress TrueTouch Gen4, protocol B | Cypress Gen5, protocol A |
+| PMIC | MAX77696: battery, charger, RTC, lights | ROHM BD71827: battery, charger, RTC; the lights are LED classes |
+| Wi-Fi | ath6kl | Broadcom 4343W (`bcmdhd`) |
+| Amazon's kernel | 3.0.35, with ATAGs | 4.1.15, with a device tree, in an Android boot image on p1 |
+| Our kernel | `3.0.35-dwindle` | `4.1.15-dwindle` |
+| eMMC | `mmcblk0`, MBR | `mmcblk1`, GPT |
+
+Both have a frontlight and a USB port, used as a device. U-Boot boots Amazon's kernel, signed
+on the Kindle basic 10th generation, so our kernel only ever comes by kexec. Amazon's 3.0 has
+no devtmpfs and no `getrandom`, loads firmware through userspace, and loads only modules built
+from Amazon's source. The main build replaces Amazon's kernel with ours at boot (see Booting),
+built for the board it's for (`DWINDLE_BOARD`, [../modules/README.md](../modules/README.md)).
 
 Three things about this hardware shape everything:
 
@@ -101,6 +117,8 @@ These are the decisions the rest follows from. Change one knowingly.
 
 ## Booting
 
+On the Paperwhite 3:
+
 ```
  U-Boot (mmcblk0boot0)
    └─ kernel at 0x41000, initramfs linked in
@@ -115,7 +133,7 @@ These are the decisions the rest follows from. Change one knowingly.
                        └─ otherwise, or if that won't run: exec /sbin/dwindle.recovery
 ```
 
-**Our kernel** is Amazon's, built from their tarball with IPv6, cgroups v1 (the freezer and CPU
+**Our kernel**, on the Paperwhite 3, is Amazon's, built from their tarball with IPv6, cgroups v1 (the freezer and CPU
 accounting), `setns` for mount namespaces, UTS namespaces whose kernel release can be set,
 a standard `/proc/meminfo` with `MemAvailable`, `getrandom()`, an entropy estimate that
 reading doesn't spend, and a few fixes to Amazon's code (`modules/kernel.config` and
@@ -137,6 +155,19 @@ next boot goes through U-Boot and the shim into recovery, as when a slot dies.
 U-Boot, Amazon's kernel and its initramfs are Amazon's and stay untouched, along with
 everything on the disk before p1, without which the panel can't show anything. The boot chain's detail is in
 [recovery.md](recovery.md).
+
+**On the Kindle basic 10th generation** the chain is the same from U-Boot, in
+`mmcblk1boot0`, to the shim, with Amazon's kernel, its initramfs and the device tree in an
+Android boot image on p1, the waveform on a partition of its own, p2, and the root on p8. Our kernel is
+Amazon's 4.1.15 with IPv6, TUN, configfs gadgets and FAT `fallocate`
+(`modules/kernel-kindle10.config` and `modules/patches-kindle10/series`), released as
+`4.1.15-dwindle`, and kexec writes it a device tree from the running kernel's, with the eMMC
+handed to the kernel's own SD/MMC driver and Lab126's Falcon code switched off (`nofalcon`).
+Amazon's panel driver can't be built from their source, so main loads it into our kernel from
+the boot image's initramfs, with its version checks waived. Our kernel has neither the cgroup
+freezer nor CPU accounting, as each changes structures that driver reaches, so chroots there
+have a cgroup hierarchy with no controllers (see Chroots). The detail is in
+[../modules/README.md](../modules/README.md).
 
 **The shim** is the only part that can't be fixed in place, so it's `no_std`, depends only
 on libc, and is short enough to read in one sitting. Deleting the slot file before running
@@ -778,8 +809,11 @@ mount but the store's:
 | a path | as given | any of dwindle's paths, bound |
 
 **Running is having a process in its cgroup**, `/var/run/cgroup/chroots/NAME`, with the freezer
-and CPU accounting. `chroots::spawn` runs `dwindle chroot-helper`, which ends by execing the
-program:
+and CPU accounting. On the Kindle basic 10th generation, whose kernel has neither, it's a
+hierarchy with no controllers, `name=dwindle`: it still says which processes are a chroot's,
+but stopping one kills its processes in rounds until none is left, rather than freezing them
+first, and there's no CPU time to show. `chroots::spawn` runs `dwindle chroot-helper`, which
+ends by execing the program:
 
 - **The first** gets a free loop device from `loop1` to `loop7`, set to let go of the image by
   itself once nothing has it. The helper makes a mount namespace, mounts the image and the

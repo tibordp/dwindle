@@ -399,7 +399,7 @@ kept in `kindle10-amazons-symtypes/`. Only networking types, which IPv6 reshapes
 driver never touches, may differ (`mxc_epdc_v2_fb.networking`). That's why the cgroup freezer
 and cpuacct, which the Paperwhite 3's kernel has, aren't in this one: each controller changes
 `struct cgroup`, which the slab, `struct page` and `struct module` reach, and the module
-couldn't be loaded safely.
+couldn't be loaded safely. Chroots make do with a cgroup hierarchy that has no controllers.
 
 The module also reaches into the PXP driver's `struct pxp_tx_desc`, which no symbol's CRC
 covers. Amazon's module was built without its `pixel_nums`, which nothing uses, and with it
