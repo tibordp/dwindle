@@ -768,8 +768,8 @@ impl Geometry {
     }
 }
 
-/// The board: a square as wide as the space given. The squares whose look changed since it
-/// last drew go out fast, however many messages came between.
+/// The board: the biggest square that fits the space given, in its middle. The squares whose
+/// look changed since it last drew go out fast, however many messages came between.
 struct Board {
     looks: [Look; 81],
 }
@@ -1016,7 +1016,10 @@ impl Component for Sudoku {
             ])
             .collect();
         let pad = grid([Track::Fr(1); 6], keys).spacing(theme::SPACE_S);
-        let content = column([header.into(), board, pad.into()]).spacing(theme::SPACE_M).padding(theme::SPACE_S);
+        // The board takes the height the header and keypad leave, so on a panel shorter for its
+        // width, as the Kindle basic 10th generation's, it's smaller rather than the keypad
+        // running into the bottom margin.
+        let content = column([header.into(), expand(board).into(), pad.into()]).spacing(theme::SPACE_M).padding(theme::SPACE_S);
         let asking = s.asking.then(|| {
             let mut ask = dialog(match &s.game {
                 Some(game) if !game.solved() => "How hard should the new puzzle be? The puzzle in progress will be lost.",
