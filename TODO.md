@@ -125,8 +125,9 @@ Bluetooth and no sound card; the Paperwhite 3 has neither.
   socket carries opening, pausing, resuming, draining and the position played.
   No mixer for now, and no system sounds (a splash, touch feedback): a mixer can come later
   behind the same API.
-- **Still to decide:** whether a second app asking takes the output over, the first told and
-  paused, or is refused until the first lets go.
+- A second app asking while one has the output is refused, until the first lets go. The claim
+  lasts as long as its handle, so an app that stops or crashes lets go without trying; pausing
+  keeps it, and an app gives it up once it's done playing, not at every pause.
 - Outputs behind one interface: A2DP to paired headphones first; an ALSA device, such as a
   USB DAC, later, which needs the USB port as a host, which neither Kindle uses yet.
 - Decoding is the app's, in its own process, so a bad file can't take PID 1 down.
