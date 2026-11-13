@@ -31,6 +31,9 @@ const KEEP: &[&str] = &[
     "/lib/firmware",
     "/lib/modules",
     "/lost+found",
+    // Where the Kindle basic 10th generation's waveform partition is mounted before Amazon's
+    // panel driver loads on our kernel.
+    "/mnt/wfm",
     // Wi-Fi firmware: the Paperwhite 3's, and the Kindle basic 10th generation's.
     "/opt/ar6k",
     "/opt/brcm_4343w",

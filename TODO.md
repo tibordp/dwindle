@@ -190,4 +190,10 @@ our own kernel comes by kexec, as on the PW3. p3 `keys`, p6 `miscdata` and p7 `s
 5. **In main:** done: built with `DWINDLE_BOARD=kindle10`, main has our kernel and kexecs
    into it at boot. Releases, CI and `scripts/kindle.sh` still build for the Paperwhite 3
    alone.
-6. Then recovery on the KT4, its slot, and stock removed, which frees the root's space.
+6. **Recovery:** done: the recovery build is the KT4's recovery, and stock is removed. Its
+   digitizer can't reach the Replace recovery tile's dialog, so recovery's shell has
+   `recovery replace`.
+
+Left over: one armed boot from the trial slot ended in a power cycle that wiped its log, and
+hasn't happened again; Amazon's panel driver reads its waveform from `/mnt/wfm` itself, which
+it might instead ask for as firmware, as our PW3 driver does, so `clean` keeps that folder.
