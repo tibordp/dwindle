@@ -123,6 +123,14 @@ pub fn available() -> io::Result<()> {
     Ok(())
 }
 
+/// Whether this kernel lets a chroot have a kernel release of its own: `osrelease` is
+/// writable, in a UTS namespace of the chroot's, only where the kernel was patched for it,
+/// which also makes the file 0644 rather than 0444 (`modules/patches/0003-uts-release.patch`).
+pub fn release_settable() -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata("/proc/sys/kernel/osrelease").is_ok_and(|m| m.permissions().mode() & 0o200 != 0)
+}
+
 /// Whether `release` can be a chroot's kernel release: it must fit in `uname`'s field, as one
 /// word, since scripts use it as one, in paths and comparisons. Empty is the kernel's own.
 pub fn valid_release(release: &str) -> bool {
@@ -317,6 +325,7 @@ pub fn listing() -> dwindle_api::chroot::Listing {
                 writable: c.writable,
                 user: c.user,
                 release: c.release,
+                release_settable: release_settable(),
                 mounts: c.mounts.into_iter().map(|m| m.source).collect(),
                 name: c.name,
                 image: c.image,

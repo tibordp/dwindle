@@ -148,6 +148,9 @@ struct State {
     /// The user and kernel release typed on a chroot's settings.
     user: String,
     release: String,
+    /// Whether the chroot's settings have the kernel release, decided as they open and kept
+    /// until they close, so the page doesn't move when one is cleared.
+    release_field: bool,
     /// The chroot asked about removing.
     removing: Option<String>,
     form: Form,
@@ -447,6 +450,7 @@ impl Component for Terminal {
             Msg::Settings(name) => {
                 state.user = state.chroot(&name).map(|c| c.user.clone()).unwrap_or_default();
                 state.release = state.chroot(&name).map(|c| c.release.clone()).unwrap_or_default();
+                state.release_field = state.chroot(&name).is_some_and(|c| c.release_settable || !c.release.is_empty());
                 state.screen = Screen::Settings(name);
             }
             Msg::Writable(on) => return configure(state, Setting::Writable(on)),
@@ -790,18 +794,28 @@ fn settings(state: &State, c: &Chroot) -> Element<Msg> {
     for path in c.mounts.iter().filter(|m| m.starts_with('/')) {
         items.push(small(path.clone()));
     }
-    items.push(heading("Kernel release"));
-    items.push(
-        row([
-            expand(text_input(&state.release).placeholder(kernel_release()).on_change(Msg::Release).on_submit(Msg::SaveRelease)).into(),
-            button("Save").enabled(state.release.trim() != c.release).on_press(Msg::SaveRelease).into(),
-        ])
-        .spacing(theme::SPACE_S)
-        .align(Align::Center)
-        .into(),
-    );
-    items.push(small(format!("The kernel release uname reports in {}, for software that won't run on a kernel as old as this one. With the field empty, uname reports the real kernel release.", c.name)));
-    items.push(small(format!("Changes to mounts and the kernel release take effect the next time {} starts.", c.name)));
+    // Where the kernel can't give a chroot a release of its own, the field shows only to clear
+    // one set where it could, as a chroot with one wouldn't start.
+    let release = state.release_field;
+    if release {
+        items.push(heading("Kernel release"));
+        items.push(
+            row([
+                expand(text_input(&state.release).placeholder(kernel_release()).on_change(Msg::Release).on_submit(Msg::SaveRelease)).into(),
+                button("Save").enabled(state.release.trim() != c.release).on_press(Msg::SaveRelease).into(),
+            ])
+            .spacing(theme::SPACE_S)
+            .align(Align::Center)
+            .into(),
+        );
+    }
+    if c.release_settable {
+        items.push(small(format!("The kernel release uname reports in {}, for software that won't run on a kernel as old as this one. With the field empty, uname reports the real kernel release.", c.name)));
+    } else if release {
+        items.push(small(format!("This kernel can't give {} a kernel release of its own, and {} won't start with one set: empty the field and save.", c.name, c.name)));
+    }
+    let changes = if release { "Changes to mounts and the kernel release" } else { "Changes to mounts" };
+    items.push(small(format!("{changes} take effect the next time {} starts.", c.name)));
     if let Some(note) = &state.note {
         items.push(text(note.clone()).into());
     }
