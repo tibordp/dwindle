@@ -49,7 +49,7 @@ cd /k/linux
 
 # From the original each time, so that this can run again. GadgetFS was patched here once;
 # its original goes back too.
-for file in drivers/usb/gadget/inode.c drivers/usb/gadget/hid.c; do
+for file in drivers/usb/gadget/inode.c drivers/usb/gadget/hid.c drivers/usb/gadget/f_hid.c; do
     [ -e "$file.orig" ] || cp "$file" "$file.orig"
     cp "$file.orig" "$file"
 done

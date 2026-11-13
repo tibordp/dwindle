@@ -1,11 +1,17 @@
 g_hid takes a function's report descriptor, report length, interface subclass and protocol as
-parameters, and registers the "hidg" platform device it describes.
+parameters, and registers the "hidg" platform device it describes; and f_hid doesn't dequeue
+its request from an endpoint it has disabled, which takes stock's controller driver down.
 
 Ours. In 3.0, g_hid only makes a function for a "hidg" platform device that board code has
 registered, and the Kindle's board code registers none. dwindle's trackpad is that function: a
 kernel gadget answers the computer's requests inside setup(), as stock's controller driver,
 arcotg_udc, needs, and disables its endpoints when the computer goes away. See "The trackpad's
 gadget" in modules/README.md.
+
+f_hid's unbind disables its endpoint and then dequeues its request from it, which mainline's
+controller drivers take, but arcotg_udc's fsl_ep_dequeue reads the endpoint's descriptor, which
+disabling cleared: unloading g_hid, as before a sleep on USB power, was a NULL dereference and
+a panic. Disabling ends a request that's still queued already.
 
 The one patch that's also built for Amazon's kernel, as a module (modules/build.sh).
 --- a/drivers/usb/gadget/hid.c
@@ -123,3 +129,19 @@ The one patch that's also built for Amazon's kernel, as a module (modules/build.
 +		platform_device_unregister(hidg_own);
  }
  module_exit(hidg_cleanup);
+--- a/drivers/usb/gadget/f_hid.c
++++ b/drivers/usb/gadget/f_hid.c
+@@ -552,9 +552,11 @@
+ 	device_destroy(hidg_class, MKDEV(major, hidg->minor));
+ 	cdev_del(&hidg->cdev);
+ 
+-	/* disable/free request and end point */
++	/*
++	 * disable/free request and end point. dwindle: disabling ends a request still queued, and
++	 * arcotg_udc's dequeue reads the endpoint's descriptor, which disabling took away.
++	 */
+ 	usb_ep_disable(hidg->in_ep);
+-	usb_ep_dequeue(hidg->in_ep, hidg->req);
+ 	kfree(hidg->req->buf);
+ 	usb_ep_free_request(hidg->in_ep, hidg->req);
+ 
