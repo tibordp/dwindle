@@ -12,6 +12,7 @@ activity
 arrow-back-up
 backspace
 battery-2
+bluetooth
 bomb
 calculator
 calendar
@@ -59,10 +60,14 @@ layout-grid
 minus
 moon
 mouse
+music
 network
 notes
 pencil
+player-pause
 player-play
+player-skip-back
+player-skip-forward
 plus
 power
 printer
@@ -83,6 +88,7 @@ terminal-2
 trash
 usb
 users
+volume
 wifi
 wifi-1
 wifi-off
