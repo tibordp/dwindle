@@ -1,3 +1,4 @@
 # Patches to Amazon's 4.1.15 for the Kindle basic 10th generation, in order.
 0001-pxp-descriptor-as-amazons.patch
 0002-fat-fallocate-no-hide-stale.patch
+0003-poweroff-without-falcon.patch

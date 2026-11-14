@@ -1,0 +1,22 @@
+Powering off without Falcon: mmc_shipmode does nothing.
+
+The PMIC's power-off (bd71827_chip_poweroff) puts the eMMC to sleep through mmc_shipmode, which
+asks Lab126's Falcon services to send the commands. A kernel started by kexec can't reach them,
+so the call never returns, and the watchdog resets the board: powering off reboots. Our kernel
+runs with nofalcon, and the eMMC is then sdhci's, whose shutdown flushes the eMMC's cache and
+puts it to sleep before the power-off handler runs.
+
+--- a/drivers/falcon/block.c
++++ b/drivers/falcon/block.c
+@@ -962,6 +962,11 @@
+ 
+ void mmc_shipmode(void)
+ {
++	/* With Falcon off, the eMMC is sdhci's, which flushed and put it to sleep as it shut
++	 * down; and Falcon's services, which a kernel started by kexec can't reach, would never
++	 * return. */
++	if (!can_use_falcon())
++		return;
+ 	__mmc_sleep_step_0();
+ 	__mmc_sleep_step_1();
+ 	__mmc_sleep_step_2();

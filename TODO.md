@@ -256,3 +256,12 @@ our own kernel comes by kexec, as on the PW3. p3 `keys`, p6 `miscdata` and p7 `s
 Left over: one armed boot from the trial slot ended in a power cycle that wiped its log, and
 hasn't happened again; Amazon's panel driver reads its waveform from `/mnt/wfm` itself, which
 it might instead ask for as firmware, as our PW3 driver does, so `clean` keeps that folder.
+
+**Starting sometimes hangs.** On 2026-11-14 the first start after a power-off hung before
+main's second stage, and the watchdog power-cycled the board, which clears RAM: the shim had
+run, as it used the arm, but main never mounted `/var/local`, so nothing was logged. The user
+had seen starts hang before, possibly on ordinary reboots too. Powering off itself works since
+our kernel's patch 0003 (the PMIC's power-off called into Falcon, which never returned under
+kexec). Next: main's first stage keeps its log, and Amazon's kernel log, on `/var/local` before
+the kexec, so that the next hang shows whether it's in the first stage, the kexec or our
+kernel's start.

@@ -101,6 +101,10 @@ pub struct Power {
     pub leds: Leds,
     /// The front light's backlight class.
     pub backlight: &'static str,
+    /// Powering off waits for the USB cable to be pulled out: the PMIC turns the board on at
+    /// power on the cable, so the kernel's power-off waits for it to go, until the watchdog
+    /// restarts the board, about two minutes on.
+    pub off_waits_for_unplugging: bool,
 }
 
 /// How a battery driver reports, which differs from the kernel's documented units.
@@ -228,6 +232,7 @@ pub static PAPERWHITE_3: Board = Board {
         hall: Some("/sys/devices/system/wario_hall/wario_hall0/hall_detect"),
         leds: Leds::Max77696 { device: "/sys/devices/platform/imx-i2c.0/i2c-0/0-003c" },
         backlight: "/sys/class/backlight/max77696-bl",
+        off_waits_for_unplugging: false,
     },
     usb: Usb {
         // `fsl_otg_arc` handles cable detection; without `ehci_hcd` registered first the UDC
@@ -296,6 +301,8 @@ pub static KINDLE_10: Board = Board {
         hall: Some("/sys/bus/platform/devices/rex_hall/hall_detect"),
         leds: Leds::Classes { green: "/sys/class/leds/green", amber: "/sys/class/leds/amber", level: 30 },
         backlight: "/sys/class/backlight/bl",
+        // The BD71827's.
+        off_waits_for_unplugging: true,
     },
     usb: Usb {
         // The ChipIdea controller is built into both kernels, and so is its cable detection.

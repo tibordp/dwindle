@@ -406,6 +406,14 @@ covers. Amazon's module was built without its `pixel_nums`, which nothing uses, 
 the module reads the descriptor's `next` one word early and crashes on its first update:
 `patches-kindle10/0001-pxp-descriptor-as-amazons.patch` takes it out.
 
+Powering off goes through the PMIC's handler, which puts the eMMC to sleep with Lab126's
+`mmc_shipmode`, asking their Falcon services to send the commands. Under kexec those never
+return, and the watchdog restarted the board instead:
+`patches-kindle10/0003-poweroff-without-falcon.patch` makes `mmc_shipmode` do nothing with
+Falcon off, as the eMMC is then sdhci's, which has flushed it and put it to sleep by then. The
+handler still waits for power on the USB cable to go before it powers off, as the PMIC would
+start the board again at once, so on the cable the watchdog restarts it about two minutes on.
+
 ## The trackpad's gadget
 
 The trackpad is the kernel's HID gadget, `g_hid`, with the mouse's report descriptor. In 3.0,
