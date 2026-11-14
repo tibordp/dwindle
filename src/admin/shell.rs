@@ -178,8 +178,8 @@ const HELP_CLEAN: &str = "";
 #[cfg(feature = "bluetooth")]
 const HELP_BLUETOOTH: &str = "  bluetooth           whether Bluetooth is on, the controller's address and
                       versions, and the devices paired with
-  bluetooth on|off    power the controller, load its firmware and give it to
-                      the kernel as hci0; or take it away and power it off
+  bluetooth on|off    turn Bluetooth on or off, also across reboots: on, paired
+                      headphones connect, and are called as it comes on
   bluetooth scan [SECS]
                       look for devices for up to SECS (default 20); a device
                       must be in pairing mode, or visible, to be found
@@ -188,9 +188,9 @@ const HELP_BLUETOOTH: &str = "  bluetooth           whether Bluetooth is on, the
                       keep its link key; the device must be in pairing mode
   bluetooth forget ADDRESS
                       forget a device paired with
-  bluetooth play ADDRESS [PATH]
+  bluetooth play [PATH]
                       play a WAV file (16-bit, 44.1 or 48 kHz), or a tone of 5 s,
-                      to the paired headphones or speaker at ADDRESS
+                      to the headphones connected
   bluetooth test [SECS]
                       write names of 248 bytes to the controller and read each
                       back for SECS (default 10), counting those that come back
@@ -330,9 +330,7 @@ pub(super) fn complete(words: &[String], partial: &str) -> Vec<String> {
         #[cfg(feature = "bluetooth")]
         ["bluetooth"] => words(&["on", "off", "scan", "pair", "forget", "play", "test"]),
         #[cfg(feature = "bluetooth")]
-        ["bluetooth", "play"] => crate::bluetooth::paired_addresses(),
-        #[cfg(feature = "bluetooth")]
-        ["bluetooth", "play", _] => return files(partial, Path::new("/")),
+        ["bluetooth", "play"] => return files(partial, Path::new("/")),
         #[cfg(feature = "bluetooth")]
         ["bluetooth", "forget"] => crate::bluetooth::paired_addresses(),
         ["services"] => vec!["stop".into(), "start".into()],
@@ -672,8 +670,8 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
         #[cfg(feature = "bluetooth")]
         "bluetooth" => match args.as_slice() {
             [] => crate::bluetooth::status().map(Output::ok),
-            ["on"] => blocking(crate::bluetooth::on).await.map(Output::ok),
-            ["off"] => blocking(crate::bluetooth::off).await.map(|()| Output::ok(String::new())),
+            ["on"] => blocking(|| crate::bluetooth::set_enabled(true)).await.map(Output::ok),
+            ["off"] => blocking(|| crate::bluetooth::set_enabled(false)).await.map(Output::ok),
             ["scan", rest @ ..] => {
                 let secs = match rest {
                     [] => Some(20),
@@ -689,9 +687,9 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
                 let address = address.to_string();
                 blocking(move || crate::bluetooth::pair(&address)).await.map(Output::ok)
             }
-            ["play", address, rest @ ..] if rest.len() <= 1 => {
-                let (address, path) = (address.to_string(), rest.first().map(|p| p.to_string()));
-                blocking(move || crate::bluetooth::play(&address, path.as_deref())).await.map(Output::ok)
+            ["play", rest @ ..] if rest.len() <= 1 => {
+                let path = rest.first().map(|p| p.to_string());
+                blocking(move || crate::bluetooth::play(path.as_deref())).await.map(Output::ok)
             }
             ["forget", address] => {
                 let address = address.to_string();
@@ -708,7 +706,7 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
                     None => Ok(Output::err("usage: bluetooth test [SECS]\n".into())),
                 }
             }
-            _ => Ok(Output::err("usage: bluetooth [on | off | scan [SECS] | pair ADDRESS | forget ADDRESS | play ADDRESS [PATH] | test [SECS]]\n".into())),
+            _ => Ok(Output::err("usage: bluetooth [on | off | scan [SECS] | pair ADDRESS | forget ADDRESS | play [PATH] | test [SECS]]\n".into())),
         },
         "udc" => blocking(|| Ok(udc::dump())).await.map(Output::ok),
         "usb" => match args.as_slice() {

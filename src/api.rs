@@ -14,6 +14,8 @@ use std::time::Duration;
 
 use dwindle_api::client::{self, Client};
 use dwindle_api::wire::{self, CallId, Error, FromHost, HandleId, ToHost, encode};
+#[cfg(feature = "bluetooth")]
+use dwindle_api::sound as api_sound;
 use dwindle_api::{chroot as api_chroot, changes as api_changes, clock as api_clock, net as api_net, open as api_open, power as api_power, print as api_print, services as api_services, settings as api_settings, store as api_store, system as api_system};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -280,6 +282,43 @@ impl Connection {
                     Ok((wire::to_bytes(&()), vec![master]))
                 }))
             }
+            #[cfg(feature = "bluetooth")]
+            (api_sound::NAME, api_sound::OPEN) => {
+                let (handle, rate): (HandleId, u32) = args(bytes)?;
+                let (me, app) = (self.me.clone(), self.name);
+                Outcome::WithFds(Box::pin(async move {
+                    let opened = tokio::task::spawn_blocking(move || crate::sound::open(app, rate)).await.map_err(|e| Error::Failed(e.to_string()))?;
+                    let (claim, opened, fds) = opened.map_err(|e| Error::Failed(e.to_string()))?;
+                    let me = me.upgrade().ok_or(Error::Cancelled)?;
+                    if !me.keep_for_call(id, handle, claim) {
+                        return Err(Error::Cancelled);
+                    }
+                    Ok((wire::to_bytes(&opened), fds))
+                }))
+            }
+            #[cfg(feature = "bluetooth")]
+            (api_sound::NAME, api_sound::PAUSE | api_sound::RESUME) => {
+                let handle: HandleId = args(bytes)?;
+                self.with_claim(handle, |claim| if method == api_sound::PAUSE { claim.pause() } else { claim.resume() })?;
+                Outcome::Now(answer(&()))
+            }
+            #[cfg(feature = "bluetooth")]
+            (api_sound::NAME, api_sound::UNAVAILABLE) => Outcome::Now(answer(&crate::sound::unavailable())),
+            #[cfg(feature = "bluetooth")]
+            (api_sound::NAME, api_sound::FLUSH) => {
+                let handle: HandleId = args(bytes)?;
+                self.with_claim(handle, |claim| claim.flush())?;
+                Outcome::Now(answer(&()))
+            }
+            #[cfg(feature = "bluetooth")]
+            (api_sound::NAME, api_sound::DRAIN) => {
+                let handle: HandleId = args(bytes)?;
+                let drainer = self.with_claim(handle, |claim| claim.drainer())?;
+                Outcome::Later(Box::pin(async move {
+                    tokio::task::spawn_blocking(drainer).await.map_err(|e| Error::Failed(e.to_string()))?;
+                    answer(&())
+                }))
+            }
             (api_store::NAME, api_store::PATH) => Outcome::Now(answer(&store::path().map(|p| p.to_string_lossy().into_owned()))),
             (api_print::NAME, api_print::ENABLED) => Outcome::Now(answer(&settings::get(&keys::PRINT_ENABLED))),
             (api_settings::NAME, api_settings::GET) => {
@@ -317,6 +356,14 @@ impl Connection {
     }
 
     /// A hold's or a timer's name in the power report.
+    /// `f` with the sound output this app claimed as `handle`.
+    #[cfg(feature = "bluetooth")]
+    fn with_claim<R>(&self, handle: HandleId, f: impl FnOnce(&crate::sound::Claim) -> R) -> Result<R, Error> {
+        let handles = lock(&self.handles);
+        let claim = handles.get(&handle).and_then(|h| h.downcast_ref::<crate::sound::Claim>());
+        claim.map(f).ok_or_else(|| Error::Failed(format!("no sound output {handle}")))
+    }
+
     fn named(&self, name: &str) -> String {
         if name == self.name { name.to_owned() } else { format!("{}: {name}", self.name) }
     }

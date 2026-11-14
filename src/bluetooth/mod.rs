@@ -10,7 +10,44 @@ mod pairing;
 pub mod sbc;
 mod sdp;
 
-pub use pairing::{forget, pair, paired_addresses, scan};
+pub use pairing::{Nearby, disconnect, forget, nearby, pair, paired_addresses, scan};
+
+/// A device paired with, for Settings: its address, its name, and whether it's connected for
+/// audio.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Device {
+    pub address: [u8; 6],
+    pub name: String,
+    pub connected: bool,
+}
+
+pub fn devices() -> Vec<Device> {
+    paired_devices().into_iter().map(|(address, name)| Device { address, name, connected: a2dp::is_connected(&address) }).collect()
+}
+
+/// Whether Bluetooth is on now.
+pub fn is_on() -> bool {
+    ON.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
+/// Whether this board has Bluetooth.
+pub fn present() -> bool {
+    board::get().bluetooth.is_some()
+}
+
+/// Connects to the paired device at `address`, for audio.
+pub fn connect(address: &[u8; 6]) -> io::Result<()> {
+    device()?;
+    a2dp::connect_sink(address).map_err(|e| match e.kind() {
+        io::ErrorKind::HostUnreachable => io::Error::new(e.kind(), format!("{} didn't answer. Switch it on, or bring it nearer.", device_name(address))),
+        _ => io::Error::new(e.kind(), format!("Couldn't connect to {}: {e}", device_name(address))),
+    })
+}
+
+/// The devices paired with, as addresses and names, for sound to try.
+pub fn paired_devices() -> Vec<([u8; 6], String)> {
+    pairing::paired().into_iter().map(|p| (p.address, if p.name.is_empty() { hci::format_address(&p.address) } else { p.name })).collect()
+}
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -21,7 +58,9 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use crate::board::{self, Bluetooth};
+use crate::changes::{self, Change};
 use crate::log;
+use crate::settings::{self, keys};
 
 /// The UART's speed once the firmware runs. The controller starts at 115200, and the
 /// firmware goes over at that.
@@ -85,6 +124,12 @@ pub fn on() -> io::Result<String> {
             let text = describe(&up);
             log!("bluetooth: on, {}", text.trim_end());
             *on = Some(up);
+            changes::notify(Change::Bluetooth);
+            a2dp::listen();
+            let calling = std::thread::Builder::new().name("bluetooth calls".into()).spawn(call_paired);
+            if let Err(e) = calling {
+                log!("bluetooth: {e}");
+            }
             Ok(text)
         }
         // The UART is closed by now.
@@ -100,7 +145,92 @@ pub fn on() -> io::Result<String> {
 pub fn off() -> io::Result<()> {
     turn_off()?;
     log!("bluetooth: off");
+    changes::notify(Change::Bluetooth);
+    changes::notify(Change::Sound);
     Ok(())
+}
+
+/// How long to keep calling paired devices that don't answer, as Bluetooth comes on: headphones
+/// that had a link to the Dwindle when it went down, as on a reboot, hold on to it for half a
+/// minute or so, and don't answer until they let go.
+const CALLING: Duration = Duration::from_secs(40);
+
+/// Calls the paired devices, as Bluetooth comes on, until one connects for audio, none is left
+/// that might answer, or [`CALLING`] is up. Headphones switched on later connect themselves.
+fn call_paired() {
+    let end = std::time::Instant::now() + CALLING;
+    loop {
+        let mut unanswered = false;
+        for (address, name) in paired_devices() {
+            if a2dp::is_connected(&address) || device().is_err() {
+                return;
+            }
+            match a2dp::connect_sink(&address) {
+                Ok(()) => return,
+                Err(e) if e.kind() == io::ErrorKind::HostUnreachable => unanswered = true,
+                Err(e) => log!("bluetooth: calling {name}: {e}"),
+            }
+        }
+        if !unanswered || std::time::Instant::now() > end || a2dp::connected().is_some() {
+            return;
+        }
+        sleep(Duration::from_secs(2));
+    }
+}
+
+/// Bluetooth as the setting has it, from boot on: on now if it's on, and on or off whenever
+/// it changes.
+pub fn start() {
+    if board::get().bluetooth.is_none() {
+        return;
+    }
+    settings::watch("/bluetooth", || {
+        let wanted = settings::get(&keys::BLUETOOTH_ENABLED);
+        let is = ON.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        if wanted != is {
+            let _ = std::thread::Builder::new().name("bluetooth".into()).spawn(move || apply(wanted));
+        }
+    });
+    if settings::get(&keys::BLUETOOTH_ENABLED) {
+        let _ = std::thread::Builder::new().name("bluetooth".into()).spawn(|| apply(true));
+    }
+}
+
+fn apply(on_: bool) {
+    let result = if on_ { on().map(drop) } else { off() };
+    if let Err(e) = result {
+        log!("bluetooth: {e}");
+    }
+}
+
+/// Turns Bluetooth on or off, now and across reboots.
+pub fn set_enabled(enabled: bool) -> io::Result<String> {
+    board()?;
+    settings::set(&keys::BLUETOOTH_ENABLED, enabled);
+    if enabled { on() } else { off().map(|()| String::new()) }
+}
+
+/// The name of a device paired with, or its address.
+pub fn device_name(address: &[u8; 6]) -> String {
+    paired_devices().into_iter().find(|(a, _)| a == address).map_or_else(|| hci::format_address(address), |(_, name)| name)
+}
+
+/// Why there's nowhere for sound to go, if there isn't.
+pub fn audio_unavailable() -> Option<String> {
+    if board().is_err() {
+        return Some("This Dwindle has no Bluetooth, the only way it has to play sound.".into());
+    }
+    if device().is_err() {
+        return Some("Bluetooth is off. Turn it on in Settings, then switch on your headphones.".into());
+    }
+    if a2dp::connected().is_none() {
+        return Some(if paired_devices().is_empty() {
+            "No headphones are paired. Pair them in Settings, under Bluetooth.".into()
+        } else {
+            "No headphones are connected. Switch yours on, and they'll connect.".into()
+        });
+    }
+    None
 }
 
 /// Whether Bluetooth was on, and turned off.
@@ -158,17 +288,16 @@ impl crate::power::Step for Sleep {
 pub fn status() -> io::Result<String> {
     board()?;
     let on = ON.lock().unwrap_or_else(|e| e.into_inner());
-    Ok(on.as_ref().map_or_else(|| "off\n".to_owned(), describe) + &pairing::paired_lines())
+    let connected = a2dp::connected().map_or(String::new(), |name| format!("connected for audio: {name}\n"));
+    Ok(on.as_ref().map_or_else(|| "off\n".to_owned(), describe) + &connected + &pairing::paired_lines())
 }
 
-/// Plays the WAV file at `path`, or a test tone of 5 s, to the sink at `address`, which must
-/// be paired with.
-pub fn play(address: &str, path: Option<&str>) -> io::Result<String> {
-    let address = pairing::parse_address(address).ok_or_else(|| io::Error::other(format!("{address:?} isn't an address like 08:84:9D:6E:AD:C7")))?;
+/// Plays the WAV file at `path`, or a test tone of 5 s, to the headphones connected.
+pub fn play(path: Option<&str>) -> io::Result<String> {
     device()?;
     match path {
-        Some(path) => a2dp::play(&address, a2dp::Wav::parse(fs::read(path).map_err(at(path))?).map_err(|e| io::Error::new(e.kind(), format!("{path}: {e}")))?),
-        None => a2dp::play(&address, a2dp::Tone::new(Duration::from_secs(5))),
+        Some(path) => a2dp::play(a2dp::Wav::parse(fs::read(path).map_err(at(path))?).map_err(|e| io::Error::new(e.kind(), format!("{path}: {e}")))?),
+        None => a2dp::play(a2dp::Tone::new(Duration::from_secs(5))),
     }
 }
 
@@ -334,8 +463,18 @@ fn controller(version: &[u8], name: &[u8]) -> String {
 /// How Bluetooth is, for `bluetooth`: the device, its address as the kernel has it, whether
 /// it's up, and the controller.
 fn describe(on: &On) -> String {
+    // The device's flags: up, and answering pages, from devices that may connect.
+    const HCI_UP: u32 = 1 << 0;
+    const HCI_PSCAN: u32 = 1 << 3;
     let (address, up) = match info(on.device) {
-        Ok((address, up)) => (hci::format_address(&address), if up { "up" } else { "down" }),
+        Ok((address, flags)) => (
+            hci::format_address(&address),
+            match (flags & HCI_UP != 0, flags & HCI_PSCAN != 0) {
+                (true, true) => "up, connectable",
+                (true, false) => "up",
+                (false, _) => "down",
+            },
+        ),
         Err(e) => (format!("({e})"), "?"),
     };
     format!("hci{} {address}, {up}, {}, UART at {SPEED} baud\n", on.device, on.controller)
@@ -361,15 +500,13 @@ fn up(device: u16) -> io::Result<()> {
 
 /// The device's address and whether it's up, as the kernel has them: `struct hci_dev_info`,
 /// whose id comes first, its name of 8 bytes, the address and then the flags.
-fn info(device: u16) -> io::Result<([u8; 6], bool)> {
+fn info(device: u16) -> io::Result<([u8; 6], u32)> {
     let socket = socket()?;
     let mut buffer = [0u8; 128];
     buffer[..2].copy_from_slice(&device.to_ne_bytes());
     check(unsafe { libc::ioctl(socket.as_raw_fd(), HCIGETDEVINFO as _, buffer.as_mut_ptr()) }, "reading the HCI device")?;
     let address = buffer[10..16].try_into().unwrap();
-    let flags = u32::from_ne_bytes(buffer[16..20].try_into().unwrap());
-    const HCI_UP: u32 = 1 << 0;
-    Ok((address, flags & HCI_UP != 0))
+    Ok((address, u32::from_ne_bytes(buffer[16..20].try_into().unwrap())))
 }
 
 fn raw(port: &File) -> io::Result<()> {

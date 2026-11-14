@@ -14,6 +14,7 @@ pub const SET_BONDABLE: u16 = 0x0009;
 pub const SET_SSP: u16 = 0x000b;
 pub const SET_LOCAL_NAME: u16 = 0x000f;
 pub const LOAD_LINK_KEYS: u16 = 0x0012;
+pub const DISCONNECT: u16 = 0x0014;
 pub const PIN_CODE_REPLY: u16 = 0x0016;
 pub const PAIR_DEVICE: u16 = 0x0019;
 pub const UNPAIR_DEVICE: u16 = 0x001b;
@@ -22,6 +23,9 @@ pub const USER_CONFIRM_NEG_REPLY: u16 = 0x001d;
 pub const START_DISCOVERY: u16 = 0x0023;
 pub const STOP_DISCOVERY: u16 = 0x0024;
 pub const CONFIRM_NAME: u16 = 0x0025;
+/// A device that may connect while the controller isn't connectable to every other.
+pub const ADD_DEVICE: u16 = 0x0033;
+pub const REMOVE_DEVICE: u16 = 0x0034;
 
 pub const EV_COMMAND_COMPLETE: u16 = 0x0001;
 pub const EV_COMMAND_STATUS: u16 = 0x0002;
@@ -40,6 +44,7 @@ pub const BR_EDR: u8 = 0;
 pub const NO_INPUT_NO_OUTPUT: u8 = 3;
 
 /// Command statuses besides success.
+pub const NOT_CONNECTED: u8 = 0x02;
 pub const NOT_PAIRED: u8 = 0x06;
 
 pub struct Event {
@@ -168,6 +173,7 @@ fn name(opcode: u16) -> String {
         SET_POWERED => "powering on".into(),
         PAIR_DEVICE => "pairing".into(),
         UNPAIR_DEVICE => "unpairing".into(),
+        DISCONNECT => "disconnecting".into(),
         START_DISCOVERY => "scanning".into(),
         LOAD_LINK_KEYS => "loading link keys".into(),
         other => format!("management command {other:#06x}"),

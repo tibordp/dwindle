@@ -8,6 +8,7 @@ pub mod calendar;
 pub mod chess;
 pub mod files;
 pub mod minesweeper;
+pub mod music;
 pub mod notes;
 pub mod paper;
 pub mod qr;

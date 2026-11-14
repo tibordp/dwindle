@@ -27,6 +27,7 @@ pub mod print;
 pub mod raster;
 pub mod services;
 pub mod settings;
+pub mod sound;
 pub mod store;
 pub mod system;
 #[cfg(feature = "testing")]

@@ -19,7 +19,7 @@ mod trackpad;
 #[cfg(feature = "apps")]
 use dwindle_api::{changes, clock, net, open, power, print, services, settings as settings_api, store, system};
 #[cfg(feature = "apps")]
-use dwindle_apps::{browser, calculator, calendar, chess, files, minesweeper, notes, paper, qr, sketch, snake, sudoku, twenty48, weather, widgets};
+use dwindle_apps::{browser, calculator, calendar, chess, files, minesweeper, music, notes, paper, qr, sketch, snake, sudoku, twenty48, weather, widgets};
 use dwindle_ui::widgets::Icon;
 #[cfg(feature = "apps")]
 use dwindle_ui::widgets::ChessPiece;
@@ -60,6 +60,9 @@ pub fn shell() -> Shell {
         App { name: "browser", label: "Browser", icon: Icon::World, root: Box::new(browser::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: true, exports: &[Export { interface: open::NAME, kinds: &["html", "htm", "xhtml"] }], imports: &[net::NAME, power::NAME] },
         #[cfg(feature = "apps")]
         App { name: "files", label: "Files", icon: Icon::Folder, root: Box::new(files::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: false, process: true, exports: &[], imports: &[changes::NAME, clock::NAME, open::NAME, power::NAME, store::NAME] },
+        // Music needs the sound output, which is Bluetooth's: on a board without it, it goes below.
+        #[cfg(all(feature = "apps", feature = "bluetooth"))]
+        App { name: "music", label: "Music", icon: Icon::Music, root: Box::new(music::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: true, exports: &[], imports: &[changes::NAME, dwindle_api::sound::NAME, store::NAME] },
         #[cfg(feature = "apps")]
         App { name: crate::print::APP, label: "Paper", icon: Icon::Printer, root: Box::new(paper::root), asleep: Asleep::Repaint, hidden: Hidden::Stop, landscape: false, process: true, exports: &[], imports: &[changes::NAME, clock::NAME, power::NAME, print::NAME, store::NAME, system::NAME] },
         #[cfg(feature = "apps")]
@@ -80,6 +83,10 @@ pub fn shell() -> Shell {
         #[cfg(feature = "chroots")]
         App { name: "terminal", label: "Terminal", icon: Icon::Terminal, root: Box::new(dwindle_apps::terminal::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: true, exports: &[], imports: &[dwindle_api::chroot::NAME, dwindle_api::changes::NAME, dwindle_api::settings::NAME] },
     ];
+    #[cfg(feature = "bluetooth")]
+    if crate::board::get().bluetooth.is_none() {
+        apps.retain(|a| a.name != "music");
+    }
     #[cfg(feature = "apps")]
     {
         let others: Vec<launcher::Tile> = apps.iter().map(|a| (a.name, a.label, a.icon)).collect();

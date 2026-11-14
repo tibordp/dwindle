@@ -22,6 +22,8 @@ use crate::power::{self, backlight};
 use crate::settings::{self, Key, keys};
 use crate::ui::Request;
 use crate::{net, sys::clock, usb};
+#[cfg(feature = "bluetooth")]
+use crate::bluetooth;
 
 /// Timeouts to choose from, in seconds, and never.
 const TIMEOUTS: [Option<u64>; 7] = [Some(60), Some(120), Some(300), Some(600), Some(1800), Some(3600), None];
@@ -153,6 +155,14 @@ enum Page {
     Edit(Field),
     Device,
     Usb,
+    #[cfg(feature = "bluetooth")]
+    Bluetooth,
+    /// A device paired with, by its address.
+    #[cfg(feature = "bluetooth")]
+    BluetoothDevice([u8; 6]),
+    /// Devices nearby, to pair with.
+    #[cfg(feature = "bluetooth")]
+    BluetoothPair,
     #[cfg(feature = "apps")]
     Printer,
     #[cfg(feature = "apps")]
@@ -221,6 +231,9 @@ enum Asking {
     Eject(usb::Mode),
     #[cfg(feature = "persistence")]
     RemoveKey(PublicKey),
+    /// A Bluetooth device to forget: its address and name.
+    #[cfg(feature = "bluetooth")]
+    ForgetDevice([u8; 6], String),
     Problem(String),
 }
 
@@ -248,6 +261,14 @@ struct State {
     /// Looking for keys or hashing a password, which take a moment.
     #[cfg(feature = "persistence")]
     busy: bool,
+    /// Bluetooth devices found nearby, and whether it's still looking.
+    #[cfg(feature = "bluetooth")]
+    nearby: Vec<bluetooth::Nearby>,
+    #[cfg(feature = "bluetooth")]
+    looking: bool,
+    /// Bluetooth's slow work under way: turning on, connecting, pairing.
+    #[cfg(feature = "bluetooth")]
+    bluetooth_busy: Option<String>,
 }
 
 impl State {
@@ -311,6 +332,41 @@ enum Msg {
     SetPassword(Option<String>),
     #[cfg(feature = "persistence")]
     PasswordSet(Result<(), String>),
+    #[cfg(feature = "bluetooth")]
+    BluetoothOn(bool),
+    /// Something Bluetooth was doing is done, or failed.
+    #[cfg(feature = "bluetooth")]
+    BluetoothDone(Result<(), String>),
+    #[cfg(feature = "bluetooth")]
+    LookAround,
+    #[cfg(feature = "bluetooth")]
+    LookedAround(Result<Vec<bluetooth::Nearby>, String>),
+    #[cfg(feature = "bluetooth")]
+    Pair([u8; 6], String),
+    #[cfg(feature = "bluetooth")]
+    Paired(Result<(), String>),
+    #[cfg(feature = "bluetooth")]
+    Connect([u8; 6], String),
+    #[cfg(feature = "bluetooth")]
+    Disconnect([u8; 6]),
+    #[cfg(feature = "bluetooth")]
+    AskForgetDevice([u8; 6], String),
+    #[cfg(feature = "bluetooth")]
+    ForgetDevice([u8; 6]),
+}
+
+/// `work`, off the runtime, as it blocks, and `done` with how it went.
+#[cfg(feature = "bluetooth")]
+fn in_background<T: Send + 'static>(work: impl FnOnce() -> std::io::Result<T> + Send + 'static, done: impl FnOnce(Result<T, String>) -> Msg + Send + 'static) -> Task<Msg> {
+    Task::future(async move {
+        let result = tokio::task::spawn_blocking(work).await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+        done(result)
+    })
+}
+
+#[cfg(feature = "bluetooth")]
+fn look_around() -> Task<Msg> {
+    in_background(|| bluetooth::nearby(Duration::from_secs(12)), Msg::LookedAround)
 }
 
 fn look() -> Task<Msg> {
@@ -323,6 +379,13 @@ fn scan() -> Task<Msg> {
 
 /// Goes to `page`, and returns the task to start for it, if any.
 fn open(s: &mut State, page: Page) -> Option<Task<Msg>> {
+    #[cfg(feature = "bluetooth")]
+    if page == Page::BluetoothPair && bluetooth::is_on() {
+        s.stack.push(page);
+        s.nearby.clear();
+        s.looking = true;
+        return Some(look_around());
+    }
     let scans = page == Page::Wifi && wifi::status() != wifi::Status::Off;
     s.input = match &page {
         Page::Edit(field) => field.current(),
@@ -395,6 +458,75 @@ impl Component for Settings {
                 }
             }
             Msg::Dismiss => s.asking = None,
+            #[cfg(feature = "bluetooth")]
+            Msg::BluetoothOn(on) => {
+                s.bluetooth_busy = Some(if on { "Turning Bluetooth on…" } else { "Turning Bluetooth off…" }.to_owned());
+                return Update::task(in_background(move || bluetooth::set_enabled(on).map(drop), Msg::BluetoothDone));
+            }
+            #[cfg(feature = "bluetooth")]
+            Msg::BluetoothDone(result) => {
+                s.bluetooth_busy = None;
+                if let Err(e) = result {
+                    s.asking = Some(Asking::Problem(e));
+                }
+            }
+            #[cfg(feature = "bluetooth")]
+            Msg::LookAround => {
+                s.looking = true;
+                return Update::task(look_around());
+            }
+            #[cfg(feature = "bluetooth")]
+            Msg::LookedAround(result) => {
+                s.looking = false;
+                match result {
+                    Ok(found) => s.nearby = found,
+                    Err(e) => s.asking = Some(Asking::Problem(format!("Couldn't look for devices: {e}"))),
+                }
+            }
+            #[cfg(feature = "bluetooth")]
+            Msg::Pair(address, name) => {
+                s.bluetooth_busy = Some(format!("Pairing with {name}…"));
+                let text = bluetooth::hci::format_address(&address);
+                return Update::task(in_background(
+                    move || {
+                        bluetooth::pair(&text)?;
+                        // It's for audio, most likely: connected at once rather than at its
+                        // next switching on.
+                        if let Err(e) = bluetooth::connect(&address) {
+                            crate::log!("bluetooth: after pairing: {e}");
+                        }
+                        Ok(())
+                    },
+                    Msg::Paired,
+                ));
+            }
+            #[cfg(feature = "bluetooth")]
+            Msg::Paired(result) => {
+                s.bluetooth_busy = None;
+                match result {
+                    Ok(()) => s.stack.retain(|p| *p != Page::BluetoothPair),
+                    Err(e) => s.asking = Some(Asking::Problem(format!("Couldn't pair: {e}"))),
+                }
+            }
+            #[cfg(feature = "bluetooth")]
+            Msg::Connect(address, name) => {
+                s.bluetooth_busy = Some(format!("Connecting to {name}…"));
+                return Update::task(in_background(move || bluetooth::connect(&address), Msg::BluetoothDone));
+            }
+            #[cfg(feature = "bluetooth")]
+            Msg::Disconnect(address) => {
+                return Update::task(in_background(move || bluetooth::disconnect(&address), Msg::BluetoothDone));
+            }
+            #[cfg(feature = "bluetooth")]
+            Msg::AskForgetDevice(address, name) => s.asking = Some(Asking::ForgetDevice(address, name)),
+            #[cfg(feature = "bluetooth")]
+            Msg::ForgetDevice(address) => {
+                s.asking = None;
+                match bluetooth::forget(&bluetooth::hci::format_address(&address)) {
+                    Ok(_) => s.stack.retain(|p| *p != Page::BluetoothDevice(address)),
+                    Err(e) => s.asking = Some(Asking::Problem(e.to_string())),
+                }
+            }
             Msg::Light(step) => power::set_light(level_of(step, backlight::max().unwrap_or(4095))),
             Msg::SetTimeout(which, seconds) => {
                 settings::set(which.key(), seconds.map(Duration::from_secs));
@@ -569,6 +701,12 @@ impl Component for Settings {
             Page::Edit(field) => (field.title().to_owned(), edit_page(s, field)),
             Page::Device => ("Device".to_owned(), device_page()),
             Page::Usb => ("USB".to_owned(), usb_page()),
+            #[cfg(feature = "bluetooth")]
+            Page::Bluetooth => ("Bluetooth".to_owned(), bluetooth_page(s)),
+            #[cfg(feature = "bluetooth")]
+            Page::BluetoothDevice(address) => (bluetooth::device_name(address), bluetooth_device_page(s, *address)),
+            #[cfg(feature = "bluetooth")]
+            Page::BluetoothPair => ("Pair a device".to_owned(), bluetooth_pair_page(s)),
             #[cfg(feature = "apps")]
             Page::Printer => ("Printer".to_owned(), printer_page()),
             #[cfg(feature = "apps")]
@@ -612,6 +750,11 @@ impl Component for Settings {
                 .title("Remove this key?")
                 .button("Keep", Msg::Dismiss)
                 .primary("Remove", Msg::RemoveKey(key.clone())),
+            #[cfg(feature = "bluetooth")]
+            Asking::ForgetDevice(address, name) => dialog(format!("To use {name} again, pair with {name} again, in pairing mode."))
+                .title("Forget this device?")
+                .button("Keep", Msg::Dismiss)
+                .primary("Forget", Msg::ForgetDevice(*address)),
             Asking::Problem(why) => dialog(why.clone()).primary("OK", Msg::Dismiss),
         });
         modal(page(s.stack.len() as u64, content), asking).into()
@@ -633,6 +776,8 @@ fn root_page() -> Element<Msg> {
         entry(Icon::Clock, "Time", clock::format_local(clock::now()), Page::Time),
         entry(Icon::Tablet, "Device", net::hostname(), Page::Device),
         entry(Icon::Usb, "USB", usb_title(usb::active()).to_owned(), Page::Usb),
+        #[cfg(feature = "bluetooth")]
+        if bluetooth::present() { entry(Icon::Bluetooth, "Bluetooth", bluetooth_summary(), Page::Bluetooth) } else { column([]).into() },
         #[cfg(feature = "apps")]
         entry(Icon::Printer, "Printer", if settings::get(&keys::PRINT_ENABLED) { "on".to_owned() } else { "off".to_owned() }, Page::Printer),
         #[cfg(feature = "apps")]
@@ -641,6 +786,79 @@ fn root_page() -> Element<Msg> {
         entry(Icon::Key, "SSH", ssh_summary(), Page::Ssh),
         entry(Icon::Info, "About", format!("dwindle {}", env!("CARGO_PKG_VERSION")), Page::About),
     ])
+}
+
+/// Bluetooth in a few words: off, or on, and the device connected.
+#[cfg(feature = "bluetooth")]
+fn bluetooth_summary() -> String {
+    if !bluetooth::is_on() {
+        return "Off".into();
+    }
+    match bluetooth::devices().into_iter().find(|d| d.connected) {
+        Some(device) => format!("Connected to {}", device.name),
+        None => "On".into(),
+    }
+}
+
+#[cfg(feature = "bluetooth")]
+fn bluetooth_page(s: &State) -> Element<Msg> {
+    let on = bluetooth::is_on();
+    let line = s.bluetooth_busy.clone().unwrap_or_else(|| match (on, bluetooth::devices().into_iter().find(|d| d.connected)) {
+        (false, _) => "Headphones and speakers can play the Dwindle's sound.".into(),
+        (true, Some(device)) => format!("Connected to {}.", device.name),
+        (true, None) => "No headphones are connected. Switch yours on, or connect them here.".into(),
+    });
+    let mut items: Vec<Element<Msg>> = vec![checkbox("Bluetooth", on).on_toggle(Msg::BluetoothOn).into(), text(line).lines(2).into()];
+    if on {
+        for device in bluetooth::devices() {
+            let detail = if device.connected { "connected" } else { "paired" };
+            items.push(list_item(device.name.clone()).icon(Icon::Bluetooth).detail(detail).on_press(Msg::Open(Page::BluetoothDevice(device.address))).key(device.address));
+        }
+        items.push(list_item("Pair a device").icon(Icon::Plus).detail("headphones or a speaker, in pairing mode").on_press(Msg::Open(Page::BluetoothPair)).into());
+    }
+    rows(items)
+}
+
+#[cfg(feature = "bluetooth")]
+fn bluetooth_device_page(s: &State, address: [u8; 6]) -> Element<Msg> {
+    let Some(device) = bluetooth::devices().into_iter().find(|d| d.address == address) else { return text("This device isn't paired any more.").into() };
+    let line = s.bluetooth_busy.clone().unwrap_or_else(|| if device.connected { "Connected.".into() } else { "Not connected.".into() });
+    let busy = s.bluetooth_busy.is_some() || !bluetooth::is_on();
+    let connection = if device.connected {
+        button("Disconnect").enabled(!busy).on_press(Msg::Disconnect(address))
+    } else {
+        button("Connect").primary().enabled(!busy).on_press(Msg::Connect(address, device.name.clone()))
+    };
+    rows([
+        text(line).lines(2).into(),
+        text(bluetooth::hci::format_address(&address)).style(theme::small()).into(),
+        row([connection.into(), button("Forget").enabled(!busy).on_press(Msg::AskForgetDevice(address, device.name.clone())).into()]).spacing(theme::SPACE_M).into(),
+    ])
+}
+
+#[cfg(feature = "bluetooth")]
+fn bluetooth_pair_page(s: &State) -> Element<Msg> {
+    let line = s.bluetooth_busy.clone().unwrap_or_else(|| {
+        if s.looking { "Looking for devices in pairing mode…" } else { "Put the headphones or speaker in pairing mode, then tap it here." }.to_owned()
+    });
+    let mut items: Vec<Element<Msg>> = vec![
+        text(line).lines(2).into(),
+        button(if s.looking { "Looking…" } else { "Look again" }).enabled(!s.looking && s.bluetooth_busy.is_none()).on_press(Msg::LookAround).into(),
+    ];
+    for found in &s.nearby {
+        let detail = match (found.paired, found.kind) {
+            (true, _) => "paired already".to_owned(),
+            (false, Some(kind)) => kind.to_owned(),
+            (false, None) => String::new(),
+        };
+        let item = list_item(found.name.clone()).icon(Icon::Bluetooth).detail(detail);
+        let item = if found.paired || s.bluetooth_busy.is_some() { item } else { item.on_press(Msg::Pair(found.address, found.name.clone())) };
+        items.push(item.key(found.address));
+    }
+    if !s.looking && s.nearby.is_empty() {
+        items.push(text("Nothing found.").into());
+    }
+    rows(items)
 }
 
 /// The repository with dwindle's source and the kernel's.

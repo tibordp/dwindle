@@ -132,6 +132,11 @@ pub const BLUETOOTH_KEY_TYPE: Key<u32> = Key::new("/bluetooth/devices/*/key-type
 #[cfg(feature = "bluetooth")]
 pub const BLUETOOTH_NAME: Key<Text> = Key::new("/bluetooth/devices/*/name", Text(Cow::Borrowed("")), "the device's name, as it gave it when paired");
 
+#[cfg(feature = "bluetooth")]
+pub const BLUETOOTH_ENABLED: Key<bool> = Key::new("/bluetooth/enabled", false, "whether Bluetooth is on, for headphones to connect");
+#[cfg(feature = "bluetooth")]
+pub const SOUND_VOLUME: Key<u32> = Key::new("/sound/volume", 60, "the sound's volume, 0 to 100");
+
 pub(super) static ALL: &[&dyn Entry] = &[
     #[cfg(feature = "chroots")]
     &CHROOT_IMAGE,
@@ -167,11 +172,15 @@ pub(super) static ALL: &[&dyn Entry] = &[
     &WIFI_ADDRESS6,
     &WIFI_ROUTER6,
     #[cfg(feature = "bluetooth")]
+    &BLUETOOTH_ENABLED,
+    #[cfg(feature = "bluetooth")]
     &BLUETOOTH_KEY,
     #[cfg(feature = "bluetooth")]
     &BLUETOOTH_KEY_TYPE,
     #[cfg(feature = "bluetooth")]
     &BLUETOOTH_NAME,
+    #[cfg(feature = "bluetooth")]
+    &SOUND_VOLUME,
     #[cfg(feature = "apps")]
     &WEATHER_PLACE,
     #[cfg(feature = "apps")]

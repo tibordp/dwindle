@@ -1046,7 +1046,9 @@ small, because it talks directly to netlink and ioctls.
 Nothing on the network gets an answer while the system sleeps.
 
 **Bluetooth** is on the Kindle basic 10th generation only: a Broadcom 4343W, as is its Wi-Fi,
-on a UART, `/dev/ttymxc2`. The shell's `bluetooth on` brings it up, in PID 1:
+on a UART, `/dev/ttymxc2`. It's on as the setting `/bluetooth/enabled` says, from boot and
+whenever the setting changes: Settings' Bluetooth page and the shell's `bluetooth on` and
+`off` set it. Coming on, in PID 1:
 
 1. Power on, through Lab126's `/proc/bluetooth/btenable`.
 2. The UART's switch, `/proc/bluetooth/sleep/uart_clk`, to `1`, before the UART is opened. It
@@ -1067,22 +1069,32 @@ each suspend, as the controller would otherwise draw current all the while, and 
 the wake, about a second later.
 
 Once `hci0` is up, it's set up through the kernel's management socket: Secure Simple Pairing
-on, not connectable, the hostname as its name, the link keys kept in the settings loaded, and
-powered on. Pairing (`bluetooth scan`, `bluetooth pair`) is with no PIN and nothing to confirm,
-as headphones pair, and only ever started by Dwindle. A listener in PID 1 with a management
+on, the hostname as its name, the link keys kept in the settings loaded, and powered on. It
+isn't connectable, but each paired device is on the kernel's list of those that may connect
+(Add Device), so the kernel answers their pages while they're not connected, and nobody
+else's. Pairing (Settings' Pair a device, or `bluetooth scan` and `pair`) is with no PIN and
+nothing to confirm, as headphones pair, and only ever started by the Dwindle. A listener in PID 1 with a management
 socket of its own keeps each new link key under `/bluetooth/devices/ADDRESS`, and answers a
 request to confirm, or for a PIN, yes only for the device being paired with and no for any
 other.
 
-`bluetooth play` streams a WAV file, or a test tone, to a paired sink over A2DP:
-- **SDP:** a server on PSM 1 answers with Dwindle's one record, an A2DP Source. Some sinks
+**A2DP**, to headphones or a speaker (`bluetooth/a2dp.rs`):
+- **SDP:** a server on PSM 1 answers with the Dwindle's one record, an A2DP Source. Some sinks
   (the Px7 S2e) look it up before they answer AVDTP.
-- **AVDTP:** over an L2CAP channel to the sink's PSM 25, authenticated and encrypted with the
-  link key: Discover, the first free audio sink whose capabilities have SBC, Set Configuration
-  (the file's rate, joint stereo, 16 blocks, 8 subbands, loudness, the highest bitpool both
-  take up to 53), Open, then Start. Commands the sink sends meanwhile are answered: about our
-  endpoint, a pause, a delay report, an end.
-- **The stream:** a second L2CAP channel to PSM 25, of RTP packets, each as many SBC frames as
+- **A link** is a sink connected, on AVDTP's signalling channel, an L2CAP channel on PSM 25,
+  authenticated and encrypted with the link key. Either end opens it: the Dwindle calls each
+  paired device as Bluetooth comes on, for up to 40 s, as headphones that were connected when
+  the Dwindle went down hold on to that link for half a minute or so; Settings' Connect calls
+  one; and a listener on PSM 25 takes a sink that connects itself. A thread for each link
+  answers the sink's signals while nothing plays: about our endpoint, a configuration of it, a
+  pause, a delay report, an end.
+- **The stream** is configured by whichever end gets there first: SBC, joint stereo, 16 blocks,
+  8 subbands, loudness, at 44.1 or 48 kHz and the highest bitpool both take up to 53. The
+  Dwindle's configuring is Discover, the first free audio sink whose capabilities have SBC, Set
+  Configuration and Open. Once configured, it stays at its rate, as some sinks chime at being
+  configured again; sound resamples to it instead. Starting is Start; letting go is Suspend,
+  and the link stays for the next stream.
+- **Packets** go on a second L2CAP channel to PSM 25: RTP, each as many SBC frames as
   fit in the channel's MTU (7 in 895 bytes), sent when their first sample is due. Playing holds
   the system awake and the CPU at its top speed (`Needs::fast_cpu`), which keeps the memory bus
   fast: at its low frequency the UART only just carries the stream, about 360 kbit/s at 48 kHz,
@@ -1099,6 +1111,36 @@ control holds the controller off while the UART is slow to read. The bus's low f
 it drops to when nothing asks for more, makes each command about 3.3 times as slow: 92 round
 trips a second against 301 with the bus high, and 324 with the CPU at 996 MHz, which asks for
 the bus high itself.
+
+## Sound
+
+**One output, one app at a time**, through `dwindle:sound` (`crates/api/src/sound.rs`,
+`sound.rs`): for now, the headphones or speaker connected over Bluetooth. An app knows only
+whether there's an output, and why not if there isn't, worded for people (Bluetooth off, none
+paired, none connected), with `Change::Sound` saying when to ask again. Opening the output never
+connects anything: it starts a stream on the link that's there, or fails at once.
+
+An app opens the output at the rate it decodes to, and has it until its handle goes, or the
+app does; another app asking meanwhile is refused, saying which app has it. The samples go
+through a ring in a sealed memfd: a header of the frames written, which only the app moves on,
+the frames read, which only PID 1 does, and the output's status, then stereo 16-bit frames; an
+eventfd each way says there's something to look at. PID 1 believes no count beyond the ring's
+size. A thread for each claim takes the frames, resamples them to the stream's rate where it's
+another, scales them by `/sound/volume` (0 to 100, cubed), and pushes them into the stream.
+While a stream plays, it holds the system awake and the CPU fast; paused, it lets go, and a
+sink that closes a paused stream gets a new one at the next resume. Skipping to another track,
+an app flushes the frames still in the ring.
+
+**The resampler** is a windowed sinc: 32 taps, 128 phases, a Blackman window, passing up to
+92% of half the lower rate. A 1 kHz tone through 48 to 44.1 kHz keeps its level and its pitch,
+in a test.
+
+**Music** (`crates/apps/src/music.rs`) plays the tracks under `Music/` on the store, four
+folders deep: MP3, FLAC, Ogg Vorbis, AAC and WAV, decoded with symphonia in the app's own
+process, a thread for each track. A track runs on into the next on the same output, at the same
+rate, and the output's opened again at another. The bar at the bottom, the track and the
+buttons, changes only when the track or its state does, never with time, as a running clock
+would refresh the panel every second.
 
 ## Ways in
 

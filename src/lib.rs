@@ -43,6 +43,8 @@ pub mod power;
 pub mod print;
 pub mod service;
 pub mod settings;
+#[cfg(all(feature = "apps", feature = "bluetooth"))]
+pub mod sound;
 pub mod store;
 pub mod sys;
 pub mod ui;

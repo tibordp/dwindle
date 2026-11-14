@@ -153,18 +153,20 @@ LE, L2CAP and the UART transport; A2DP has never been the kernel's anywhere. In 
      discipline doesn't. So while Bluetooth is on, the controller never sleeps.
    - Waking the system from Bluetooth, for a page-turning remote, say, would need the
      controller kept on through a suspend, with HOST_WAKE as a wake source.
-2. ~~**Pairing**~~, done 2026-11-13 in the shell (`bluetooth scan`, `pair`, `forget`), tried
-   with a Bowers & Wilkins Px7 S2e. Still to do: a Bluetooth page in Settings, and Bluetooth
-   on across reboots (it starts off each boot).
+2. ~~**Pairing**~~, done 2026-11-13, and a Bluetooth page in Settings, with Bluetooth on as a
+   setting, on 2026-11-14; tried with a Bowers & Wilkins Px7 S2e. Still open: the Px7 S2e
+   doesn't connect to the Dwindle itself when switched on, though the Dwindle lets it, most
+   likely as it calls only the devices it was last used with; the Dwindle calls it as Bluetooth
+   comes on, and Settings has Connect.
 3. ~~**SDP**~~, done 2026-11-13: the Px7 S2e looks up the source's record before it answers
    AVDTP at all.
-4. ~~**A2DP source**~~, done 2026-11-13 as `bluetooth play` in the shell, a WAV file or a test
-   tone. Still open: a stream that the sink pauses and resumes is sent in a burst to catch up
-   with the clock; nothing resamples, so a file plays only at a rate the sink takes; and the
-   SBC encoder's check against ffmpeg (`cargo test -- --ignored sbc`) runs only by hand.
+4. ~~**A2DP source**~~, done 2026-11-13. Still open: Music had a few dropouts a track, not from
+   Wi-Fi (VNC and browsing made no difference), cause not found yet; and the SBC encoder's check
+   against ffmpeg (`cargo test -- --ignored sbc`) runs only by hand.
 5. **AVRCP:** the headphones' play, pause and skip, and their volume.
-6. **The sound API**, and **a music player**: a library from `Music/` on the store, decoded with
-   `symphonia` (MP3, FLAC, Vorbis, AAC, WAV).
+6. ~~**The sound API**, and **a music player**~~, done 2026-11-14 (docs/architecture.md, Sound).
+   Still to do: the volume on the system sheet, now only the setting `/sound/volume`; Music's
+   tracks by their tags, with durations and seeking.
 
 ## The kernel
 

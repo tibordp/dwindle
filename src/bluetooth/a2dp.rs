@@ -1,15 +1,26 @@
-//! A2DP's source: audio to a paired sink, such as headphones, as SBC. AVDTP's signalling, over
-//! an L2CAP channel to the sink's AVDTP PSM, finds the sink's SBC endpoint, configures it, opens
-//! a stream and starts it; the stream is a second L2CAP channel to the same PSM, which carries
-//! RTP packets of SBC frames, paced to the clock.
+//! A2DP's source: audio to a connected sink, such as headphones, as SBC.
+//!
+//! A sink is a [`Link`]: AVDTP's signalling channel, an L2CAP channel on PSM 25, which either
+//! end opens. Headphones that are switched on connect to the Dwindle themselves, find its one
+//! endpoint, configure it and open a stream; the Dwindle connects to a paired sink itself as
+//! Bluetooth comes on. A thread for each link answers the sink's signals while nothing plays.
+//! The stream is a second L2CAP channel to the same PSM, opened by whichever end configured it,
+//! which carries RTP packets of SBC frames, paced to the clock.
+//!
+//! The sound facility [acquires](acquire) a [`Stream`] on the link at the rate it wants, which
+//! configures the stream again if it's at another, and starts it; letting go suspends it, and
+//! the link stays, for the next.
 
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use super::hci;
 use super::sbc::{self, Encoder, Rate};
+use crate::changes::{self, Change};
 use crate::log;
 
 const BTPROTO_L2CAP: libc::c_int = 0;
@@ -46,6 +57,8 @@ const MEDIA_CODEC: u8 = 7;
 const AUDIO: u8 = 0;
 const SBC: u8 = 0;
 const SINK: u8 = 1;
+/// The error for a configuration of an endpoint that has one already.
+const SEP_IN_USE: u8 = 0x13;
 
 /// Our one stream endpoint: an SBC source.
 const OUR_SEID: u8 = 1;
@@ -54,13 +67,14 @@ const BITPOOL: u8 = 53;
 
 /// How long a signal has to be answered.
 const SIGNAL_TIME: Duration = Duration::from_secs(5);
+/// How long a sink that opened a stream has to connect its channel.
+const TRANSPORT_TIME: Duration = Duration::from_secs(3);
 
-/// Our endpoint's capabilities, as an SBC Codec Information Element: every rate, channel mode,
-/// block length, subband count and allocation the encoder has, and bitpools 2 to 53.
+/// Our endpoint's capabilities, as an SBC Codec Information Element: the rates, the channel
+/// mode, block length, subband count and allocation the encoder has, and bitpools 2 to 53.
 const OUR_SBC: [u8; 4] = [0x20 | 0x10 | 0x01, 0x10 | 0x04 | 0x01, 2, BITPOOL];
 
-/// An L2CAP channel to `address` on `psm`, authenticated and encrypted.
-fn connect(address: &[u8; 6], psm: u16) -> io::Result<File> {
+fn l2cap_socket() -> io::Result<File> {
     let fd = unsafe { libc::socket(super::AF_BLUETOOTH, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, BTPROTO_L2CAP) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
@@ -68,19 +82,30 @@ fn connect(address: &[u8; 6], psm: u16) -> io::Result<File> {
     let socket = unsafe { File::from_raw_fd(fd) };
     let security = [BT_SECURITY_MEDIUM, 0];
     check(unsafe { libc::setsockopt(fd, SOL_BLUETOOTH, BT_SECURITY, security.as_ptr().cast(), 2) }, "asking for encryption")?;
-    let timeout = libc::timeval { tv_sec: 10, tv_usec: 0 };
-    check(unsafe { libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_SNDTIMEO, (&raw const timeout).cast(), size_of::<libc::timeval>() as libc::socklen_t) }, "setting a time limit")?;
-    // struct sockaddr_l2: the family, the PSM, the address, a channel id of 0 and the
-    // address's type.
+    Ok(socket)
+}
+
+/// `struct sockaddr_l2`: the family, the PSM, the address, a channel id of 0 and the address's
+/// type.
+fn sockaddr(address: &[u8; 6], psm: u16) -> [u8; 14] {
     let mut sockaddr = [0u8; 14];
     sockaddr[..2].copy_from_slice(&(super::AF_BLUETOOTH as u16).to_ne_bytes());
     sockaddr[2..4].copy_from_slice(&psm.to_le_bytes());
     sockaddr[4..10].copy_from_slice(address);
-    if unsafe { libc::connect(fd, sockaddr.as_ptr().cast(), sockaddr.len() as libc::socklen_t) } < 0 {
+    sockaddr
+}
+
+/// An L2CAP channel to `address` on `psm`, authenticated and encrypted.
+fn connect(address: &[u8; 6], psm: u16) -> io::Result<File> {
+    let socket = l2cap_socket()?;
+    let timeout = libc::timeval { tv_sec: 10, tv_usec: 0 };
+    check(unsafe { libc::setsockopt(socket.as_raw_fd(), libc::SOL_SOCKET, libc::SO_SNDTIMEO, (&raw const timeout).cast(), size_of::<libc::timeval>() as libc::socklen_t) }, "setting a time limit")?;
+    let sockaddr = sockaddr(address, psm);
+    if unsafe { libc::connect(socket.as_raw_fd(), sockaddr.as_ptr().cast(), sockaddr.len() as libc::socklen_t) } < 0 {
         let e = io::Error::last_os_error();
         let address = hci::format_address(address);
         return Err(match e.raw_os_error() {
-            Some(libc::EHOSTDOWN) => io::Error::new(e.kind(), format!("{address} didn't answer; it may be off, or out of range")),
+            Some(libc::EHOSTDOWN) => io::Error::new(io::ErrorKind::HostUnreachable, format!("{address} didn't answer; it may be off, or out of range")),
             _ => io::Error::new(e.kind(), format!("connecting to {address}: {e}")),
         });
     }
@@ -109,22 +134,47 @@ fn readable(socket: &File, timeout: Duration) -> bool {
     unsafe { libc::poll(&mut poll, 1, timeout.as_millis() as libc::c_int) > 0 }
 }
 
-/// The sink's state as its own signals change it: it can pause or end a stream itself.
-#[derive(Default)]
-struct Peer {
-    suspended: bool,
-    closed: bool,
-    /// The delay it last reported, in tenths of a millisecond.
-    delay: Option<u16>,
+/// The stream as configured, by us or by the sink.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Configured {
+    /// The sink's endpoint.
+    seid: u8,
+    element: [u8; 4],
+    rate: Rate,
+    bitpool: u8,
 }
 
-/// AVDTP's signalling channel.
+impl Configured {
+    /// The configuration, as Get Configuration answers it.
+    fn capabilities(&self) -> Vec<u8> {
+        let mut out = vec![MEDIA_TRANSPORT, 0, MEDIA_CODEC, 6, AUDIO << 4, SBC];
+        out.extend_from_slice(&self.element);
+        out
+    }
+}
+
+/// A configuration of our endpoint that the encoder can make: the rate, and the highest
+/// bitpool it allows.
+fn accepts(element: [u8; 4]) -> Option<(Rate, u8)> {
+    let rate = match element[0] & 0xf0 {
+        0x20 => Rate::Hz44100,
+        0x10 => Rate::Hz48000,
+        _ => return None,
+    };
+    (element[0] & 0x0f == 0x01 && element[1] == 0x10 | 0x04 | 0x01 && element[3] >= 2).then_some((rate, element[3].min(BITPOOL)))
+}
+
+/// AVDTP's signalling channel, and the state of the stream on it.
 struct Signalling {
     socket: File,
     label: u8,
-    peer: Peer,
-    /// Our configuration of the sink's endpoint, for a sink that asks for it.
-    configuration: Vec<u8>,
+    configured: Option<Configured>,
+    /// The sink has paused the stream, which it can.
+    suspended: bool,
+    /// The delay it last reported, in tenths of a millisecond.
+    delay: Option<u16>,
+    /// The channel's gone.
+    closed: bool,
 }
 
 impl Signalling {
@@ -164,7 +214,7 @@ impl Signalling {
         let mut buffer = [0u8; 1024];
         let n = self.socket.read(&mut buffer)?;
         if n == 0 {
-            self.peer.closed = true;
+            self.closed = true;
             return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "the sink closed the connection"));
         }
         Ok(buffer[..n].to_vec())
@@ -184,31 +234,50 @@ impl Signalling {
         Ok(())
     }
 
-    /// Answers a command of the sink's: about our endpoint, or a change to the stream.
+    /// Answers a command of the sink's: about our endpoint, its configuration, or a change to
+    /// the stream.
     fn answer(&mut self, label: u8, signal: u8, params: &[u8]) -> io::Result<()> {
-        let accept = |body: &[u8]| {
-            let mut packet = vec![label << 4 | ACCEPT, signal];
+        let reply = |kind: u8, body: &[u8]| {
+            let mut packet = vec![label << 4 | kind, signal];
             packet.extend_from_slice(body);
             packet
         };
+        let accept = |body: &[u8]| reply(ACCEPT, body);
         let packet = match signal {
-            DISCOVER => accept(&[OUR_SEID << 2, AUDIO << 4]),
+            DISCOVER => accept(&[OUR_SEID << 2 | u8::from(self.configured.is_some()) << 1, AUDIO << 4]),
             GET_CAPABILITIES | GET_ALL_CAPABILITIES => accept(&[MEDIA_TRANSPORT, 0, MEDIA_CODEC, 6, AUDIO << 4, SBC, OUR_SBC[0], OUR_SBC[1], OUR_SBC[2], OUR_SBC[3]]),
-            GET_CONFIGURATION => accept(&self.configuration.clone()),
+            GET_CONFIGURATION => accept(&self.configured.map(|c| c.capabilities()).unwrap_or_default()),
+            SET_CONFIGURATION => {
+                // Our endpoint, the sink's, then the configuration.
+                let theirs = params.get(1).map(|s| s >> 2);
+                let element = params.get(2..).and_then(sbc_in);
+                match (self.configured, theirs, element.and_then(|e| accepts(e).map(|a| (e, a)))) {
+                    (Some(_), ..) => reply(REJECT, &[0, SEP_IN_USE]),
+                    (None, Some(seid), Some((element, (rate, bitpool)))) => {
+                        log!("bluetooth: the sink configured SBC at {} Hz, bitpool {bitpool}", rate.hz());
+                        self.configured = Some(Configured { seid, element, rate, bitpool });
+                        accept(&[])
+                    }
+                    // The codec, unsupported.
+                    _ => reply(REJECT, &[MEDIA_CODEC, 0xc1]),
+                }
+            }
+            OPEN => accept(&[]),
             START => {
-                self.peer.suspended = false;
+                self.suspended = false;
                 accept(&[])
             }
             SUSPEND => {
-                self.peer.suspended = true;
+                self.suspended = true;
                 accept(&[])
             }
             CLOSE | ABORT => {
-                self.peer.closed = true;
+                log!("bluetooth: the sink {} the stream", if signal == CLOSE { "closed" } else { "aborted" });
+                self.configured = None;
                 accept(&[])
             }
             DELAY_REPORT => {
-                self.peer.delay = params.get(1..3).map(|d| u16::from_be_bytes([d[0], d[1]]));
+                self.delay = params.get(1..3).map(|d| u16::from_be_bytes([d[0], d[1]]));
                 accept(&[])
             }
             _ => vec![label << 4 | GENERAL_REJECT, signal],
@@ -227,6 +296,221 @@ fn signal_name(signal: u8) -> &'static str {
         CLOSE => "closing the stream",
         SUSPEND => "pausing the stream",
         _ => "a signal",
+    }
+}
+
+/// A sink, connected: its signalling channel, and its stream's channel once there is one.
+pub struct Link {
+    address: [u8; 6],
+    pub name: String,
+    signalling: Mutex<Signalling>,
+    transport: Mutex<Option<File>>,
+    /// Signalled when the transport comes.
+    arrived: Condvar,
+    /// A [`Stream`] has the link.
+    busy: AtomicBool,
+    gone: AtomicBool,
+}
+
+/// The sinks connected.
+static LINKS: Mutex<Vec<Arc<Link>>> = Mutex::new(Vec::new());
+
+fn links() -> std::sync::MutexGuard<'static, Vec<Arc<Link>>> {
+    LINKS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The name of the sink connected, if one is.
+pub fn connected() -> Option<String> {
+    links().iter().find(|l| !l.gone.load(Ordering::SeqCst)).map(|l| l.name.clone())
+}
+
+/// Whether a link to `address` is up.
+pub fn is_connected(address: &[u8; 6]) -> bool {
+    links().iter().any(|l| l.address == *address && !l.gone.load(Ordering::SeqCst))
+}
+
+impl Link {
+    /// A link on a signalling channel just opened, by either end, with a thread that answers
+    /// the sink.
+    fn start(address: [u8; 6], socket: File) -> Arc<Link> {
+        let name = super::device_name(&address);
+        let link = Arc::new(Link {
+            address,
+            name,
+            signalling: Mutex::new(Signalling { socket, label: 0, configured: None, suspended: false, delay: None, closed: false }),
+            transport: Mutex::new(None),
+            arrived: Condvar::new(),
+            busy: AtomicBool::new(false),
+            gone: AtomicBool::new(false),
+        });
+        links().push(link.clone());
+        log!("bluetooth: {} is connected for audio", link.name);
+        changes::notify(Change::Bluetooth);
+        changes::notify(Change::Sound);
+        let thread = link.clone();
+        let started = std::thread::Builder::new().name("bluetooth link".into()).spawn(move || thread.answer());
+        if let Err(e) = started {
+            log!("bluetooth: {e}");
+        }
+        link
+    }
+
+    fn signalling(&self) -> std::sync::MutexGuard<'_, Signalling> {
+        self.signalling.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Answers the sink while the link's up, then takes it from the list.
+    fn answer(&self) {
+        let fd = self.signalling().socket.as_raw_fd();
+        loop {
+            let mut poll = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+            if unsafe { libc::poll(&mut poll, 1, 1000) } < 1 {
+                continue;
+            }
+            let mut signalling = self.signalling();
+            let result = signalling.answer_pending();
+            if result.is_err() || signalling.closed {
+                break;
+            }
+            // A stream with no transport lets go of the one it had.
+            if signalling.configured.is_none() {
+                drop(signalling);
+                if !self.busy.load(Ordering::SeqCst) {
+                    *self.transport.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                }
+            }
+        }
+        self.gone.store(true, Ordering::SeqCst);
+        self.arrived.notify_all();
+        links().retain(|l| !std::ptr::eq(&**l, self));
+        log!("bluetooth: {} is no longer connected for audio", self.name);
+        changes::notify(Change::Bluetooth);
+        changes::notify(Change::Sound);
+    }
+
+    /// The stream's channel, as the sink opens it, after it's opened the stream.
+    fn transport_arrived(&self, socket: File) {
+        *self.transport.lock().unwrap_or_else(|e| e.into_inner()) = Some(socket);
+        self.arrived.notify_all();
+    }
+
+    /// The stream, configured and opened, with its channel: as the sink left it, whatever its
+    /// rate, as configuring it again makes some sinks chime; at `rate` if there's none yet.
+    /// Gives the configuration and the channel.
+    fn ready(&self, rate: Rate) -> io::Result<(Configured, File)> {
+        let mut signalling = self.signalling();
+        if let Some(configured) = signalling.configured {
+            {
+                drop(signalling);
+                // A sink that's just opened the stream may still be connecting its channel.
+                let transport = self.transport.lock().unwrap_or_else(|e| e.into_inner());
+                let (transport, _) = self.arrived.wait_timeout_while(transport, TRANSPORT_TIME, |t| t.is_none() && !self.gone.load(Ordering::SeqCst)).unwrap_or_else(|e| e.into_inner());
+                if let Some(transport) = transport.as_ref() {
+                    return Ok((configured, transport.try_clone()?));
+                }
+                drop(transport);
+                signalling = self.signalling();
+            }
+            // A stream with no channel: closed, to be configured afresh.
+            let _ = signalling.command(CLOSE, &[configured.seid << 2]);
+            signalling.configured = None;
+            *self.transport.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+
+        // The sink's endpoints, and the first audio sink among them that takes SBC.
+        let endpoints = signalling.command(DISCOVER, &[])?;
+        let mut sink = None;
+        for entry in endpoints.chunks_exact(2) {
+            let (seid, in_use, media, kind) = (entry[0] >> 2, entry[0] & 0x02 != 0, entry[1] >> 4, (entry[1] >> 3) & 1);
+            if in_use || media != AUDIO || kind != SINK {
+                continue;
+            }
+            let capabilities = signalling.command(GET_CAPABILITIES, &[seid << 2])?;
+            if let Some(sbc) = sbc_in(&capabilities) {
+                sink = Some(Endpoint { seid, sbc });
+                break;
+            }
+        }
+        let sink = sink.ok_or_else(|| io::Error::other(format!("{} has no free SBC sink", self.name)))?;
+        let (element, bitpool) = configure(sink.sbc, rate).ok_or_else(|| io::Error::other(format!("{} can't take SBC at {} Hz in joint stereo", self.name, rate.hz())))?;
+        let configured = Configured { seid: sink.seid, element, rate, bitpool };
+        let mut params = vec![sink.seid << 2, OUR_SEID << 2];
+        params.extend_from_slice(&configured.capabilities());
+        signalling.command(SET_CONFIGURATION, &params)?;
+        signalling.configured = Some(configured);
+        signalling.command(OPEN, &[sink.seid << 2])?;
+        drop(signalling);
+        let transport = connect(&self.address, AVDTP_PSM)?;
+        let copy = transport.try_clone()?;
+        *self.transport.lock().unwrap_or_else(|e| e.into_inner()) = Some(transport);
+        Ok((configured, copy))
+    }
+}
+
+/// Connects to the paired sink at `address`, as Bluetooth comes on.
+pub fn connect_sink(address: &[u8; 6]) -> io::Result<()> {
+    if is_connected(address) {
+        return Ok(());
+    }
+    let socket = connect(address, AVDTP_PSM)?;
+    Link::start(*address, socket);
+    Ok(())
+}
+
+/// Listens on AVDTP's PSM for as long as dwindle runs, for sinks that connect themselves: a
+/// sink's first channel is its signalling, and the next, once it's opened a stream, the
+/// stream's. Only paired devices can connect at all.
+pub fn listen() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let result = (|| -> io::Result<()> {
+            let listener = l2cap_socket()?;
+            let any = sockaddr(&[0; 6], AVDTP_PSM);
+            check(unsafe { libc::bind(listener.as_raw_fd(), any.as_ptr().cast(), any.len() as libc::socklen_t) }, "listening for AVDTP")?;
+            check(unsafe { libc::listen(listener.as_raw_fd(), 4) }, "listening for AVDTP")?;
+            std::thread::Builder::new().name("bluetooth avdtp".into()).spawn(move || {
+                loop {
+                    let mut peer = [0u8; 14];
+                    let mut length = peer.len() as libc::socklen_t;
+                    let fd = unsafe { libc::accept4(listener.as_raw_fd(), peer.as_mut_ptr().cast(), &mut length, libc::SOCK_CLOEXEC) };
+                    if fd < 0 {
+                        log!("bluetooth: AVDTP: {}", io::Error::last_os_error());
+                        std::thread::sleep(Duration::from_secs(1));
+                        continue;
+                    }
+                    let socket = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+                    let address: [u8; 6] = peer[4..10].try_into().unwrap();
+                    let link = links().iter().find(|l| l.address == address && !l.gone.load(Ordering::SeqCst)).cloned();
+                    match link {
+                        Some(link) => link.transport_arrived(socket),
+                        None => {
+                            Link::start(address, socket);
+                        }
+                    }
+                }
+            })?;
+            Ok(())
+        })();
+        if let Err(e) = result {
+            log!("bluetooth: AVDTP: {e}");
+        }
+    });
+}
+
+/// A stream on the connected sink, started: at the rate it's configured for, or at `rate` if it
+/// isn't configured yet. Fails if no sink is connected, or one already has a stream.
+pub fn acquire(rate: Rate) -> io::Result<Stream> {
+    let link = links().iter().find(|l| !l.gone.load(Ordering::SeqCst)).cloned();
+    let link = link.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no headphones or speaker is connected"))?;
+    if link.busy.swap(true, Ordering::SeqCst) {
+        return Err(io::Error::other(format!("{} is playing already", link.name)));
+    }
+    match Stream::start(link.clone(), rate) {
+        Ok(stream) => Ok(stream),
+        Err(e) => {
+            link.busy.store(false, Ordering::SeqCst);
+            Err(e)
+        }
     }
 }
 
@@ -387,12 +671,14 @@ impl Source for Wav {
 /// How far behind the clock packets went out, and how long sending one took at most: the
 /// sending blocks while the controller has no room for more.
 #[derive(Default)]
-struct Lateness {
+pub struct Lateness {
     /// Packets late by more than 20 ms, and by more than 100 ms.
     by_20: u32,
     by_100: u32,
     most: Duration,
     writing: Duration,
+    /// Times the samples ran out, and the stream started again from the clock.
+    pub ran_dry: u32,
 }
 
 impl Lateness {
@@ -412,117 +698,215 @@ impl std::fmt::Display for Lateness {
             self.by_100,
             self.most.as_millis(),
             self.writing.as_millis()
-        )
+        )?;
+        if self.ran_dry > 0 {
+            write!(f, "; the samples ran out {} times", self.ran_dry)?;
+        }
+        Ok(())
     }
 }
 
-/// Plays `source` to the sink at `address` to its end, and says how it went.
-pub fn play(address: &[u8; 6], mut source: impl Source) -> io::Result<String> {
-    let name = hci::format_address(address);
-    // Awake for as long as it plays, and fast: at the bus's low frequency the UART only just
-    // carries the stream, and packets fall further and further behind the clock.
-    let _hold = crate::power::hold("bluetooth audio").awake().fast_cpu();
-    let started = Instant::now();
-    let mut signalling = Signalling { socket: connect(address, AVDTP_PSM)?, label: 0, peer: Peer::default(), configuration: Vec::new() };
+/// A packet later than this is taken for samples that ran out rather than slow sending: the
+/// stream starts again from the clock instead of hurrying to catch up, which would overfill
+/// the sink.
+const RAN_DRY: Duration = Duration::from_millis(150);
 
-    // The sink's endpoints, and the first audio sink among them that takes SBC.
-    let endpoints = signalling.command(DISCOVER, &[])?;
-    let mut sink = None;
-    for entry in endpoints.chunks_exact(2) {
-        let (seid, in_use, media, kind) = (entry[0] >> 2, entry[0] & 0x02 != 0, entry[1] >> 4, (entry[1] >> 3) & 1);
-        if in_use || media != AUDIO || kind != SINK {
-            continue;
-        }
-        let capabilities = signalling.command(GET_CAPABILITIES, &[seid << 2])?;
-        if let Some(sbc) = sbc_in(&capabilities) {
-            sink = Some(Endpoint { seid, sbc });
-            break;
-        }
+/// A stream on a sink, started: samples pushed into it go out as SBC, a packet at a time, each
+/// when its first sample is due.
+pub struct Stream {
+    link: Arc<Link>,
+    transport: File,
+    seid: u8,
+    rate: Rate,
+    bitpool: u8,
+    mtu: usize,
+    encoder: Encoder,
+    per_packet: usize,
+    /// Samples not yet a whole frame.
+    pending: Vec<[i16; 2]>,
+    /// Frames encoded and not yet sent, and how many.
+    frames: Vec<u8>,
+    count: usize,
+    sequence: u16,
+    /// In samples, from the start of the stream.
+    timestamp: u32,
+    /// When the sample at `anchor` was due.
+    clock: Instant,
+    anchor: u32,
+    packets: u32,
+    pub late: Lateness,
+    set_up: Duration,
+}
+
+impl Stream {
+    fn start(link: Arc<Link>, rate: Rate) -> io::Result<Stream> {
+        let started = Instant::now();
+        let (configured, transport) = link.ready(rate)?;
+        let rate = configured.rate;
+        let mtu = outgoing_mtu(&transport)?;
+        link.signalling().command(START, &[configured.seid << 2])?;
+        let set_up = started.elapsed();
+        log!("bluetooth: playing to {}: SBC at {} Hz, bitpool {}, MTU {mtu}, set up in {:.2}s", link.name, rate.hz(), configured.bitpool, set_up.as_secs_f32());
+        let encoder = Encoder::new(rate, configured.bitpool);
+        // RTP's header, then A2DP's one byte, the count of frames.
+        let per_packet = ((mtu - 13) / encoder.frame_length()).clamp(1, 15);
+        Ok(Stream {
+            link,
+            transport,
+            seid: configured.seid,
+            rate,
+            bitpool: configured.bitpool,
+            mtu,
+            encoder,
+            per_packet,
+            pending: Vec::with_capacity(sbc::FRAME_SAMPLES),
+            frames: Vec::new(),
+            count: 0,
+            sequence: 0,
+            timestamp: 0,
+            clock: Instant::now(),
+            anchor: 0,
+            packets: 0,
+            late: Lateness::default(),
+            set_up,
+        })
     }
-    let sink = sink.ok_or_else(|| io::Error::other(format!("{name} has no free SBC sink")))?;
-    let rate = source.rate();
-    let (element, bitpool) = configure(sink.sbc, rate).ok_or_else(|| io::Error::other(format!("{name} can't take SBC at {} Hz in joint stereo", rate.hz())))?;
-    let mut configuration = vec![sink.seid << 2, OUR_SEID << 2, MEDIA_TRANSPORT, 0, MEDIA_CODEC, 6, AUDIO << 4, SBC];
-    configuration.extend_from_slice(&element);
-    signalling.configuration = configuration[2..].to_vec();
-    signalling.command(SET_CONFIGURATION, &configuration)?;
-    signalling.command(OPEN, &[sink.seid << 2])?;
-    let mut transport = connect(address, AVDTP_PSM)?;
-    let mtu = outgoing_mtu(&transport)?;
-    signalling.command(START, &[sink.seid << 2])?;
-    let set_up = started.elapsed();
-    log!("bluetooth: playing to {name}: SBC at {} Hz, bitpool {bitpool}, MTU {mtu}, set up in {:.2}s", rate.hz(), set_up.as_secs_f32());
 
-    let mut encoder = Encoder::new(rate, bitpool);
-    // RTP's header, then A2DP's one byte, the count of frames.
-    let per_packet = ((mtu - 13) / encoder.frame_length()).clamp(1, 15);
-    let (mut sequence, mut timestamp) = (0u16, 0u32);
-    let (mut packets, mut late) = (0u32, Lateness::default());
-    let clock = Instant::now();
-    let mut ended = false;
-    while !ended && !signalling.peer.closed {
-        let mut frames = Vec::new();
-        let mut count = 0;
-        while count < per_packet {
-            match source.frame() {
-                Some(pcm) => {
-                    frames.extend(encoder.encode(&pcm));
-                    count += 1;
-                }
-                None => {
-                    ended = true;
-                    break;
+    pub fn rate(&self) -> Rate {
+        self.rate
+    }
+
+    /// Samples a packet takes.
+    pub fn packet_samples(&self) -> usize {
+        self.per_packet * sbc::FRAME_SAMPLES
+    }
+
+    /// Whether the stream's gone: the sink closed it, or went away.
+    pub fn ended(&self) -> bool {
+        self.link.gone.load(Ordering::SeqCst) || self.link.signalling().configured.is_none_or(|c| c.seid != self.seid)
+    }
+
+    /// Encodes `pcm` and sends each packet it fills, each when it's due, waiting for that.
+    pub fn push(&mut self, pcm: &[[i16; 2]]) -> io::Result<()> {
+        for &sample in pcm {
+            self.pending.push(sample);
+            if self.pending.len() == sbc::FRAME_SAMPLES {
+                let frame = self.encoder.encode(&self.pending);
+                self.pending.clear();
+                self.frames.extend(frame);
+                self.count += 1;
+                if self.count == self.per_packet {
+                    self.send()?;
                 }
             }
         }
-        if count == 0 {
-            break;
+        Ok(())
+    }
+
+    /// Sends the frames encoded so far as a packet, when its first sample is due.
+    fn send(&mut self) -> io::Result<()> {
+        if self.count == 0 {
+            return Ok(());
         }
-        // Sent when its first sample is due, so the sink's buffer fills as fast as it plays.
-        let due = clock + Duration::from_secs_f64(f64::from(timestamp) / f64::from(rate.hz()));
+        let due = self.clock + Duration::from_secs_f64(f64::from(self.timestamp - self.anchor) / f64::from(self.rate.hz()));
         let now = Instant::now();
         if due > now {
             std::thread::sleep(due - now);
+        } else if now - due > RAN_DRY {
+            self.late.ran_dry += 1;
+            self.restart_clock();
         } else {
-            late.count(now - due);
+            self.late.count(now - due);
         }
-        signalling.answer_pending()?;
-        while signalling.peer.suspended && !signalling.peer.closed {
-            if readable(&signalling.socket, Duration::from_millis(100)) {
-                signalling.answer_pending()?;
-            }
-        }
-        let mut packet = Vec::with_capacity(13 + frames.len());
+        let mut packet = Vec::with_capacity(13 + self.frames.len());
         packet.extend_from_slice(&[0x80, 96]);
-        packet.extend_from_slice(&sequence.to_be_bytes());
-        packet.extend_from_slice(&timestamp.to_be_bytes());
+        packet.extend_from_slice(&self.sequence.to_be_bytes());
+        packet.extend_from_slice(&self.timestamp.to_be_bytes());
         packet.extend_from_slice(&1u32.to_be_bytes());
-        packet.push(count as u8);
-        packet.extend_from_slice(&frames);
+        packet.push(self.count as u8);
+        packet.extend_from_slice(&self.frames);
         let writing = Instant::now();
-        transport.write_all(&packet)?;
-        late.writing = late.writing.max(writing.elapsed());
-        packets += 1;
-        sequence = sequence.wrapping_add(1);
-        timestamp = timestamp.wrapping_add((count * sbc::FRAME_SAMPLES) as u32);
+        self.transport.write_all(&packet)?;
+        self.late.writing = self.late.writing.max(writing.elapsed());
+        self.packets += 1;
+        self.sequence = self.sequence.wrapping_add(1);
+        self.timestamp = self.timestamp.wrapping_add((self.count * sbc::FRAME_SAMPLES) as u32);
+        self.frames.clear();
+        self.count = 0;
+        Ok(())
     }
-    let played = Duration::from_secs_f64(f64::from(timestamp) / f64::from(rate.hz()));
-    if !signalling.peer.closed {
-        // Let the last packets play out before the stream goes.
-        std::thread::sleep(Duration::from_millis(300));
-        let _ = signalling.command(CLOSE, &[sink.seid << 2]);
+
+    /// The next packet due now.
+    fn restart_clock(&mut self) {
+        self.clock = Instant::now();
+        self.anchor = self.timestamp;
     }
-    drop(transport);
-    let delay = signalling.peer.delay.map_or(String::new(), |d| format!(", the sink's delay {:.0} ms", f64::from(d) / 10.0));
-    let text = format!(
-        "played {:.1}s to {name}: SBC at {} Hz, bitpool {bitpool}, {per_packet} frames in each of {packets} packets of up to {mtu} bytes; set up in {:.2}s; {late}{delay}{}\n",
-        played.as_secs_f32(),
-        rate.hz(),
-        set_up.as_secs_f32(),
-        if signalling.peer.closed { "; the sink ended it" } else { "" },
-    );
-    log!("bluetooth: {}", text.trim_end());
-    Ok(text)
+
+    /// Pauses the stream: the frames short of a packet go, and the sink is told.
+    pub fn pause(&mut self) -> io::Result<()> {
+        self.send()?;
+        self.pending.clear();
+        self.link.signalling().command(SUSPEND, &[self.seid << 2]).map(drop)
+    }
+
+    /// Starts the stream again after a pause, from the clock.
+    pub fn resume(&mut self) -> io::Result<()> {
+        self.link.signalling().command(START, &[self.seid << 2])?;
+        self.restart_clock();
+        Ok(())
+    }
+
+    /// Sends the last frames, lets them play out, and pauses the stream for the next to start. Says
+    /// how it went.
+    pub fn close(mut self) -> String {
+        if !self.pending.is_empty() {
+            let silence = vec![[0i16; 2]; sbc::FRAME_SAMPLES - self.pending.len()];
+            let _ = self.push(&silence);
+        }
+        let _ = self.send();
+        if !self.ended() {
+            // The sink's buffer plays out first.
+            std::thread::sleep(Duration::from_millis(300));
+            let _ = self.link.signalling().command(SUSPEND, &[self.seid << 2]);
+        }
+        let played = Duration::from_secs_f64(f64::from(self.timestamp) / f64::from(self.rate.hz()));
+        let delay = self.link.signalling().delay.map_or(String::new(), |d| format!(", the sink's delay {:.0} ms", f64::from(d) / 10.0));
+        let text = format!(
+            "played {:.1}s to {}: SBC at {} Hz, bitpool {}, {} frames in each of {} packets of up to {} bytes; set up in {:.2}s; {}{delay}",
+            played.as_secs_f32(),
+            self.link.name,
+            self.rate.hz(),
+            self.bitpool,
+            self.per_packet,
+            self.packets,
+            self.mtu,
+            self.set_up.as_secs_f32(),
+            self.late,
+        );
+        log!("bluetooth: {text}");
+        text
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        self.link.busy.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Plays `source` to the sink connected, to its end, and says how it went.
+pub fn play(mut source: impl Source) -> io::Result<String> {
+    // Awake for as long as it plays, and fast: at the bus's low frequency the UART only just
+    // carries the stream, and packets fall further and further behind the clock.
+    let _hold = crate::power::hold("bluetooth audio").awake().fast_cpu();
+    let mut stream = acquire(source.rate())?;
+    while !stream.ended() {
+        match source.frame() {
+            Some(pcm) => stream.push(&pcm)?,
+            None => break,
+        }
+    }
+    Ok(stream.close() + "\n")
 }
 
 #[cfg(test)]

@@ -40,6 +40,10 @@ pub enum Change {
     Settings,
     /// A chroot was added, removed, started or stopped, or something being done to one moved on.
     Chroots,
+    /// Bluetooth came on or went off, or a device connected or went away.
+    Bluetooth,
+    /// The sound output came or went.
+    Sound,
 }
 
 /// Notices from now on. A receiver that falls behind gets `Lagged`: some notices were

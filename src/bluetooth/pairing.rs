@@ -91,7 +91,19 @@ pub(super) fn set_up(index: u16) -> io::Result<()> {
     keys.iter().for_each(|key| params.extend_from_slice(&key.bytes()));
     command(mgmt::LOAD_LINK_KEYS, &params)?;
     command(mgmt::SET_POWERED, &[1])?;
+    // Paired devices may connect, as headphones switched on do; nothing else can.
+    for key in &keys {
+        command(mgmt::ADD_DEVICE, &allowed(&key.address))?;
+    }
     Ok(())
+}
+
+/// An address allowed to connect, as Add Device takes it: the address, its type, and the
+/// action, which for Classic Bluetooth is allowing it to connect.
+fn allowed(address: &[u8; 6]) -> Vec<u8> {
+    let mut params = mgmt::address_info(address).to_vec();
+    params.push(1);
+    params
 }
 
 /// Starts the listener, once.
@@ -207,9 +219,22 @@ fn remember(key: &LinkKey) {
     }
 }
 
+/// A device discovery found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Nearby {
+    pub address: [u8; 6],
+    /// Its name, or its address where it gave none.
+    pub name: String,
+    /// The kind of device its class names, for the kinds people would recognise.
+    pub kind: Option<&'static str>,
+    pub rssi: i8,
+    pub paired: bool,
+}
+
 /// Looks for devices for at most `time`, or until the kernel's discovery ends, about 10 s of
-/// asking and then the names of those that didn't give one. Lists the devices found, nearest first.
-pub fn scan(time: Duration) -> io::Result<String> {
+/// asking and then the names of those that didn't give one. Gives the devices found, nearest
+/// first.
+pub fn nearby(time: Duration) -> io::Result<Vec<Nearby>> {
     let index = super::device()?;
     let mut socket = Socket::open()?;
     let mut found: Vec<mgmt::Found> = Vec::new();
@@ -226,19 +251,43 @@ pub fn scan(time: Duration) -> io::Result<String> {
             }
         }
     }
-    if found.is_empty() {
-        return Ok("nothing found; a device must be in pairing mode, or visible, to be found\n".into());
-    }
     found.sort_by_key(|f| -i16::from(f.rssi));
     let paired: Vec<[u8; 6]> = paired().iter().map(|p| p.address).collect();
     Ok(found
-        .iter()
-        .map(|f| {
-            let kind = f.class.and_then(mgmt::kind).unwrap_or("");
-            let mark = if paired.contains(&f.address) { " (paired)" } else { "" };
-            format!("{}  {:>4} dBm  {kind:<10}  {}{mark}\n", hci::format_address(&f.address), f.rssi, f.name.as_deref().unwrap_or("(no name)"))
+        .into_iter()
+        .map(|f| Nearby {
+            address: f.address,
+            name: f.name.unwrap_or_else(|| hci::format_address(&f.address)),
+            kind: f.class.and_then(mgmt::kind),
+            rssi: f.rssi,
+            paired: paired.contains(&f.address),
         })
         .collect())
+}
+
+/// [`nearby`], a line each, for the shell.
+pub fn scan(time: Duration) -> io::Result<String> {
+    let found = nearby(time)?;
+    if found.is_empty() {
+        return Ok("nothing found; a device must be in pairing mode, or visible, to be found\n".into());
+    }
+    Ok(found
+        .iter()
+        .map(|f| {
+            let mark = if f.paired { " (paired)" } else { "" };
+            format!("{}  {:>4} dBm  {:<10}  {}{mark}\n", hci::format_address(&f.address), f.rssi, f.kind.unwrap_or(""), f.name)
+        })
+        .collect())
+}
+
+/// Ends the connection to the device at `address`, if there is one.
+pub fn disconnect(address: &[u8; 6]) -> io::Result<()> {
+    let index = super::device()?;
+    let mut socket = Socket::open()?;
+    match socket.command(mgmt::DISCONNECT, index, &mgmt::address_info(address), COMMAND_TIME, |_, _| {}) {
+        Ok(_) | Err(Failure::Status(_, mgmt::NOT_CONNECTED)) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// A Device Found event's device added to `found`, or merged into the entry for the same
@@ -292,6 +341,9 @@ pub fn pair(address: &str) -> io::Result<String> {
     if settings::get_at(&keys::BLUETOOTH_KEY, &[&dir]).is_none() {
         return Err(io::Error::other(format!("paired with {}, but no link key came to keep", called(&address, &name_of(&address)))));
     }
+    if let Err(e) = socket.command(mgmt::ADD_DEVICE, index, &allowed(&address), COMMAND_TIME, |_, _| {}) {
+        log!("bluetooth: letting {} connect: {}", called(&address, &name_of(&address)), io::Error::from(e));
+    }
     Ok(format!("paired with {}\n", called(&address, &name_of(&address))))
 }
 
@@ -307,6 +359,7 @@ pub fn forget(address: &str) -> io::Result<String> {
         let mut socket = Socket::open()?;
         let mut params = mgmt::address_info(&address).to_vec();
         params.push(1);
+        let _ = socket.command(mgmt::REMOVE_DEVICE, index, &mgmt::address_info(&address), COMMAND_TIME, |_, _| {});
         match socket.command(mgmt::UNPAIR_DEVICE, index, &params, COMMAND_TIME, |_, _| {}) {
             Ok(_) => in_kernel = true,
             Err(Failure::Status(_, mgmt::NOT_PAIRED)) => {}
