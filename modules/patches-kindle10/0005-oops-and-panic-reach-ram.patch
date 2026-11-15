@@ -1,0 +1,53 @@
+An oops and a panic are written out of the caches into RAM as soon as they're printed.
+
+The kernel's log lives in RAM at Lab126's fixed place, and with the watchdog's reset warm (0004)
+it outlives the reset, but only what has reached RAM: the rest is in the write-back caches,
+which the reset throws away. A kernel that oopses, panics, and then hangs in a panic handler
+until the watchdog fires (Lab126's saves the log through Falcon, which a kernel started by kexec
+can't reach) left its oops with holes where the backtrace should be.
+
+--- a/arch/arm/kernel/traps.c
++++ b/arch/arm/kernel/traps.c
+@@ -29,6 +29,7 @@
+ 
+ #include <linux/atomic.h>
+ #include <asm/cacheflush.h>
++#include <asm/outercache.h>
+ #include <asm/exception.h>
+ #include <asm/unistd.h>
+ #include <asm/traps.h>
+@@ -295,6 +296,9 @@
+ 	if (regs && kexec_should_crash(current))
+ 		crash_kexec(regs);
+ 
++	/* The oops is in the log in RAM, past the caches, before anything else can hang. */
++	flush_cache_all();
++	outer_flush_all();
+ 	bust_spinlocks(0);
+ 	die_owner = -1;
+ 	add_taint(TAINT_DIE, LOCKDEP_NOW_UNRELIABLE);
+--- a/kernel/panic.c
++++ b/kernel/panic.c
+@@ -23,6 +23,10 @@
+ #include <linux/sysrq.h>
+ #include <linux/init.h>
+ #include <linux/nmi.h>
++#ifdef CONFIG_ARM
++#include <asm/cacheflush.h>
++#include <asm/outercache.h>
++#endif
+ 
+ #define PANIC_TIMER_STEP 100
+ #define PANIC_BLINK_SPD 18
+@@ -134,6 +138,11 @@
+ 	 * Run any panic handlers, including those that might need to
+ 	 * add information to the kmsg dump output.
+ 	 */
++#ifdef CONFIG_ARM
++	/* The panic is in the log in RAM, past the caches, before a handler can hang. */
++	flush_cache_all();
++	outer_flush_all();
++#endif
+ 	atomic_notifier_call_chain(&panic_notifier_list, 0, buf);
+ 
+ 	kmsg_dump(KMSG_DUMP_PANIC);

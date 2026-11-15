@@ -1,0 +1,22 @@
+The watchdog's reset is warm: RAM, and with it the kernel's log, outlives it.
+
+The PMIC turns the i.MX's WDOG_B into a cold reset unless told otherwise, which powers RAM down
+with everything else, so a kernel that hangs until the watchdog fires leaves nothing behind.
+Warm, Lab126's log at its fixed place in RAM survives, and the next kernel shows it in
+/proc/printkbuf. Lab126's driver has the choice already, default_warm_reset, set at boot and
+at power-off, and a sysfs file for it, watchdog_use_warm_reset; this makes warm its default.
+
+--- a/drivers/power/bd71827-power.c
++++ b/drivers/power/bd71827-power.c
+@@ -86,8 +86,9 @@
+ 
+ static int debug_soc_enable=1;
+ static int interrupt_irq1,interrupt_irq2,interrupt_irq3, interrupt_irq4;
+-/* system reset type (warm or cold). default=cold */
+-static bool default_warm_reset;
++/* system reset type (warm or cold). Warm, so that RAM, and the kernel's log in it, outlive
++ * the watchdog's reset. */
++static bool default_warm_reset = true;
+ 
+ #if defined(CONFIG_LAB126) && defined(CONFIG_TOI)
+ extern u8 is_hibernation;

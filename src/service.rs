@@ -54,9 +54,6 @@ impl Exit {
     /// The message for whoever is looking at the screen.
     pub fn message(self) -> &'static str {
         match self {
-            Exit::PowerOff if crate::board::get().power.off_waits_for_unplugging && crate::power::usb_power().unwrap_or(false) => {
-                "Unplug the USB cable to finish powering off"
-            }
             Exit::PowerOff => "Powered off",
             // Shown as a picture, not in words.
             Exit::BatteryEmpty => "",

@@ -412,7 +412,26 @@ return, and the watchdog restarted the board instead:
 `patches-kindle10/0003-poweroff-without-falcon.patch` makes `mmc_shipmode` do nothing with
 Falcon off, as the eMMC is then sdhci's, which has flushed it and put it to sleep by then. The
 handler still waits for power on the USB cable to go before it powers off, as the PMIC would
-start the board again at once, so on the cable the watchdog restarts it about two minutes on.
+start the board again at once. Under Amazon's kernel, pulling the cable out then powers the
+board off; under ours it doesn't yet (TODO.md).
+
+A reset by the watchdog is warm, so that RAM, and Lab126's log of the last boot in it, outlives
+the reset, and the next kernel shows that log in `/proc/printkbuf`: the PMIC turns the i.MX's
+watchdog signal into a cold reset unless told otherwise.
+`patches-kindle10/0004-watchdog-resets-warm.patch` makes warm the default of Lab126's driver in
+ours, and dwindle writes `watchdog_use_warm_reset` under Amazon's. An oops and a panic are
+written out of the caches into RAM as soon as they're printed, as the reset throws away what's
+still in them: `patches-kindle10/0005-oops-and-panic-reach-ram.patch`.
+
+The PMIC's driver set both of the CPU's bucks to its DVS run voltage, 1.1 V, at probe. After a
+cold boot the CPU is then at U-Boot's 792 MHz, and cpufreq, finding a frequency that isn't one
+of its operating points, raises the voltage before it raises the frequency. After the kexec the
+CPU is at 996 MHz, which is one, so it ran at 1.1 V in place of the 1.275 V the operating point
+asks for until the governor's first change, at times seconds later: now and then a write went
+missing from the L1 cache, and about one start in six crashed.
+`patches-kindle10/0007-pmic-keeps-the-run-voltage.patch` has the driver leave the run voltage
+as it finds it, and `patches-kindle10/0006-cpufreq-supplies-for-the-frequency-found.patch` has
+cpufreq set the supplies for the frequency it finds the CPU at.
 
 ## The trackpad's gadget
 

@@ -1,0 +1,39 @@
+The PMIC's driver leaves the CPU's bucks at the run voltage it finds them at.
+
+At probe the driver set both to its DVS run voltage, 1.1 V. After a cold boot the CPU is then
+at U-Boot's 792 MHz, which 1.1 V is enough for, and cpufreq raises the voltage before it raises
+the frequency. Started by kexec, this kernel finds the CPU at 996 MHz with the 1.275 V Amazon's
+kernel set for it, and the driver took that down to 1.1 V until cpufreq got to it: now and then
+a write went missing from the L1 cache in that time, and about one start in six crashed. The
+idle and suspend voltages are still set here, and cpufreq sets the run voltage (0006).
+
+--- a/drivers/regulator/bd71827-regulator.c
++++ b/drivers/regulator/bd71827-regulator.c
+@@ -656,21 +656,16 @@
+ 	struct bd71827 *bd71827 = pmic->mfd;
+ 	struct bd71827_buck_dvs *buck_dvs = &pmic->buck_dvs[0];
+ 	int i, ret, val, selector = 0;
+-	u8 reg_run, reg_idle, reg_susp;
++	u8 reg_idle, reg_susp;
+ 
+ 	for(i = 0; i < BD71827_DVS_BUCK_NUM; i++, buck_dvs++) {
+-		reg_run = BD71827_REG_BUCK1_VOLT_RUN + i*0x2;
+ 		reg_idle = BD71827_REG_BUCK1_VOLT_IDLE + i*0x1;
+ 		reg_susp = BD71827_REG_BUCK1_VOLT_SUSP + i*0x2;
+ 		dev_info(pmic->dev, "Buck%d: DVS Run-Idle-Susp[%d - %d - %d].\n", i, buck_dvs->voltage[0], buck_dvs->voltage[1], buck_dvs->voltage[2]);
++		/*
++		 * The run voltage stays as found: cpufreq sets it for the frequency. Started
++		 * by kexec, the CPU is already at 996 MHz, which the run voltage written here
++		 * (1.1 V) is too low for, until cpufreq gets to it.
++		 */
+-		selector = regulator_map_voltage_iterate(pmic->rdev[i], buck_dvs->voltage[0], buck_dvs->voltage[0]);
+-		if(selector < 0) {
+-			dev_err(pmic->dev, "%s(): not found selector for Run voltage [%d]\n", __func__, buck_dvs->voltage[0]);
+-		} else {
+-			val = (selector & BUCK1_RUN_MASK);
+-			ret = bd71827_reg_write(bd71827, reg_run, val);
+-			if(ret < 0)
+-				return ret;
+-		}
+ 		selector = regulator_map_voltage_iterate(pmic->rdev[i], buck_dvs->voltage[1], buck_dvs->voltage[1]);
+ 		if(selector < 0) {

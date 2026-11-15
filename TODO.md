@@ -257,11 +257,8 @@ Left over: one armed boot from the trial slot ended in a power cycle that wiped 
 hasn't happened again; Amazon's panel driver reads its waveform from `/mnt/wfm` itself, which
 it might instead ask for as firmware, as our PW3 driver does, so `clean` keeps that folder.
 
-**Starting sometimes hangs.** On 2026-11-14 the first start after a power-off hung before
-main's second stage, and the watchdog power-cycled the board, which clears RAM: the shim had
-run, as it used the arm, but main never mounted `/var/local`, so nothing was logged. The user
-had seen starts hang before, possibly on ordinary reboots too. Powering off itself works since
-our kernel's patch 0003 (the PMIC's power-off called into Falcon, which never returned under
-kexec). Next: main's first stage keeps its log, and Amazon's kernel log, on `/var/local` before
-the kexec, so that the next hang shows whether it's in the first stage, the kexec or our
-kernel's start.
+**Powering off on the USB cable doesn't finish.** The PMIC's power-off waits for the cable
+to be pulled out, as the PMIC would start the board again. Under Amazon's kernel, in recovery,
+the amber LED stays on until then and goes off as the cable comes out; under ours, it stays on
+after. Why isn't known: the wait prints the cable's voltage every 200 ms, and with the
+watchdog's reset warm (patch 0004) that log is in `/proc/printkbuf` after the next start.

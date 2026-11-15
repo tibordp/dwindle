@@ -223,6 +223,13 @@ fn boot() {
 
     devices::coldplug();
     sys::log::attach_kmsg();
+    // Warm before anything that might hang, the kexec included, so that the kernel's log is
+    // there to read after the watchdog's reset.
+    if let Some(path) = board::get().power.warm_watchdog
+        && let Err(e) = std::fs::write(path, "1")
+    {
+        log!("watchdog: making its reset warm: {e}");
+    }
     // First, as the kernel it leads to brings everything up again. See sys::kexec.
     #[cfg(feature = "kernel")]
     sys::kexec::into_ours();

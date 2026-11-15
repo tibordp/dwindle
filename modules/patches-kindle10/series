@@ -2,3 +2,7 @@
 0001-pxp-descriptor-as-amazons.patch
 0002-fat-fallocate-no-hide-stale.patch
 0003-poweroff-without-falcon.patch
+0004-watchdog-resets-warm.patch
+0005-oops-and-panic-reach-ram.patch
+0006-cpufreq-supplies-for-the-frequency-found.patch
+0007-pmic-keeps-the-run-voltage.patch

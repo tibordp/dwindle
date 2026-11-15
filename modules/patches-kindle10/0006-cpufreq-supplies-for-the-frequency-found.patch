@@ -1,0 +1,44 @@
+cpufreq sets the CPU's supplies for the frequency it finds the CPU at.
+
+The governor's first change of frequency was the first time anything set them. After a cold
+boot that comes at once, as the CPU is at U-Boot's 792 MHz, which isn't one of the operating
+points. Started by kexec, this kernel finds the CPU at 996 MHz, which is one, and the supplies
+as the kernel before left them, or as the PMIC's driver set them at probe (0007), until the
+governor's first change, which can be seconds later.
+
+--- a/drivers/cpufreq/imx6q-cpufreq.c
++++ b/drivers/cpufreq/imx6q-cpufreq.c
+@@ -275,6 +275,8 @@
+ 
+ static int imx6q_cpufreq_init(struct cpufreq_policy *policy)
+ {
++	struct cpufreq_frequency_table *pos;
++	struct dev_pm_opp *opp;
+ 	int ret;
+ 
+ 	policy->clk = arm_clk;
+@@ -285,6 +287,24 @@
+ 		dev_err(cpu_dev, "imx6 cpufreq init failed!\n");
+ 		return ret;
+ 	}
++
++	cpufreq_for_each_valid_entry(pos, freq_table) {
++		unsigned long volt = 0;
++
++		if (pos->frequency != policy->cur)
++			continue;
++		rcu_read_lock();
++		opp = dev_pm_opp_find_freq_exact(cpu_dev, pos->frequency * 1000UL, true);
++		if (!IS_ERR(opp))
++			volt = dev_pm_opp_get_voltage(opp);
++		rcu_read_unlock();
++		regulator_set_voltage_tol(soc_reg, imx6_soc_volt[pos - freq_table], 0);
++		if (volt)
++			regulator_set_voltage_tol(arm_reg, volt, 0);
++		dev_info(cpu_dev, "supplies set for %u kHz\n", pos->frequency);
++		break;
++	}
++
+ 	if (low_power_run_support && policy->cur > freq_table[0].frequency) {
+ 	    if (!test_and_set_bit(0, &bitflags))
+ 		    request_bus_freq(BUS_FREQ_HIGH);
