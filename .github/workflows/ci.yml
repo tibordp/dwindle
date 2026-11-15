@@ -6,7 +6,7 @@
 # For each of Lab126's platforms dwindle supports, our kernel and its modules are built, the
 # main build is tested with them built in, and the main build is made for the Kindle as a
 # release would be. A platform's main build serves every Kindle on it, and its tests go through
-# every board on it. Recovery and the shim are the same for every Kindle, and are built once.
+# every board on it. Recovery and the shim are the same on every Dwindle, and are built once.
 name: CI
 
 on:
@@ -75,7 +75,7 @@ jobs:
         run: cargo test --lib
 
   kindle-main:
-    name: The main build for the Kindle (${{ matrix.platform }})
+    name: The main build for a Dwindle (${{ matrix.platform }})
     needs: kernel
     runs-on: ubuntu-24.04
     strategy:
@@ -106,7 +106,7 @@ jobs:
           retention-days: 7
 
   kindle-recovery:
-    name: Recovery and the shim for the Kindle
+    name: Recovery and the shim for a Dwindle
     runs-on: ubuntu-24.04
     env:
       TARGET: armv7-unknown-linux-musleabihf

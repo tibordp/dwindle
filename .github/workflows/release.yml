@@ -1,6 +1,7 @@
-# A release, for a tag vYEAR.MONTH.N that scripts/release.sh made: the main, recovery and shim
-# builds with our kernel in the main one, the licences that go with them, and the kernel's
-# source as the GPL asks, published as a GitHub release.
+# A release, for a tag vYEAR.MONTH.N that scripts/release.sh made: the main build for each of
+# Lab126's platforms dwindle supports, with our kernel for it built in, the recovery and shim
+# builds, the licences that go with them, and the kernels' source as the GPL asks, published
+# as a GitHub release.
 name: Release
 
 on:
@@ -28,10 +29,12 @@ jobs:
             exit 1
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
-      # Releases are the Paperwhite 3's, wario's.
       - uses: ./.github/actions/kernel
         with:
           platform: wario
+      - uses: ./.github/actions/kernel
+        with:
+          platform: rex
       - uses: ./.github/actions/zigbuild
       - name: Build
         run: scripts/kindle.sh build

@@ -29,11 +29,11 @@ release workflow.
   chroot's archive keeps who owns what. Warnings fail the build.
 - For each platform dwindle supports, wario and rex: **Our kernel** builds the platform's
   kernel and modules (see below), **Tests with our kernel built in** runs the main build's tests
-  with them, in the same image, and **The main build for the Kindle** cross-compiles the main
+  with them, in the same image, and **The main build for a Dwindle** cross-compiles the main
   build with them, as a release would, and keeps the binary for a week. A platform's main build
   serves every Kindle on it, and its tests go through every board on it.
-- **Recovery and the shim for the Kindle** cross-compiles those two, which are the same for
-  every Kindle. The Kindle builds share `.github/actions/zigbuild` with the release, and fail on
+- **Recovery and the shim for a Dwindle** cross-compiles those two, which are the same on
+  every Dwindle. Those builds share `.github/actions/zigbuild` with the release, and fail on
   warnings too, but for the one zig's linker prints about an optimisation setting.
 - **Licences** run `cargo deny check licenses sources`: every crate has to be under a licence in
   `deny.toml`, all of which dwindle's GPL-3.0-or-later can be distributed with, from crates.io.
@@ -42,20 +42,21 @@ release workflow.
   page in the main build shows it, and a release ships it, so after a change of dependencies,
   run the script and commit the new `THIRD-PARTY.md`.
 
-Releases are the Kindle Paperwhite 3's: its platform's kernel, wario's, and dwindle built with
-it. CI builds and tests rex's too, but a release of the Kindle basic 10th generation's main
-build (`DWINDLE_PLATFORM=rex`) is still to come.
+A release is for every Kindle dwindle supports: a main build for each platform, wario and rex,
+with our kernel for it built in, and the recovery build and the shim, which are the same for
+both.
 
 `.github/workflows/release.yml` runs for a tag `v*`. It checks that the tag is the workspace's
-version, builds the kernel, then the main, recovery and shim builds with `scripts/kindle.sh
-build` (which checks that the recovery build doesn't depend on our kernel or on `/var/local`),
+version, builds both platforms' kernels, then the main builds, recovery and the shim with
+`scripts/kindle.sh build` (which checks that the recovery build doesn't depend on our kernel or on `/var/local`),
 and packs them with `scripts/package.sh` into a GitHub release:
 
-- `dwindle-VERSION.tar.gz`: `dwindle.main`, `dwindle.recovery` and `init`, dwindle's licence,
-  the icons' and the SDMA firmware's, and `THIRD-PARTY.md`.
-- `dwindle-VERSION-kernel-source.tar.gz`: the source of the kernel in `dwindle.main`, which
-  the GPL version 2 asks to be offered with it: Amazon's `linux-3.0.35.tar.gz` and `modules/`
-  as of the release.
+- `dwindle-VERSION.tar.gz`: `dwindle.main.wario` and `dwindle.main.rex`, `dwindle.recovery`
+  and `init`, dwindle's licence, the icons' and the SDMA firmware's, and `THIRD-PARTY.md`.
+  `scripts/kindle.sh install` picks the main build for the Kindle it installs on.
+- `dwindle-VERSION-kernel-source.tar.gz`: the source of the kernels in the main builds, which
+  the GPL version 2 asks to be offered with them: Amazon's `linux-3.0.35.tar.gz` and
+  `linux-4.1.15.tar.gz`, and `modules/` as of the release.
 - `SHA256SUMS`.
 
 The notes list the commits since the last release.

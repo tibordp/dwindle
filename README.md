@@ -1,12 +1,8 @@
 # dwindle
 
-A userland for the Kindle Paperwhite 3 and the Kindle basic 10th generation, written in Rust:
-one binary that runs as PID 1 in place of Amazon's software and does the work itself: booting, networking, SSH and a shell,
-the E Ink screen and its apps, and power management. Most apps run as the same binary, each
-in a process of its own; other software runs only in chroots.
-[`docs/architecture.md`](docs/architecture.md) describes how it fits together.
+A replacement userland for Amazon Kindle, written in Rust
 
-A Kindle running dwindle is called a Dwindle here.
+[`docs/architecture.md`](docs/architecture.md) describes how it fits together.
 
 ## The devices
 
@@ -40,7 +36,7 @@ Other Kindles, the 3G models' modem, and other firmware versions aren't supporte
 - **Apps:** Sketch, Calculator, Calendar, Notes, Weather, Files, Paper (the printed pages),
   a browser that shows web pages as text and pictures, QR code, Trackpad, Terminal, and a
   Games folder: Snake, Minesweeper, 2048, Sudoku, and Chess for two players, against the
-  Dwindle, or against another Dwindle on the same network. On a Kindle with Bluetooth, Music:
+  Dwindle, or against another Dwindle on the same network. On a Dwindle with Bluetooth, Music:
   a library by artist, album and song from the tags, a queue with shuffle and repeat, covers,
   and playlists. Most apps run in processes of their own and make their requests of the system
   through a typed API.
@@ -104,36 +100,31 @@ scripts/kindle.sh arm
 scripts/kindle.sh ssh reboot
 ```
 
-`install` puts the two builds at `/sbin/dwindle.main` and `/sbin/dwindle.recovery`, keeps
+A release has a main build for each of Lab126's platforms, the SoC and the kernel Amazon
+builds for it: `dwindle.main.wario` for the Paperwhite 3, `dwindle.main.rex` for the Kindle
+basic 10th generation. `install` finds which the Kindle is from its device tree, and refuses
+unless `/sbin/init` is stock's, of the firmware above. It puts the main build for that
+platform at `/sbin/dwindle.main` and the recovery build at `/sbin/dwindle.recovery`, keeps
 stock's `/sbin/init` as `/sbin/init.orig` and installs the shim in its place, and puts your
 public key in `/var/local/dwindle/authorized_keys`, with a first seed for the random number
 generator.
 
 Once dwindle is running, a new main build goes in from dwindle's shell: `install` writes the
 binary on stdin to the main slot, keeping the running one as `/sbin/dwindle.main.prev`, and
-`arm` then `reboot` boots it.
+`arm` then `reboot` boots it. The binary is the Dwindle's platform's, `dwindle.main.wario` or
+`dwindle.main.rex`; `scripts/kindle.sh update` picks it by itself.
 
 ```sh
-ssh root@dwindle.local install < dwindle.main
+ssh root@dwindle.local install < dwindle.main.wario
 ssh root@dwindle.local arm
 ssh root@dwindle.local reboot
 ```
 
 A Dwindle is `dwindle.local` (or the name in `/system/hostname`) while it's awake, over Wi-Fi
-or USB; over USB it's also `192.168.15.244`. `help` in the shell lists its commands.
-
-### On the Kindle basic 10th generation
-
-There's no release for the Kindle basic 10th generation, and `scripts/kindle.sh install`
-refuses its stock. Build dwindle for it (see Building, with `DWINDLE_PLATFORM=rex`), then
-from stock's shell, with the root remounted
-read-write: copy the shim to `/sbin/init`, keeping stock's as `/sbin/init.orig`, the main build
-to `/sbin/dwindle.main`, and the recovery build to `/sbin/dwindle.trial`; write `trial` to
-`/etc/dwindle.slot` and reboot. That boots the recovery build from the trial slot: log in with
-the password on its screen, `dwindle`, and `recovery replace` in its shell (or its Replace
-recovery tile) makes it recovery; then `arm` and `reboot` boot main. Once dwindle is running,
-`clean` lists stock's files, and `clean --delete` removes them, which frees the root's space:
-there's room for main and recovery beside stock, but not for much more.
+or USB; over USB it's also `192.168.15.244`. `help` in the shell lists its commands. Once
+dwindle is running, `clean` lists stock's files, and `clean --delete` removes them, which
+frees the root's space: on the Kindle basic 10th generation there's room for main and recovery
+beside stock, but not for much more.
 
 ## Building
 
@@ -142,34 +133,27 @@ You need:
 - Rust with the `armv7-unknown-linux-musleabihf` target, and
   [`cargo-zigbuild`](https://github.com/rust-cross/cargo-zigbuild) with Zig, to cross-compile.
 - Docker, to build the kernel and to run the tests (the code is Linux-only).
-- Amazon's source for the Kindle, which the kernel is built from: `modules/README.md` says
+- Amazon's source for the Kindles, which the kernels are built from: `modules/README.md` says
   where it comes from and how to check it.
 
-The main build has our kernel built in, so the kernel comes first:
+Our kernel is built for each of Lab126's platforms, wario and rex, and the main build for a
+platform has that platform's kernel built in, so the kernels come first. `modules/` takes the
+platform as `PLATFORM`, wario if it's not given:
 
 ```sh
-modules/build-kernel.sh
-modules/build.sh
+PLATFORM=wario modules/build-kernel.sh
+PLATFORM=wario modules/build.sh
+PLATFORM=rex modules/build-kernel.sh
+PLATFORM=rex modules/build.sh
 scripts/kindle.sh build
 scripts/test.sh
 ```
 
-Those build for the Paperwhite 3's platform, wario. Our kernel is built for Lab126's platform,
-not for one Kindle: for rex, the Kindle basic 10th generation's, the kernel and the module for
-Amazon's kernel are built with `PLATFORM=rex`, and dwindle with `DWINDLE_PLATFORM=rex`, in a
-target directory of its own:
-
-```sh
-PLATFORM=rex modules/build-kernel.sh
-PLATFORM=rex modules/build.sh
-DWINDLE_PLATFORM=rex CARGO_TARGET_DIR=target/rex cargo zigbuild --release --target armv7-unknown-linux-musleabihf
-```
-
-The recovery build and the shim are the same for both.
-
-`scripts/kindle.sh build` builds the main build, the recovery build and the shim;
-`scripts/test.sh` tests the main build with our kernel and without it, and the recovery
-build. To build without our kernel, use `--no-default-features --features full`.
+`scripts/kindle.sh build` builds the main build for each platform into `target/<platform>`
+(for one alone, set `DWINDLE_PLATFORM`), and the recovery build and the shim, which are the
+same for both. `scripts/test.sh` tests the main build with wario's kernel and without our
+kernel, and the recovery build; `DWINDLE_PLATFORM=rex` tests it with rex's. To build without
+our kernel, use `--no-default-features --features full`.
 
 With your own builds, `scripts/kindle.sh install` builds and installs them, and
 `scripts/kindle.sh update` builds the main build, installs it on a running Dwindle, reboots
