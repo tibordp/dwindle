@@ -2,6 +2,10 @@
 
 A replacement userland for Amazon Kindle, written in Rust
 
+<p align="center">
+  <img src="site/screenshots/home.png" width="360" alt="A Dwindle's home screen: the time and date over a grid of app icons">
+</p>
+
 [`docs/architecture.md`](docs/architecture.md) describes how it fits together.
 
 ## The devices
@@ -11,8 +15,8 @@ dwindle runs on two Kindles, jailbroken, with SSH working in stock:
 - **The Kindle Paperwhite 3** (7th generation, Wi-Fi), on Amazon's firmware 5.16.2.1.1. The
   first install refuses unless `/sbin/init` is that firmware's.
 - **The Kindle basic 10th generation** (2019), on Amazon's firmware 5.18.1.1.1. Its panel is
-  600×800, and the screen is laid out as on the Paperwhite and scaled. Releases and
-  `scripts/kindle.sh` don't cover it yet: building and installing for it is by hand, below.
+  600×800, and the screen is laid out as on the Paperwhite and scaled. The first install
+  refuses unless `/sbin/init` is that firmware's.
 
 Other Kindles, the 3G models' modem, and other firmware versions aren't supported.
 [`docs/architecture.md`](docs/architecture.md) has how the two differ.
