@@ -35,12 +35,17 @@ Other Kindles, the 3G models' modem, and other firmware versions aren't supporte
 - **SSH:** public-key logins (and a password, if set), a built-in shell (dwindle's own
   commands, not a Unix shell), and SFTP for the whole filesystem.
 - **Screen:** a UI toolkit for the E Ink panel and touchscreen, and a system sheet with a
-  swipe down from the top edge: the light, Wi-Fi, settings, power, and the open apps.
+  swipe down from the top edge: the light, Wi-Fi, Bluetooth where there is any, settings,
+  power, and the open apps.
 - **Apps:** Sketch, Calculator, Calendar, Notes, Weather, Files, Paper (the printed pages),
   a browser that shows web pages as text and pictures, QR code, Trackpad, Terminal, and a
   Games folder: Snake, Minesweeper, 2048, Sudoku, and Chess for two players, against the
-  Dwindle, or against another Dwindle on the same network. Most apps run in processes of their
-  own and make their requests of the system through a typed API.
+  Dwindle, or against another Dwindle on the same network. On a Kindle with Bluetooth, Music:
+  a library by artist, album and song from the tags, a queue with shuffle and repeat, covers,
+  and playlists. Most apps run in processes of their own and make their requests of the system
+  through a typed API.
+- **Bluetooth:** on the Kindle basic 10th generation, pairing and sound to headphones or a
+  speaker (A2DP, with an SBC encoder of dwindle's own), for one app at a time.
 - **Power:** one controller decides when to dim, when to sleep and when Wi-Fi saves power,
   from the needs services and apps declare. Timers can wake the system from suspend.
 - **Settings:** kept in one file, checked against a schema.

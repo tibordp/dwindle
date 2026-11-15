@@ -135,6 +135,7 @@ user of its own (see [ui.md](ui.md)), and has `/var/local/apps/NAME`, mode 0700,
 | `/var/local/apps/notes/<time>.txt` (+ `.new`) | safe save, a moment after typing | the notes app's notes |
 | `/var/local/apps/weather/weather.json` (+ `.new`) | safe save, after each fetch | the weather app's last forecast, to show with no network |
 | `/var/local/apps/{minesweeper,2048,sudoku,chess}/NAME.json` (+ `.new`) | safe save, after each move | the game under way; a chess game between two Dwindles isn't saved |
+| `/var/local/apps/music/library.sqlite` | SQLite's own, as a scan finds changes and as playlists change | Music's library: the tags of the tracks on the store, which a scan can always make again, and the playlists, which only it has |
 
 Anything else there (`screen.pgm`, `after.pgm`) was put there by hand
 through the shell or SFTP.

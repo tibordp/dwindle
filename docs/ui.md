@@ -505,7 +505,7 @@ fn scan(state: &mut State) -> Task<Msg> {
 ### Widgets
 
 Text (rich), linked text (rich, with links to tap), an image (decoded and dithered by `dwindle_ui::image`), button, icon button, app tile, checkbox, text field (single line), list
-item (with an icon, if wanted), a card (a line round it, one of several of a kind), a list of facts (labels and values, closer together, or a value under its label at full width for one too long to sit beside it), tabs, icon, text area, slider, meter, chart (a line over bars), tail, page, row, column, grid, corner, expand, space, rule, scroll container
+item (with an icon, if wanted, and on its own, without the rule under it), a card (a line round it, one of several of a kind), a list of facts (labels and values, closer together, or a value under its label at full width for one too long to sit beside it), tabs, icon, text area, slider, meter, a slim progress bar (in steps, so that it changes rarely, and seeking once where the finger lifts), chart (a line over bars), tail, page, row, column, grid, corner, expand, space, rule, scroll container
 (paged; it can start part way down, go to a keyed element, and say where each turn leaves it), modal dialogs, a terminal's grid (in `dwindle-term`), a sketchpad (fingers drawing), a trackpad (fingers
 moving a pointer on something else, which paints nothing as they do), and a picture.
 

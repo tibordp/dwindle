@@ -1135,12 +1135,31 @@ an app flushes the frames still in the ring.
 92% of half the lower rate. A 1 kHz tone through 48 to 44.1 kHz keeps its level and its pitch,
 in a test.
 
-**Music** (`crates/apps/src/music.rs`) plays the tracks under `Music/` on the store, four
-folders deep: MP3, FLAC, Ogg Vorbis, AAC and WAV, decoded with symphonia in the app's own
-process, a thread for each track. A track runs on into the next on the same output, at the same
-rate, and the output's opened again at another. The bar at the bottom, the track and the
-buttons, changes only when the track or its state does, never with time, as a running clock
-would refresh the panel every second.
+**Music** (`crates/apps/src/music/`) plays the tracks under `Music/` on the store, six folders
+deep: MP3, FLAC, Ogg Vorbis, AAC and WAV, decoded with symphonia in the app's own process, a
+thread for each track. It's there on a board with Bluetooth.
+
+- **The library** (`library.rs`) is an SQLite database in the app's folder, `library.sqlite`,
+  with each track's tags: title, artist, album artist, album, disc, number, year and length. A
+  scan in the background, when the app opens or comes back into view and when the store comes
+  back from a computer, reads the tags only of files that are new or changed since the last, by
+  size and time, and drops the ones gone. A tag that's missing comes from the file's name and
+  folders. The pages show it by artist, album and song, with "The" passed over in sorting.
+- **Playlists** are in the same database, naming their tracks by where they are under
+  `Music/`, so a track gone from the store stays in its playlists, unshown, in case it comes
+  back. The tracks can always be made again from the store; the playlists can't, so a newer
+  layout of the database is migrated to, never made afresh.
+- **What plays** is a queue: a list played from where it was tapped, shuffled or not, repeating
+  all of it or one track, with tracks put next or at the end from a track's menu. A track runs
+  on into the next on the same output, at the same rate, and the output's opened again at
+  another. Seeking opens the track again at the time asked for (`player.rs`).
+- **The progress bar** moves a 40th of the track at a time, from the frames the output has
+  played, and the page is drawn again only when it does, as a running clock would refresh the
+  panel every second; a timer wakes when the next step is due, and none runs while paused.
+- **The cover** on the page of what's playing (`cover.rs`) is the picture in the tags, the front
+  cover where they say which, or else a picture beside the tracks called `cover`, `folder` or
+  `front`, in the panel's greys, in a square that stays the same size whatever the picture's
+  shape.
 
 ## Ways in
 
