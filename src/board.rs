@@ -295,7 +295,8 @@ pub static KINDLE_10: Board = Board {
         battery: "/sys/class/power_supply/bd71827_bat",
         units: BatteryUnits::Bd71827,
         charger: "/sys/class/power_supply/bd71827_ac",
-        usb_present: "/sys/class/power_supply/imx_usb_charger/present",
+        // VBUS. `present` is 1 only once the port's been detected as a computer's.
+        usb_present: "/sys/class/power_supply/imx_usb_charger/online",
         gauge: Gauge::Battery,
         hall: Some("/sys/bus/platform/devices/rex_hall/hall_detect"),
         leds: Leds::Classes { green: "/sys/class/leds/green", amber: "/sys/class/leds/amber", level: 30 },

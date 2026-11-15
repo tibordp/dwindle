@@ -1,0 +1,30 @@
+The battery's status changing is announced, as when charging finishes on the cable.
+
+The driver reads the PMIC every 60 s and announced a change only when the cable or the
+battery's presence changed: a change of the charge state had its announcement commented out.
+Charging to Full, on the cable, went unannounced, and whatever follows the status (the charge
+light) kept showing Charging until the cable came out or went in again. The work keeps the
+status it last announced, as reading the status in sysfs works it out again too.
+
+--- a/drivers/power/bd71827-power.c
++++ b/drivers/power/bd71827-power.c
+@@ -3270,6 +3270,8 @@
+ 	int status, changed = 0, vbus_changed = 0;
+ 	static int cap_counter = 0;
+ 	static int chk_udc_counter = 0;
++	/* The status as last announced: the battery's, not only the cable's. */
++	static int announced_status = -1;
+ 
+ #ifdef CONFIG_AMAZON_METRICS_LOG
+ 	static int power_metric_counter = 0;
+@@ -3331,6 +3333,10 @@
+ 	bd71827_calc_soc_clamp(pwr);
+ 	bd71827_get_online(pwr);
+ 	bd71827_charge_status(pwr);
++	/* Not changed for the code below, which is for the cable and the battery coming and going. */
++	if (pwr->rpt_status != announced_status && announced_status != -1 && !changed)
++		power_supply_changed(pwr->bat);
++	announced_status = pwr->rpt_status;
+ 
+         if ( pwr->vsys/1000 <= SYS_CRIT_VOLT_THRESH)  {
+                 heisenberg_battery_lobat_event(pwr->dev, CRIT_BATT_VOLT_LEVEL);

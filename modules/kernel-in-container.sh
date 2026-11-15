@@ -27,7 +27,9 @@ cd "$TREE"
 
 # Exactly the patches of the series, in its order. The tree stays between builds, with a copy
 # of the patches applied to it, so a series that's changed is taken off again first, and only
-# the files the patches touch are built again.
+# the files the patches touch are built again. The copy changes with each patch put on or taken
+# off, so that a patch that doesn't fit leaves it saying what the tree has; each is tried first,
+# so that one that doesn't fit leaves none of its hunks behind.
 APPLIED="$TREE/.dwindle-patches"
 WANTED=/tmp/wanted
 rm -rf "$WANTED"
@@ -36,16 +38,25 @@ grep -v '^#' "$PATCHES/series" | grep . > "$WANTED/series" || true
 while read -r patch; do cp "$PATCHES/$patch" "$WANTED/"; done < "$WANTED/series"
 if ! diff -r -q "$WANTED" "$APPLIED" > /dev/null 2>&1; then
     if [ -d "$APPLIED" ]; then
-        tac "$APPLIED/series" | while read -r patch; do
-            patch -R -s -p1 < "$APPLIED/$patch" || { echo "$patch won't come off: remove $TREE from the dwindle-kernel volume" >&2; exit 1; }
-        done
+        tac "$APPLIED/series" > /tmp/applied-last-first
+        while read -r patch; do
+            patch -R -s -p1 --dry-run < "$APPLIED/$patch" > /dev/null \
+                || { echo "$patch won't come off: remove $TREE from the dwindle-kernel volume" >&2; exit 1; }
+            patch -R -s -p1 < "$APPLIED/$patch"
+            sed -i '$d' "$APPLIED/series"
+            rm "$APPLIED/$patch"
+        done < /tmp/applied-last-first
         rm -rf "$APPLIED"
     fi
+    mkdir "$APPLIED"
+    : > "$APPLIED/series"
     while read -r patch; do
-        patch -s -p1 < "$WANTED/$patch" || { echo "$patch doesn't apply" >&2; exit 1; }
+        patch -s -p1 --dry-run < "$WANTED/$patch" > /dev/null || { echo "$patch doesn't apply" >&2; exit 1; }
+        patch -s -p1 < "$WANTED/$patch"
+        cp "$WANTED/$patch" "$APPLIED/"
+        echo "$patch" >> "$APPLIED/series"
         echo "applied $patch"
     done < "$WANTED/series"
-    cp -r "$WANTED" "$APPLIED"
 fi
 
 # Amazon's config, with ours over it: an option set in both is ours. A comment that starts with an

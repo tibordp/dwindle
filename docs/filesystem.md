@@ -241,7 +241,7 @@ both kernels have sealed memfds.
 Kernel interfaces, in place of the Paperwhite 3's:
 
 - Power: `/sys/class/power_supply/bd71827_bat` and `bd71827_ac`,
-  `/sys/class/power_supply/imx_usb_charger/present`, `/sys/bus/platform/devices/rex_hall/hall_detect`
+  `/sys/class/power_supply/imx_usb_charger/online`, `/sys/bus/platform/devices/rex_hall/hall_detect`
   (the lid), `/sys/class/backlight/bl`, and `/sys/class/leds/{green,amber}`.
 - Touch: `/sys/bus/i2c/devices/1-0024/enable_grip_suppression`.
 - USB: configfs, as above.

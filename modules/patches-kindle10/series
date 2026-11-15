@@ -6,3 +6,4 @@
 0005-oops-and-panic-reach-ram.patch
 0006-cpufreq-supplies-for-the-frequency-found.patch
 0007-pmic-keeps-the-run-voltage.patch
+0008-battery-status-changes-announced.patch

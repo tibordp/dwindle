@@ -433,6 +433,13 @@ missing from the L1 cache, and about one start in six crashed.
 as it finds it, and `patches-kindle10/0006-cpufreq-supplies-for-the-frequency-found.patch` has
 cpufreq set the supplies for the frequency it finds the CPU at.
 
+Lab126's battery driver reads the PMIC every 60 s, and announced a change only when the cable or
+the battery's presence changed, so charging finishing on the cable went unannounced and the
+charge light stayed amber until the cable was plugged in again.
+`patches-kindle10/0008-battery-status-changes-announced.patch` announces the battery's status
+when it changes, keeping the one it last announced itself, as reading the status in sysfs works
+it out again.
+
 ## The trackpad's gadget
 
 The trackpad is the kernel's HID gadget, `g_hid`, with the mouse's report descriptor. In 3.0,

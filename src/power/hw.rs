@@ -99,8 +99,9 @@ pub fn charger() -> io::Result<Charger> {
     })
 }
 
-/// Whether USB is supplying power. The charger itself goes offline once
-/// the battery is full, so this asks the PMIC's USB detection instead.
+/// Whether USB is supplying power. The Paperwhite 3's charger goes offline once the battery
+/// is full, so this asks what detects power on the cable: the PMIC's USB interface there, the
+/// USB controller's VBUS on the Kindle basic 10th generation.
 pub fn usb_power() -> io::Result<bool> {
     Ok(read(board::get().power.usb_present.into())? == "1")
 }
