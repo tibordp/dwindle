@@ -214,7 +214,9 @@ their last picture to stay up, through suspend too.
     left end, with the light following as the finger moves;
   - a row of icon buttons: **home** (back to the launcher), **Wi-Fi** (turns
     it on and off, filled while on, with all its waves when connected),
-    **settings** (a gear, which opens the settings app) and **power**;
+    **Bluetooth** on a board that has it (turns it on and off, filled while on),
+    **settings** (a gear, which opens the settings app) and **power**. Holding Wi-Fi
+    or Bluetooth opens its page in Settings, with the first page behind it;
   - the open apps, as a row of small tiles, five to a page: the app in front first, its
     tile saying "in front", then the rest by when they were last in front, each tile saying when (a time today,
     "yesterday", a day of the week, or a date). The launcher isn't there, as home has a
@@ -549,7 +551,8 @@ modal(content, asking).into()
 - **Context menus** are a surface of their own in the runtime, painted over the tree.
   `context_menu(child).item("Rename", Msg::Rename)` puts one on anything: a long press
   opens a list at the finger, and the widget inside goes on working otherwise. A touch off
-  the list closes it and does nothing else. `icon_button(Icon::More).menu([...])` opens
+  the list closes it and does nothing else. `on_long_press(child, msg)` sends `msg` at a
+  long press in place of a list, the touch taken from the widget inside as for a menu. `icon_button(Icon::More).menu([...])` opens
   one when pressed, for actions with no room for a button each. It's not for text that can be selected,
   which has a long press of its own. A widget can open one itself with `cx.open_menu`:
   above the widget it's for if there's room, below if not, and always above the keyboard.

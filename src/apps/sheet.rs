@@ -1,6 +1,7 @@
 //! The system sheet, which a swipe down from the top edge opens over any
-//! app: a status bar, the frontlight, buttons for home, Wi-Fi, settings
-//! and power, and the apps that are open. Power offers its choices in a dialog
+//! app: a status bar, the frontlight, buttons for home, Wi-Fi, Bluetooth on a
+//! board that has it, settings and power, and the apps that are open. Holding
+//! Wi-Fi or Bluetooth opens its page in Settings. Power offers its choices in a dialog
 //! of its own, in a layer of its own, as the sheet is too short to hold one.
 //!
 //! The open apps are a row of tiles, five to a page, with arrows either side to turn
@@ -12,9 +13,12 @@
 use dwindle_ui::component::{Component, Task, Update, component};
 use dwindle_ui::theme;
 use dwindle_ui::widget::Element;
-use dwindle_ui::widgets::{Align, Dialog, Icon, Track, app_tile, column, context_menu, dialog, expand, grid, icon_button, meter, row, rule, slider, space, text};
+use dwindle_ui::widgets::{Align, Dialog, Icon, Track, app_tile, column, context_menu, dialog, expand, grid, icon_button, meter, on_long_press, row, rule, slider, space, text};
 
+use super::settings::Shown;
 use super::status::later;
+#[cfg(feature = "bluetooth")]
+use crate::bluetooth;
 use crate::net::wifi::{self, Status};
 use crate::power::{self, backlight};
 use crate::settings::{self, keys};
@@ -63,6 +67,9 @@ struct Page {
     light: u32,
     max_light: u32,
     wifi: Option<Status>,
+    /// Whether Bluetooth is on, on a board that has it.
+    #[cfg(feature = "bluetooth")]
+    bluetooth: Option<bool>,
     /// Which page of open apps is showing.
     page: usize,
 }
@@ -77,14 +84,25 @@ impl Page {
         self.max_light = backlight::max().unwrap_or(4095);
         self.light = step_of(settings::get(&keys::LIGHT), self.max_light);
         self.wifi = Some(wifi::status());
+        #[cfg(feature = "bluetooth")]
+        {
+            self.bluetooth = bluetooth::present().then(bluetooth::is_on);
+        }
     }
 }
 
 #[derive(Clone)]
 enum Msg {
     Look,
+    /// Read again, without a timer of its own.
+    #[cfg(feature = "bluetooth")]
+    Read,
     Light(u32),
     Wifi(bool),
+    #[cfg(feature = "bluetooth")]
+    Bluetooth(bool),
+    /// A page of Settings, from holding its button.
+    Settings(Shown),
     Page(usize),
     Out(Request),
 }
@@ -111,6 +129,11 @@ impl Component for Sheet {
                 page.read();
                 Update::task(next)
             }
+            #[cfg(feature = "bluetooth")]
+            Msg::Read => {
+                page.read();
+                Update::none()
+            }
             Msg::Light(step) => {
                 page.light = step;
                 power::set_light(level_of(step, page.max_light));
@@ -119,6 +142,17 @@ impl Component for Sheet {
             Msg::Wifi(on) => {
                 wifi::set_enabled(on);
                 Update::none()
+            }
+            // The button shows the change at once: bringing the controller up takes seconds,
+            // and the sheet reads it again when it's done, or failed.
+            #[cfg(feature = "bluetooth")]
+            Msg::Bluetooth(on) => {
+                page.bluetooth = Some(on);
+                Update::task(set_bluetooth(on))
+            }
+            Msg::Settings(shown) => {
+                super::settings::show(shown);
+                Update::emit(Request::Open(super::SETTINGS))
             }
             Msg::Page(to) => {
                 page.page = to;
@@ -151,16 +185,21 @@ fn content(page: &Page, apps: &[OpenApp]) -> Element<Msg> {
         status.push(meter(percent, 88, 36).into());
         status.push(text(format!("{percent}%{}", if charging { " charging" } else { "" })).into());
     }
-    let icons = [
+    let mut icons: Vec<Element<Msg>> = vec![
         icon_button(Icon::Home).on_press(Msg::Out(Request::Home)).into(),
-        icon_button(Icon::Wifi { on, connected }).lit(on).on_press(Msg::Wifi(!on)).into(),
-        icon_button(Icon::Gear).on_press(Msg::Out(Request::Open(super::SETTINGS))).into(),
-        icon_button(Icon::Power).on_press(Msg::Out(Request::PowerMenu)).into(),
+        on_long_press(icon_button(Icon::Wifi { on, connected }).lit(on).on_press(Msg::Wifi(!on)), Msg::Settings(Shown::Wifi)).into(),
     ];
+    #[cfg(feature = "bluetooth")]
+    if let Some(on) = page.bluetooth {
+        icons.push(on_long_press(icon_button(Icon::Bluetooth).lit(on).on_press(Msg::Bluetooth(!on)), Msg::Settings(Shown::Bluetooth)).into());
+    }
+    icons.push(icon_button(Icon::Gear).on_press(Msg::Out(Request::Open(super::SETTINGS))).into());
+    icons.push(icon_button(Icon::Power).on_press(Msg::Out(Request::PowerMenu)).into());
+    let columns = vec![Track::Fr(1); icons.len()];
     let mut items: Vec<Element<Msg>> = vec![
         row(status).spacing(theme::SPACE_M).into(),
         slider(page.light, LIGHT_STEPS).on_change(Msg::Light).into(),
-        grid([Track::Fr(1); 4], icons).spacing(theme::SPACE_M).into(),
+        grid(columns, icons).spacing(theme::SPACE_M).into(),
     ];
     if !apps.is_empty() {
         items.push(rule().into());
@@ -171,6 +210,19 @@ fn content(page: &Page, apps: &[OpenApp]) -> Element<Msg> {
     .padding(theme::SPACE_M)
     .align(Align::Stretch)
     .into()
+}
+
+/// Bluetooth turned on or off, and the sheet told to read it again.
+#[cfg(feature = "bluetooth")]
+fn set_bluetooth(on: bool) -> Task<Msg> {
+    Task::future(async move {
+        match tokio::task::spawn_blocking(move || bluetooth::set_enabled(on)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => crate::log!("sheet: turning Bluetooth {}: {e}", if on { "on" } else { "off" }),
+            Err(e) => crate::log!("sheet: turning Bluetooth {}: {e}", if on { "on" } else { "off" }),
+        }
+        Msg::Read
+    })
 }
 
 /// A page of the open apps, with arrows to the pages before and after while there are
@@ -291,10 +343,16 @@ mod tests {
     #[test]
     fn the_sheet_is_as_tall_as_it_says_with_apps_open_and_without() {
         let apps: Vec<OpenApp> = (0..7).map(|i| app(["a", "b", "c", "d", "e", "f", "g"][i], i == 0)).collect();
-        let page = Page { hostname: "dwindle".into(), time: "14:33 CET".into(), battery: Some((76, true)), ..Page::default() };
-        for apps in [&apps[..], &[]] {
-            let wants = inked_height(column([content(&page, apps), rule().strong().into()]).into());
-            assert_eq!(wants, height(apps), "with {} apps", apps.len());
+        #[allow(unused_mut)]
+        let mut pages = vec![Page { hostname: "dwindle".into(), time: "14:33 CET".into(), battery: Some((76, true)), ..Page::default() }];
+        // With Bluetooth's button too, five to the row.
+        #[cfg(feature = "bluetooth")]
+        pages.push(Page { bluetooth: Some(true), ..Page { hostname: "dwindle".into(), time: "14:33 CET".into(), battery: Some((76, true)), ..Page::default() } });
+        for page in &pages {
+            for apps in [&apps[..], &[]] {
+                let wants = inked_height(column([content(page, apps), rule().strong().into()]).into());
+                assert_eq!(wants, height(apps), "with {} apps", apps.len());
+            }
         }
         assert_eq!(HEIGHT, height(&apps));
     }

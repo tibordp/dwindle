@@ -19,7 +19,7 @@ mod trackpad;
 mod tray;
 
 pub use self::chart::{Chart, chart};
-pub use self::context_menu::{ContextMenu, context_menu};
+pub use self::context_menu::{ContextMenu, context_menu, on_long_press};
 pub use self::controls::{
     Button, Checkbox, FitText, ListItem, PRESS_DELAY, Tail, Text, TextArea, TextInput, button, checkbox, fit_text, list_item, rich, tail, text, text_area, text_input,
 };

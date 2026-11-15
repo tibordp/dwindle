@@ -1288,7 +1288,7 @@ mod selecting {
 
     mod context_menus {
         use super::*;
-        use crate::widgets::{context_menu, scroll};
+        use crate::widgets::{context_menu, on_long_press, scroll};
 
         /// A button with a menu on it, in a tall column.
         fn held() -> Ui<u32> {
@@ -1315,6 +1315,30 @@ mod selecting {
             choose(&mut ui, 1, now);
             assert_eq!(ui.output(), [3]);
             assert!(ui.menu_rects().is_empty());
+        }
+
+        /// A button whose long press sends a message of its own.
+        fn held_for_a_message() -> Ui<u32> {
+            let root: Element<u32> = column([space(0, 300).into(), on_long_press(button("Hold me").on_press(1), 5).into()]).into();
+            let mut ui = Ui::new(root, 600, 800);
+            ui.render();
+            ui
+        }
+
+        #[test]
+        fn a_long_press_can_send_a_message_and_the_button_doesnt_fire() {
+            let mut ui = held_for_a_message();
+            long_press(&mut ui, 50, 330);
+            assert_eq!(ui.output(), [5]);
+            assert!(ui.menu_rects().is_empty(), "no menu");
+        }
+
+        #[test]
+        fn a_tap_on_a_button_with_a_long_press_is_still_a_tap() {
+            let mut ui = held_for_a_message();
+            tap(&mut ui, 50, 330, Duration::ZERO);
+            ui.tick(LONG);
+            assert_eq!(ui.output(), [1]);
         }
 
         #[test]

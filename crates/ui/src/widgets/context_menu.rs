@@ -1,7 +1,7 @@
-//! A long press on anything for a menu. The widget inside goes on working as usual, and
-//! loses the touch once the menu opens, so a button under the finger doesn't fire when
-//! it lifts. Text that can be selected has a long press of its own, so it doesn't go in
-//! one of these.
+//! A long press on anything for a menu, or for a message of its own ([`on_long_press`]). The
+//! widget inside goes on working as usual, and loses the touch once the long press is
+//! recognised, so a button under the finger doesn't fire when it lifts. Text that can be
+//! selected has a long press of its own, so it doesn't go in one of these.
 
 use std::any::Any;
 use std::time::Duration;
@@ -15,10 +15,17 @@ use crate::widgets::select::LONG_PRESS;
 pub struct ContextMenu<M> {
     child: [Element<M>; 1],
     items: Vec<(String, M)>,
+    /// Sent by a long press in place of a menu.
+    held: Option<M>,
 }
 
 pub fn context_menu<M: 'static>(child: impl Into<Element<M>>) -> ContextMenu<M> {
-    ContextMenu { child: [child.into()], items: Vec::new() }
+    ContextMenu { child: [child.into()], items: Vec::new(), held: None }
+}
+
+/// `msg` at a long press on `child`, which a tap goes on working on as usual.
+pub fn on_long_press<M: 'static>(child: impl Into<Element<M>>, msg: M) -> ContextMenu<M> {
+    ContextMenu { child: [child.into()], items: Vec::new(), held: Some(msg) }
 }
 
 impl<M: 'static> ContextMenu<M> {
@@ -59,7 +66,7 @@ impl<M: Clone + Send + 'static> Widget<M> for ContextMenu<M> {
         let ours = for_me(cx);
         let bounds = Rect::new(0, 0, tree.size.w, tree.size.h);
         match *event {
-            Event::Touch(Touch { finger, at, phase: TouchPhase::Down }) if cx.target.is_none() && bounds.contains(at) && !self.items.is_empty() => {
+            Event::Touch(Touch { finger, at, phase: TouchPhase::Down }) if cx.target.is_none() && bounds.contains(at) && (!self.items.is_empty() || self.held.is_some()) => {
                 *tree.state_mut() = Hold { finger: Some(finger), start: at, down_at: cx.now(), armed: true };
                 cx.timer(LONG_PRESS);
                 if forward(&self.child, tree, cx, event) == Status::Ignored {
@@ -101,8 +108,13 @@ impl<M: Clone + Send + 'static> Widget<M> for ContextMenu<M> {
                         cx.target = target;
                     }
                     cx.capture(finger);
-                    let labels = self.items.iter().map(|(label, _)| label.clone()).collect();
-                    cx.open_menu(Rect::new(start.x, start.y, 0, 0), labels, MenuKind::List);
+                    match &self.held {
+                        Some(msg) => cx.publish(msg.clone()),
+                        None => {
+                            let labels = self.items.iter().map(|(label, _)| label.clone()).collect();
+                            cx.open_menu(Rect::new(start.x, start.y, 0, 0), labels, MenuKind::List);
+                        }
+                    }
                 }
                 return Status::Handled;
             }

@@ -25,6 +25,47 @@ use crate::{net, sys::clock, usb};
 #[cfg(feature = "bluetooth")]
 use crate::bluetooth;
 
+/// A page of Settings to show, asked for from outside the app: the system sheet's buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    Wifi,
+    #[cfg(feature = "bluetooth")]
+    Bluetooth,
+}
+
+impl Shown {
+    fn page(self) -> Page {
+        match self {
+            Shown::Wifi => Page::Wifi,
+            #[cfg(feature = "bluetooth")]
+            Shown::Bluetooth => Page::Bluetooth,
+        }
+    }
+}
+
+/// The page asked for and not shown yet, and the wake-up for Settings if it's running.
+static ASKED: std::sync::Mutex<Option<Shown>> = std::sync::Mutex::new(None);
+static ASKING: std::sync::LazyLock<tokio::sync::Notify> = std::sync::LazyLock::new(tokio::sync::Notify::new);
+
+/// Has Settings show `page` next: at once if it's running, or when it starts. Bringing the
+/// app to the front is the asker's.
+pub fn show(page: Shown) {
+    *ASKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(page);
+    ASKING.notify_one();
+}
+
+fn asked() -> Option<Shown> {
+    ASKED.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// Settings told that a page has been asked for.
+fn asked_for() -> Task<Msg> {
+    Task::future(async {
+        ASKING.notified().await;
+        Msg::Asked
+    })
+}
+
 /// Timeouts to choose from, in seconds, and never.
 const TIMEOUTS: [Option<u64>; 7] = [Some(60), Some(120), Some(300), Some(600), Some(1800), Some(3600), None];
 
@@ -280,6 +321,8 @@ impl State {
 #[derive(Clone)]
 enum Msg {
     Open(Page),
+    /// A page asked for from outside the app ([`show`]).
+    Asked,
     Back,
     Look,
     Scan,
@@ -405,8 +448,9 @@ impl Component for Settings {
     type Out = Request;
 
     fn mount(&self, s: &mut State) -> Task<Msg> {
-        let scan = self.start.clone().and_then(|page| open(s, page));
-        Task::batch(scan.into_iter().chain([look()]))
+        let start = asked().map(Shown::page).or_else(|| self.start.clone());
+        let scan = start.and_then(|page| open(s, page));
+        Task::batch(scan.into_iter().chain([look(), asked_for()]))
     }
 
     fn update(&self, s: &mut State, msg: Msg) -> Update<Msg, Request> {
@@ -415,6 +459,14 @@ impl Component for Settings {
                 if let Some(scan) = open(s, page) {
                     return Update::task(scan);
                 }
+            }
+            Msg::Asked => {
+                let next = asked_for();
+                let Some(shown) = asked() else { return Update::task(next) };
+                // The page asked for, with the first page behind it, as though opened from there.
+                s.stack.clear();
+                s.asking = None;
+                return Update::task(Task::batch(open(s, shown.page()).into_iter().chain([next])));
             }
             Msg::Back => {
                 s.stack.pop();
