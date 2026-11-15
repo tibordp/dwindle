@@ -8,10 +8,13 @@
 //! clock instead, saving the panel's picture at a few moments as PGM
 //! files in DIR.
 //!
+//! `DWINDLE_SIM_APP=music` runs a mock-up of the Music app in place of the demo.
+//!
 //! `DWINDLE_SIM_PANEL=600x800` makes the panel that size, as the Kindle basic 10th generation's
 //! is: everything's laid out as for 1072 wide, and scaled to it.
 
 mod demo;
+mod music;
 mod panel;
 
 use std::cell::RefCell;
@@ -106,7 +109,11 @@ impl Screen {
         let (w, h) = panel_size();
         let mut c = Compositor::with_scale(SimPanel::new(w, h), Scale::for_width(w));
         let screen = c.screen();
-        let mut app = Shown::new(&mut c, demo::app(), screen, 0);
+        let root = match std::env::var("DWINDLE_SIM_APP").as_deref() {
+            Ok("music") => music::app(),
+            _ => demo::app(),
+        };
+        let mut app = Shown::new(&mut c, root, screen, 0);
         let area = Rect::new(0, screen.h - keyboard::HEIGHT, screen.w, keyboard::HEIGHT);
         let keyboard = Shown::new(&mut c, keyboard::keyboard(Purpose::Text), area, 50);
         app.present(&mut c);

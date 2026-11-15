@@ -165,14 +165,14 @@ pub fn app() -> Element<()> {
 
 /// A delay, finished by a thread: the toolkit doesn't need an async
 /// runtime, and the simulator doesn't have one.
-struct Sleep {
+pub(crate) struct Sleep {
     done: Arc<AtomicBool>,
     started: bool,
     after: Duration,
 }
 
 impl Sleep {
-    fn new(after: Duration) -> Sleep {
+    pub(crate) fn new(after: Duration) -> Sleep {
         Sleep { done: Arc::default(), started: false, after }
     }
 }
