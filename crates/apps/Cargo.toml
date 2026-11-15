@@ -13,6 +13,8 @@ dwindle-term = { path = "../term" }
 dwindle-ui = { path = "../ui" }
 libc = "0.2"
 qrcodegen = "1"
+# Music's library: the tags of its tracks, and its playlists. SQLite is built in, not the system's.
+rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Decoding music for the player: MP3, FLAC, Vorbis, AAC and WAV, in the app's own process.
