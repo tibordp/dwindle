@@ -2,6 +2,11 @@
 # without our kernel, and the recovery build, in the same image and as root as
 # scripts/test.sh runs them, since unpacking a chroot's archive keeps who owns what; and that
 # every dependency's licence is one dwindle can be distributed with.
+#
+# For each of Lab126's platforms dwindle supports, our kernel and its modules are built, the
+# main build is tested with them built in, and the main build is made for the Kindle as a
+# release would be. A platform's main build serves every Kindle on it, and its tests go through
+# every board on it. Recovery and the shim are the same for every Kindle, and are built once.
 name: CI
 
 on:
@@ -29,31 +34,93 @@ jobs:
         run: cargo test --lib --no-default-features
 
   kernel:
-    name: Our kernel
+    name: Our kernel (${{ matrix.platform }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [wario, rex]
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/kernel
+        with:
+          platform: ${{ matrix.platform }}
       - uses: actions/upload-artifact@v4
         with:
-          name: kernel-out
-          path: kernel/out
+          name: kernel-out-${{ matrix.platform }}
+          path: kernel/out/${{ matrix.platform }}
           retention-days: 1
 
   test-kernel:
-    name: Tests with our kernel built in
+    name: Tests with our kernel built in (${{ matrix.platform }})
     needs: kernel
     runs-on: ubuntu-24.04
     container: rust:1-bookworm
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [wario, rex]
+    env:
+      DWINDLE_PLATFORM: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
-          name: kernel-out
-          path: kernel/out
+          name: kernel-out-${{ matrix.platform }}
+          path: kernel/out/${{ matrix.platform }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.platform }}
       - name: The main build
         run: cargo test --lib
+
+  kindle-main:
+    name: The main build for the Kindle (${{ matrix.platform }})
+    needs: kernel
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [wario, rex]
+    env:
+      DWINDLE_PLATFORM: ${{ matrix.platform }}
+      TARGET: armv7-unknown-linux-musleabihf
+      # zig's linker says it ignores an optimisation setting, which is no problem.
+      RUSTFLAGS: -D warnings -A linker-messages
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-out-${{ matrix.platform }}
+          path: kernel/out/${{ matrix.platform }}
+      - uses: ./.github/actions/zigbuild
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: kindle-${{ matrix.platform }}
+      - name: Build
+        run: cargo zigbuild --release --target "$TARGET"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dwindle-main-${{ matrix.platform }}
+          path: target/${{ env.TARGET }}/release/dwindle
+          retention-days: 7
+
+  kindle-recovery:
+    name: Recovery and the shim for the Kindle
+    runs-on: ubuntu-24.04
+    env:
+      TARGET: armv7-unknown-linux-musleabihf
+      RUSTFLAGS: -D warnings -A linker-messages
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/zigbuild
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: kindle-recovery
+      - name: Recovery
+        run: cargo zigbuild --release --no-default-features --target "$TARGET"
+      - name: The shim
+        run: cargo zigbuild --release -p dwindle-shim --target "$TARGET"
 
   licences:
     name: Licences

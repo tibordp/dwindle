@@ -1,30 +1,44 @@
 name: Our kernel
 description: >
-  Amazon's source for the Kindle, kept in the cache, and our kernel and modules built from it
-  into kernel/out, kept in the cache for as long as modules/ is the same.
+  Amazon's source for a platform's Kindles, kept in the cache, and our kernel and modules for
+  the platform built from it into kernel/out/<platform>, kept in the cache for as long as what
+  builds them in modules/ is the same.
+inputs:
+  platform:
+    description: Lab126's platform, wario or rex, as modules/build-kernel.sh takes it
+    default: wario
 runs:
   using: composite
   steps:
+    - name: Which source
+      id: source
+      shell: sh
+      run: |
+        case "${{ inputs.platform }}" in
+          wario) echo "archive=Kindle_src_5.16.2.1.1_4097470002.tar.gz" >> "$GITHUB_OUTPUT" ;;
+          rex) echo "archive=Kindle_src_5.18.1.1.1_4769670023.tar.gz" >> "$GITHUB_OUTPUT" ;;
+          *) echo "no platform ${{ inputs.platform }}" >&2; exit 1 ;;
+        esac
     - name: Amazon's source
       uses: actions/cache@v4
       with:
-        path: kernel/Kindle_src_5.16.2.1.1_4097470002.tar.gz
-        key: kindle-src-5.16.2.1.1-4097470002
+        path: kernel/${{ steps.source.outputs.archive }}
+        key: kindle-src-${{ steps.source.outputs.archive }}
     - name: Download Amazon's source if it isn't in the cache
       shell: sh
       run: |
-        [ -f kernel/Kindle_src_5.16.2.1.1_4097470002.tar.gz ] ||
-          curl -fsSL --create-dirs -o kernel/Kindle_src_5.16.2.1.1_4097470002.tar.gz \
-            https://s3.amazonaws.com/kindledownloads/Kindle_src_5.16.2.1.1_4097470002.tar.gz
+        archive=${{ steps.source.outputs.archive }}
+        [ -f "kernel/$archive" ] ||
+          curl -fsSL --create-dirs -o "kernel/$archive" "https://s3.amazonaws.com/kindledownloads/$archive"
     - name: The kernel built from modules/ as it is
       id: built
       uses: actions/cache@v4
       with:
-        path: kernel/out
-        key: kernel-out-${{ hashFiles('modules/**') }}
+        path: kernel/out/${{ inputs.platform }}
+        key: kernel-out-${{ inputs.platform }}-${{ hashFiles('modules/*', format('modules/{0}/**', inputs.platform)) }}
     - name: Build our kernel and modules
       if: steps.built.outputs.cache-hit != 'true'
       shell: sh
       run: |
-        modules/build-kernel.sh
-        modules/build.sh
+        PLATFORM=${{ inputs.platform }} modules/build-kernel.sh
+        PLATFORM=${{ inputs.platform }} modules/build.sh

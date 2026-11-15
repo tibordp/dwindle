@@ -47,7 +47,7 @@ const REAP_WITHIN: Duration = Duration::from_secs(2);
 /// Each open of this is a new buffer.
 const BUFFER_DEVICE: &str = "/dev/dwindle-buffer";
 const BUFFER_DEVICE_NAME: &str = "dwindle-buffer";
-/// `_IO('D', 0)`, in `modules/dwindle_buffer.c`: how many bytes it is, said once.
+/// `_IO('D', 0)`, in `modules/wario/dwindle_buffer.c`: how many bytes it is, said once.
 const BUFFER_SET_SIZE: libc::c_ulong = 0x4400;
 
 /// Messages to an app.

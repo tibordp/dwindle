@@ -63,12 +63,12 @@ const LEFTOVERS: &[&str] = &[
 ];
 
 /// Files earlier builds put on the root, which this binary has built in: our kernel and its
-/// modules, and ours for Amazon's kernel, on the board the binary's kernel is for. Amazon's own
+/// modules, and ours for Amazon's kernel, on the platform the binary's kernel is for. Amazon's own
 /// modules stay.
 #[cfg(feature = "kernel")]
 fn built_in() -> &'static [&'static str] {
-    match crate::sys::modules::bundle::BOARD {
-        "kindle10" => &[
+    match crate::sys::modules::bundle::PLATFORM {
+        "rex" => &[
             "/lib/modules/4.1.15-dwindle",
             "/lib/modules/4.1.15-lab126/extra/dwindle_kexec.ko",
             "/lib/modules/4.1.15-lab126/extra/dwindle_kexec.ko.prev",
@@ -329,8 +329,8 @@ mod tests {
     #[test]
     fn whats_built_in_is_left_over_and_amazons_modules_stay() {
         #[cfg(feature = "kernel")]
-        let (ours, amazons) = match crate::sys::modules::bundle::BOARD {
-            "kindle10" => ("4.1.15-dwindle", "4.1.15-lab126"),
+        let (ours, amazons) = match crate::sys::modules::bundle::PLATFORM {
+            "rex" => ("4.1.15-dwindle", "4.1.15-lab126"),
             _ => ("3.0.35-dwindle", "3.0.35-lab126"),
         };
         #[cfg(not(feature = "kernel"))]

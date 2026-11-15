@@ -1,18 +1,18 @@
 #!/bin/bash
-# Run in the Kindle basic 10th generation's built tree by kernel-in-container.sh. Amazon's
+# Run in rex's built tree, the Kindle basic 10th generation's, by kernel-in-container.sh. Amazon's
 # mxc_epdc_v2_fb.ko is loaded into our kernel with its version checks waived, as their source
 # can't build it, so this checks it in their place: each symbol it imports must have the CRC it
 # has in Amazon's kernel, or, if not, differ only in types the driver can't touch.
 #
 # For a symbol whose CRC differs, the expansion of types its CRC is computed from is made for
-# the file it's in, and compared with Amazon's, kept in modules/kindle10-amazons-symtypes. The
+# the file it's in, and compared with Amazon's, kept in modules/rex/amazons-symtypes. The
 # symbol's own line has to match, and every type both have has to match too, but for the
-# networking ones in modules/mxc_epdc_v2_fb.networking. A type only one side reaches, through
+# networking ones in modules/rex/mxc_epdc_v2_fb.networking. A type only one side reaches, through
 # those, doesn't count.
 set -e
-IMPORTS=/in/mxc_epdc_v2_fb.imports
-AMAZONS=/in/kindle10-amazons-symtypes
-ALLOWED=$(grep -v '^#' /in/mxc_epdc_v2_fb.networking | grep . | sed 's/^/s#/')
+IMPORTS=/in/rex/mxc_epdc_v2_fb.imports
+AMAZONS=/in/rex/amazons-symtypes
+ALLOWED=$(grep -v '^#' /in/rex/mxc_epdc_v2_fb.networking | grep . | sed 's/^/s#/')
 failed=0
 checked=0
 while read -r crc symbol; do

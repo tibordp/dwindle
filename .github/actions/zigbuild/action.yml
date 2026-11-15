@@ -1,0 +1,16 @@
+name: Building for the Kindle
+description: >
+  Rust with the Kindle's target, armv7-unknown-linux-musleabihf, and zig as its linker through
+  cargo-zigbuild, as scripts/kindle.sh builds.
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: armv7-unknown-linux-musleabihf
+    - uses: mlugg/setup-zig@v2
+      with:
+        version: 0.15.2
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-zigbuild

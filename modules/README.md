@@ -5,21 +5,25 @@ with a short series of patches and a few changes to their config, booted from th
 Everything it loads is built with it, from the same tree. Amazon's own kernel stays where it
 is, and is the kernel recovery runs on, so three modules of ours are built for it as well.
 
-Every difference from stock is in this directory, and nowhere else:
+Amazon builds one kernel for each of Lab126's platforms, a SoC and the Kindles on it, so ours is
+built for a platform too, in a directory of its own: `wario/`, the Paperwhite 3's, and `rex/`,
+the Kindle basic 10th generation's, which the Paperwhite 4 is on too. The build scripts take the
+platform as `PLATFORM`, `wario` if it's not given. Every difference from stock is in this
+directory, and nowhere else:
 
 | File | |
 |---|---|
-| `config-3.0.35-lab126` | Amazon's config, from `/proc/config.gz` on their kernel |
-| `kernel.config` | our changes to it, with the reasons |
-| `patches/series` | the patches to Amazon's source, in order; each says what, why and from where |
-| `dwindle_buffer.c` | a module of ours: memory for an app and PID 1 to share |
-| `dwindle_kexec.c` | a module of ours: kexec, which Amazon's kernel was built without |
+| `wario/config-3.0.35-lab126` | Amazon's config, from `/proc/config.gz` on their kernel |
+| `wario/kernel.config` | our changes to it, with the reasons |
+| `wario/patches/series` | the patches to Amazon's source, in order; each says what, why and from where |
+| `wario/dwindle_buffer.c` | a module of ours: memory for an app and PID 1 to share, which 3.0 has no memfd for |
+| `wario/firmware/` | the only firmware built into our kernel, with where it's from and its licence in `firmware/WHENCE` |
+| `rex/config-4.1.15-lab126`, `rex/kernel.config`, `rex/patches/` | the same three for rex |
+| `rex/mxc_epdc_v2_fb.imports`, `rex/mxc_epdc_v2_fb.networking`, `rex/amazons-symtypes/`, `check-panel-imports.sh` | how rex's build checks Amazon's panel module would see the same kernel it was built for |
+| `dwindle_kexec.c` | a module of ours: kexec, which Amazon's kernels were built without |
 | `build-kernel.sh` | builds our kernel and all its modules; `kernel-in-container.sh` is its inside |
-| `build.sh` | builds our three modules for Amazon's kernel; `in-container.sh` is its inside |
-| `firmware/` | the only firmware built into our kernel, with where it's from and its licence in `firmware/WHENCE` |
+| `build.sh` | builds our modules for Amazon's kernel; `in-container.sh` is its inside |
 | `Dockerfile` | the toolchain: Ubuntu 16.04's GCC 4.9, as stock used 4.9.1 |
-| `config-4.1.15-lab126`, `kernel-kindle10.config`, `patches-kindle10/` | the same three for the Kindle basic 10th generation (`BOARD=kindle10`) |
-| `mxc_epdc_v2_fb.imports`, `mxc_epdc_v2_fb.networking`, `kindle10-amazons-symtypes/`, `check-panel-imports.sh` | how that kernel's build checks Amazon's panel module would see the same kernel it was built for |
 
 Amazon's source isn't in this repository: it's 331 MB. `kernel/` is ignored by git, and
 holds it and the build output.
@@ -47,10 +51,10 @@ modules/build.sh
 ```
 
 Both unpack the kernel into the Docker volume `dwindle-kernel`, each into a tree of its own,
-as a Mac's filesystem can't hold it. The build output is in `kernel/out`, laid out as it goes on
-the Kindle's root:
+as a Mac's filesystem can't hold it. The build output is in `kernel/out/<platform>`, laid out as
+it goes on the Kindle's root; wario's:
 
-| In `kernel/out` | From | |
+| In `kernel/out/wario` | From | |
 |---|---|---|
 | `boot/zImage` | `build-kernel.sh` | our kernel |
 | `kernel.config.diff` | `build-kernel.sh` | every option of it that isn't as Amazon's |
@@ -66,12 +70,12 @@ modules, and both builds checking the vermagic of all they deliver.
 
 ## Into dwindle
 
-dwindle's main build has one board's kernel and modules built into it, with the `kernel`
-feature, which is on by default: the Paperwhite 3's from `kernel/out`, or with
-`DWINDLE_BOARD=kindle10`, the Kindle basic 10th generation's from `kernel/out-kindle10`.
+dwindle's main build has one platform's kernel and modules built into it, with the `kernel`
+feature, which is on by default: wario's from `kernel/out/wario`, or with
+`DWINDLE_PLATFORM=rex`, rex's from `kernel/out/rex`.
 `build.rs` makes a constant of the kernel and a list of the modules by their path, which the
 code looks the modules it loads up in. A missing kernel or a module built for the wrong kernel
-fails dwindle's build, and a test (`sys::modules`) fails if a module the board loads isn't
+fails dwindle's build, and a test (`sys::modules`) fails if a module a board on the platform loads isn't
 there, rather than a boot without it. A new kernel is a new build of dwindle:
 
 ```sh
@@ -90,7 +94,7 @@ with no kernel built, dwindle stays on the kernel it was booted on, with modules
 `/lib/modules/<release>`, as recovery does.
 
 **Which kernel's modules.** Each build of the kernel has an ID of its own, made up at random,
-the last word of its `uname -v` and in `kernel/out/build-id`, and dwindle has the ID of the
+the last word of its `uname -v` and in `kernel/out/<platform>/build-id`, and dwindle has the ID of the
 one it was built with. On that kernel, dwindle's modules come from the binary and nowhere
 else. On Amazon's kernel, our modules built for Amazon's come from the binary, `dwindle_kexec`
 among them, and the rest are stock's on the root. On any other kernel, such as a build of ours
@@ -150,9 +154,9 @@ log at a fixed place in RAM (`log_pos_goal=0x8fff0000`) and shows the last boot'
 `/proc/printkbuf`, so how far it got can be read after a reset. The one attempt made without
 those flushes was the only one that hung, until the watchdog reset it 60 s later.
 
-### On the Kindle basic 10th generation
+### On rex
 
-`BOARD=kindle10 modules/build.sh` builds it for Amazon's 4.1.15 with `DWINDLE_KEXEC_DT`, which
+`PLATFORM=rex modules/build.sh` builds it for Amazon's 4.1.15 with `DWINDLE_KEXEC_DT`, which
 boots with a device tree instead of ATAGs. dwindle writes the tree (`src/sys/fdt.rs`) from
 `/proc/device-tree`, with the command line in `/chosen/bootargs` and no initrd, and `LOAD_DT`
 places it 128 MiB into RAM. The jump is 4.1's own `soft_restart`, as its `machine_kexec` has it.
@@ -181,17 +185,17 @@ timeout set from the start. Should main die there, the reboot goes through U-Boo
 into recovery, as from any slot, and should the kernel not be able to run it, it runs
 `/sbin/init`, which is the shim. Recovery doesn't have it.
 
-## Our kernel
+## Wario's kernel
 
 `modules/build-kernel.sh` builds it and every module for it, in a tree of its own in the
-Docker volume: Amazon's tarball, the patches of `patches/series`, and Amazon's config with
-`kernel.config` over it. Its release is `3.0.35-dwindle`, `uname -v` is `#1 PREEMPT dwindle
+Docker volume: Amazon's tarball, the patches of `wario/patches/series`, and Amazon's config with
+`wario/kernel.config` over it. Its release is `3.0.35-dwindle`, `uname -v` is `#1 PREEMPT dwindle
 <commit> <ID>`, the commit being dwindle's, `-dirty` if the tree had changes, and the ID made
-up for each build, which `kernel/out/build-id` has too. `/proc/version` says `dwindle@kindle`.
+up for each build, which `kernel/out/wario/build-id` has too. `/proc/version` says `dwindle@kindle`.
 
 ### Changes to the config
 
-`kernel.config` has the changes and their reasons, in these groups:
+`wario/kernel.config` has the changes and their reasons, in these groups:
 
 | | |
 |---|---|
@@ -202,12 +206,12 @@ up for each build, which `kernel/out/build-id` has too. `/proc/version` says `dw
 | Finding out what went wrong | `user_debug=`; a `power/async` file per device |
 | Modules stock doesn't have | the HID gadget |
 | Only the drivers in use | modules for the drivers dwindle loads and unloads itself; TUN and FUSE built in; none of the drivers for other Kindles on the board, the 3G modem, or looking into hardware |
-| Firmware in the kernel | only `firmware/`: NXP's SDMA firmware 3.6 from linux-firmware, in place of Amazon's two blobs |
+| Firmware in the kernel | only `wario/firmware/`: NXP's SDMA firmware 3.6 from linux-firmware, in place of Amazon's two blobs |
 
 A chroot isn't a container, so there's nothing that limits or isolates: no PID, user, IPC or
 network namespaces, and no controllers for memory, the scheduler or devices.
 
-Each build leaves `kernel/out/kernel.config.diff`: every option that came out different from
+Each build leaves `kernel/out/<platform>/kernel.config.diff`: every option that came out different from
 Amazon's, 37 of them, as `option: Amazon's -> ours`, so that `oldconfig`'s handling of
 `kernel.config` can be seen. Five lines there aren't from `kernel.config`. Four went with the
 options they belong to: `PPP_ASYNC` and `SLHC` with PPP, `USB_SERIAL_OPTION` and
@@ -229,7 +233,7 @@ could ask for one is the serial port's.
 
 ### Changes to the source
 
-`patches/series` lists the patches in the order they're applied, and each says at its top
+`wario/patches/series` lists the patches in the order they're applied, and each says at its top
 what it does, why, and where it's from. The tree stays between builds with a copy of the patches
 applied to it, so a series that's changed is taken off again first.
 
@@ -378,25 +382,24 @@ two sleeps of 15 s woken by the alarm. Waking takes 0.92 to 0.95 s in the kernel
 resume, as on stock: 322 ms of it is the eMMC, 85 ms the Wi-Fi card, and most of the rest
 comes after those with no one device over 20 ms to its name.
 
-## The Kindle basic 10th generation's kernel
+## Rex's kernel
 
-`BOARD=kindle10 modules/build-kernel.sh` builds it, into `kernel/out-kindle10`, from
-`Kindle_src_5.18.1.1.1_4769670023.tar.gz` in `kernel/`: Amazon's 4.1.15 with
-`kernel-kindle10.config` over their config, released as `4.1.15-dwindle`. It adds IPv6, TUN
-and USB gadgets made through configfs (ECM, ACM, mass storage and HID, built in), and
-`patches-kindle10/0002-fat-fallocate-no-hide-stale.patch`, the Paperwhite 3's FAT
-`fallocate` for 4.1. `BOARD=kindle10 modules/build.sh` builds `dwindle_kexec` for Amazon's
-kernel, and dwindle built with `DWINDLE_BOARD=kindle10` has both in it, and kexecs into ours
-at boot, as on the Paperwhite 3.
+`PLATFORM=rex modules/build-kernel.sh` builds it, into `kernel/out/rex`, from
+`Kindle_src_5.18.1.1.1_4769670023.tar.gz` in `kernel/`, the Kindle basic 10th generation's:
+Amazon's 4.1.15 with `rex/kernel.config` over their config, released as `4.1.15-dwindle`. It
+adds IPv6, TUN and USB gadgets made through configfs (ECM, ACM, mass storage and HID, built in),
+and `rex/patches/0002-fat-fallocate-no-hide-stale.patch`, wario's FAT `fallocate` for 4.1.
+`PLATFORM=rex modules/build.sh` builds `dwindle_kexec` for Amazon's kernel, and dwindle built
+with `DWINDLE_PLATFORM=rex` has both in it, and kexecs into ours at boot, as on wario.
 
 Amazon's source leaves out `mxc_epdc_fb_lab126.c`, which their panel driver includes, so the
 driver isn't built here, and dwindle is to load Amazon's own `mxc_epdc_v2_fb.ko` into this
 kernel with its version checks waived (`CONFIG_MODULE_FORCE_LOAD`). The build checks in their
 place that the module would see the kernel it was built for: `check-panel-imports.sh` takes
-each of the 155 symbols it imports (`mxc_epdc_v2_fb.imports`, read from the module), and for
+each of the 155 symbols it imports (`rex/mxc_epdc_v2_fb.imports`, read from the module), and for
 any whose CRC differs from Amazon's, compares the types its CRC covers with Amazon's own,
-kept in `kindle10-amazons-symtypes/`. Only networking types, which IPv6 reshapes and a panel
-driver never touches, may differ (`mxc_epdc_v2_fb.networking`). That's why the cgroup freezer
+kept in `rex/amazons-symtypes/`. Only networking types, which IPv6 reshapes and a panel
+driver never touches, may differ (`rex/mxc_epdc_v2_fb.networking`). That's why the cgroup freezer
 and cpuacct, which the Paperwhite 3's kernel has, aren't in this one: each controller changes
 `struct cgroup`, which the slab, `struct page` and `struct module` reach, and the module
 couldn't be loaded safely. Chroots make do with a cgroup hierarchy that has no controllers.
@@ -404,12 +407,12 @@ couldn't be loaded safely. Chroots make do with a cgroup hierarchy that has no c
 The module also reaches into the PXP driver's `struct pxp_tx_desc`, which no symbol's CRC
 covers. Amazon's module was built without its `pixel_nums`, which nothing uses, and with it
 the module reads the descriptor's `next` one word early and crashes on its first update:
-`patches-kindle10/0001-pxp-descriptor-as-amazons.patch` takes it out.
+`rex/patches/0001-pxp-descriptor-as-amazons.patch` takes it out.
 
 Powering off goes through the PMIC's handler, which puts the eMMC to sleep with Lab126's
 `mmc_shipmode`, asking their Falcon services to send the commands. Under kexec those never
 return, and the watchdog restarted the board instead:
-`patches-kindle10/0003-poweroff-without-falcon.patch` makes `mmc_shipmode` do nothing with
+`rex/patches/0003-poweroff-without-falcon.patch` makes `mmc_shipmode` do nothing with
 Falcon off, as the eMMC is then sdhci's, which has flushed it and put it to sleep by then. The
 handler still waits for power on the USB cable to go before it powers off, as the PMIC would
 start the board again at once. Under Amazon's kernel, pulling the cable out then powers the
@@ -418,10 +421,10 @@ board off; under ours it doesn't yet (TODO.md).
 A reset by the watchdog is warm, so that RAM, and Lab126's log of the last boot in it, outlives
 the reset, and the next kernel shows that log in `/proc/printkbuf`: the PMIC turns the i.MX's
 watchdog signal into a cold reset unless told otherwise.
-`patches-kindle10/0004-watchdog-resets-warm.patch` makes warm the default of Lab126's driver in
+`rex/patches/0004-watchdog-resets-warm.patch` makes warm the default of Lab126's driver in
 ours, and dwindle writes `watchdog_use_warm_reset` under Amazon's. An oops and a panic are
 written out of the caches into RAM as soon as they're printed, as the reset throws away what's
-still in them: `patches-kindle10/0005-oops-and-panic-reach-ram.patch`.
+still in them: `rex/patches/0005-oops-and-panic-reach-ram.patch`.
 
 The PMIC's driver set both of the CPU's bucks to its DVS run voltage, 1.1 V, at probe. After a
 cold boot the CPU is then at U-Boot's 792 MHz, and cpufreq, finding a frequency that isn't one
@@ -429,14 +432,14 @@ of its operating points, raises the voltage before it raises the frequency. Afte
 CPU is at 996 MHz, which is one, so it ran at 1.1 V in place of the 1.275 V the operating point
 asks for until the governor's first change, at times seconds later: now and then a write went
 missing from the L1 cache, and about one start in six crashed.
-`patches-kindle10/0007-pmic-keeps-the-run-voltage.patch` has the driver leave the run voltage
-as it finds it, and `patches-kindle10/0006-cpufreq-supplies-for-the-frequency-found.patch` has
+`rex/patches/0007-pmic-keeps-the-run-voltage.patch` has the driver leave the run voltage
+as it finds it, and `rex/patches/0006-cpufreq-supplies-for-the-frequency-found.patch` has
 cpufreq set the supplies for the frequency it finds the CPU at.
 
 Lab126's battery driver reads the PMIC every 60 s, and announced a change only when the cable or
 the battery's presence changed, so charging finishing on the cable went unannounced and the
 charge light stayed amber until the cable was plugged in again.
-`patches-kindle10/0008-battery-status-changes-announced.patch` announces the battery's status
+`rex/patches/0008-battery-status-changes-announced.patch` announces the battery's status
 when it changes, keeping the one it last announced itself, as reading the status in sysfs works
 it out again.
 

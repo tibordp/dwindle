@@ -27,8 +27,14 @@ release workflow.
   (`--no-default-features --features full`), and the recovery build's (`--no-default-features`),
   in the `rust:1-bookworm` image and as root, as `scripts/test.sh` runs them: unpacking a
   chroot's archive keeps who owns what. Warnings fail the build.
-- **Our kernel** builds the kernel and modules (see below), and **Tests with our kernel built
-  in** runs the main build's tests with them, in the same image.
+- For each platform dwindle supports, wario and rex: **Our kernel** builds the platform's
+  kernel and modules (see below), **Tests with our kernel built in** runs the main build's tests
+  with them, in the same image, and **The main build for the Kindle** cross-compiles the main
+  build with them, as a release would, and keeps the binary for a week. A platform's main build
+  serves every Kindle on it, and its tests go through every board on it.
+- **Recovery and the shim for the Kindle** cross-compiles those two, which are the same for
+  every Kindle. The Kindle builds share `.github/actions/zigbuild` with the release, and fail on
+  warnings too, but for the one zig's linker prints about an optimisation setting.
 - **Licences** run `cargo deny check licenses sources`: every crate has to be under a licence in
   `deny.toml`, all of which dwindle's GPL-3.0-or-later can be distributed with, from crates.io.
   It also checks that `THIRD-PARTY.md` is the file `scripts/third-party.sh` writes now: every
@@ -36,9 +42,9 @@ release workflow.
   page in the main build shows it, and a release ships it, so after a change of dependencies,
   run the script and commit the new `THIRD-PARTY.md`.
 
-Releases and CI are the Kindle Paperwhite 3's: its kernel, and dwindle built with it. The
-Kindle basic 10th generation's main build, with its own kernel (`DWINDLE_BOARD=kindle10`), is
-built by hand for now, as the README says.
+Releases are the Kindle Paperwhite 3's: its platform's kernel, wario's, and dwindle built with
+it. CI builds and tests rex's too, but a release of the Kindle basic 10th generation's main
+build (`DWINDLE_PLATFORM=rex`) is still to come.
 
 `.github/workflows/release.yml` runs for a tag `v*`. It checks that the tag is the workspace's
 version, builds the kernel, then the main, recovery and shim builds with `scripts/kindle.sh
@@ -54,11 +60,12 @@ and packs them with `scripts/package.sh` into a GitHub release:
 
 The notes list the commits since the last release.
 
-**The kernel in CI.** The shared step in `.github/actions/kernel` keeps Amazon's 330 MB archive
-in the cache, downloading it from Amazon only when the cache doesn't have it, and keeps
-`kernel/out` in the cache for as long as nothing in `modules/` changes. Building the kernel
-and modules takes the Docker image in `modules/` (Ubuntu 16.04, for Linaro's GCC 4.9),
-`modules/build-kernel.sh` and `modules/build.sh`.
+**The kernel in CI.** The shared step in `.github/actions/kernel` takes a platform. It keeps
+Amazon's archive for it in the cache (330 MB for wario's), downloading it from Amazon only when
+the cache doesn't have it, and keeps `kernel/out/<platform>` in the cache for as long as nothing
+that builds it in `modules/` changes: the shared files, and the platform's directory. Building
+the kernel and modules takes the Docker image in `modules/` (Ubuntu 16.04, for Linaro's GCC
+4.9), `modules/build-kernel.sh` and `modules/build.sh`.
 
 ## Installing a release
 

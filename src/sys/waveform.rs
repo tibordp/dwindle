@@ -442,11 +442,11 @@ mod tests {
     #[ignore = "needs the device backups in backup_full"]
     fn each_backup_has_its_own_panels_waveform() {
         // The Kindle basic 10th generation's is a FAT12 partition, p2, at sector 34816.
-        let paperwhite = &crate::board::PAPERWHITE_3.waveform;
+        let paperwhite = &crate::board::wario::MUSCAT.waveform;
         for (image, offset, len, expected, size) in [
             ("mmcblk0.img", paperwhite.start, paperwhite.end - paperwhite.start, "320_R111_AE5021_ED060KD1C2_TC.wrf.gz", 112_121),
             ("dwindle.img", paperwhite.start, paperwhite.end - paperwhite.start, "320_R171_AE4741_ED060KD1C3_TC.wrf.gz", 111_142),
-            ("kt4/mmcblk1.img", 34_816 * 512, crate::board::KINDLE_10.waveform.end, "320_R275_AE1161_ED060SH2U1_TC.wrf.gz", 45_085),
+            ("kt4/mmcblk1.img", 34_816 * 512, crate::board::rex::JAEGER.waveform.end, "320_R275_AE1161_ED060SH2U1_TC.wrf.gz", 45_085),
         ] {
             let path = format!("{}/backup_full/{image}", env!("CARGO_MANIFEST_DIR"));
             let mut area = vec![0; len as usize];

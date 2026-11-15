@@ -90,7 +90,7 @@ pub fn into_ours() {
         modules::Kernel::Bundled => return,
         modules::Kernel::Other { .. } => "booted on another kernel".to_owned(),
         modules::Kernel::Amazons if !modules::bundle_is_for_this_board() => {
-            format!("the kernel built in is for the {}", modules::bundle_board().name)
+            format!("the kernel built in is for {}, and this is {}", modules::bundle_platform().name(), crate::board::get().platform.name())
         }
         modules::Kernel::Amazons => jump(),
     };

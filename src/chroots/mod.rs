@@ -125,7 +125,7 @@ pub fn available() -> io::Result<()> {
 
 /// Whether this kernel lets a chroot have a kernel release of its own: `osrelease` is
 /// writable, in a UTS namespace of the chroot's, only where the kernel was patched for it,
-/// which also makes the file 0644 rather than 0444 (`modules/patches/0003-uts-release.patch`).
+/// which also makes the file 0644 rather than 0444 (`modules/wario/patches/0003-uts-release.patch`).
 pub fn release_settable() -> bool {
     use std::os::unix::fs::PermissionsExt;
     fs::metadata("/proc/sys/kernel/osrelease").is_ok_and(|m| m.permissions().mode() & 0o200 != 0)
@@ -723,7 +723,7 @@ pub fn create(name: &str, bytes: u64, image: Option<&str>, quick: bool, mut prog
 }
 
 /// `FALLOC_FL_NO_HIDE_STALE`, which our kernel's FAT takes from root to give an empty file
-/// its clusters without zeroing them (`modules/patches`). Every other kernel refuses the flag.
+/// its clusters without zeroing them (`modules/wario/patches` and `modules/rex/patches`). Every other kernel refuses the flag.
 const NO_HIDE_STALE: libc::c_int = 0x04;
 /// `MSDOS_SUPER_MAGIC`, which `statfs` says of FAT.
 const FAT_MAGIC: libc::c_long = 0x4d44;

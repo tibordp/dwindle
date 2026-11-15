@@ -24,7 +24,7 @@ cp "target/recovery/$TARGET/release/dwindle" "$out/dwindle.recovery"
 cp "target/$TARGET/release/dwindle-shim" "$out/init"
 cp LICENSE "$out/LICENSE"
 cp crates/ui/assets/icons.LICENSE "$out/LICENSE.icons"
-cp modules/firmware/LICENSE.sdma_firmware "$out/LICENSE.sdma_firmware"
+cp modules/wario/firmware/LICENSE.sdma_firmware "$out/LICENSE.sdma_firmware"
 cp THIRD-PARTY.md "$out/THIRD-PARTY.md"
 cat > "$out/README.md" <<README
 # dwindle $VERSION
@@ -53,10 +53,11 @@ cat > "$src/README.md" <<README
 
 - \`linux-3.0.35.tar.gz\`: Amazon's kernel source for the Kindle Paperwhite 3, as in
   Kindle_src_5.16.2.1.1_4097470002.tar.gz from Amazon
-- \`modules/\`: dwindle's changes and additions: \`patches/series\` and the patches,
-  \`kernel.config\` over Amazon's \`config-3.0.35-lab126\`, dwindle's own modules, the
-  firmware linked in, and the scripts that build it all (\`build-kernel.sh\` and
-  \`kernel-in-container.sh\`), described in \`modules/README.md\`
+- \`modules/\`: dwindle's changes and additions: for the Paperwhite 3's platform, wario,
+  \`wario/patches/series\` and the patches, \`wario/kernel.config\` over Amazon's
+  \`wario/config-3.0.35-lab126\`, dwindle's own modules, the firmware linked in, and the
+  scripts that build it all (\`build-kernel.sh\` and \`kernel-in-container.sh\`), described in
+  \`modules/README.md\`
 
 Linux is under the GNU General Public License, version 2, in COPYING inside the source.
 README

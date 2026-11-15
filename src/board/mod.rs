@@ -2,19 +2,60 @@
 //! another, in one description per board. The rest of dwindle asks [`get`] rather than naming
 //! a device itself.
 //!
-//! The board is recognised at the first [`get`], from the device tree: the Paperwhite 3's
-//! kernel has none, so a kernel without a device tree is taken as that, and so is a device tree
-//! of a board not described here.
+//! Boards are kept by Lab126's platform, the SoC and the kernel Amazon builds for it, and then by
+//! the Kindle on it, its SKU: [`wario`] and [`rex`]. Our kernel is built for a platform, so one
+//! main build serves every Kindle on it.
+//!
+//! The board is recognised at the first [`get`], from the device tree: wario's kernel has none,
+//! so a kernel without a device tree is taken as the Paperwhite 3, and so is a device tree of a
+//! platform not described here.
+
+pub mod rex;
+pub mod wario;
 
 use std::sync::OnceLock;
 
 use crate::log;
-use crate::sys::modules::{self, Module};
+use crate::sys::modules::Module;
+
+/// Lab126's platforms: a SoC, and the kernel Amazon builds for every Kindle on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    Wario,
+    Rex,
+}
+
+impl Platform {
+    /// Its name, as the build's `PLATFORM` and `DWINDLE_PLATFORM` say it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Platform::Wario => "wario",
+            Platform::Rex => "rex",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Platform> {
+        [Platform::Wario, Platform::Rex].into_iter().find(|p| p.name() == name)
+    }
+
+    /// The Kindles on it that dwindle knows.
+    pub fn boards(self) -> &'static [&'static Board] {
+        static WARIO: [&Board; 1] = [&wario::MUSCAT];
+        static REX: [&Board; 1] = [&rex::JAEGER];
+        match self {
+            Platform::Wario => &WARIO,
+            Platform::Rex => &REX,
+        }
+    }
+}
 
 /// One kind of Kindle.
 pub struct Board {
     /// Its name, for the log and `status`.
     pub name: &'static str,
+    pub platform: Platform,
+    /// Lab126's name for it.
+    pub sku: &'static str,
     /// The release of Amazon's kernel, which U-Boot boots.
     pub amazons_kernel: &'static str,
     /// Options our kernel is booted with besides those of Amazon's command line.
@@ -199,148 +240,6 @@ pub struct Bluetooth {
     pub address: &'static str,
 }
 
-/// The Kindle Paperwhite 3 (7th generation, Wi-Fi), Lab126's "Wario" board, on Amazon's
-/// firmware 5.16.2.1.1.
-pub static PAPERWHITE_3: Board = Board {
-    name: "Kindle Paperwhite 3",
-    amazons_kernel: "3.0.35-lab126",
-    our_kernel_options: &[],
-    disk: Disk { emmc: "/dev/mmcblk0", root: "/dev/mmcblk0p1", data: "/dev/mmcblk0p3", store: "/dev/mmcblk0p4" },
-    // Before p1, which starts at 32 MiB.
-    waveform: WaveformArea { device: "/dev/mmcblk0", start: 0x1c4_1000, end: 0x200_0000 },
-    panel: Panel {
-        framebuffer: "/dev/fb0",
-        amazons_driver: None,
-        width: 1072,
-        driver: crate::ui::display::Driver::Wario,
-        // Amazon's eink module is loaded only on their kernel, as ours has no use for it.
-        modules: &[&modules::EINK, &modules::EPDC, &modules::CYTTSP4_I2C, &modules::CYTTSP4_CORE, &modules::CYTTSP4_MT_B],
-    },
-    touch: Touch {
-        device: "/dev/input/event1",
-        protocol: crate::ui::touch::Protocol::B,
-        grip_suppression: Some("/sys/devices/platform/imx-i2c.1/i2c-1/1-0024/main_ttsp_core.cyttsp4_i2c_adapter/enable_grip_suppression"),
-    },
-    power_button: "/dev/input/event0",
-    power: Power {
-        battery: "/sys/class/power_supply/max77696-battery",
-        units: BatteryUnits::Max77696,
-        charger: "/sys/class/power_supply/max77696-charger",
-        usb_present: "/sys/class/power_supply/max77696-uic/present",
-        gauge: Gauge::Wario("/sys/devices/system/wario_battery/wario_battery0"),
-        hall: Some("/sys/devices/system/wario_hall/wario_hall0/hall_detect"),
-        leds: Leds::Max77696 { device: "/sys/devices/platform/imx-i2c.0/i2c-0/0-003c" },
-        backlight: "/sys/class/backlight/max77696-bl",
-        warm_watchdog: None,
-    },
-    usb: Usb {
-        // `fsl_otg_arc` handles cable detection; without `ehci_hcd` registered first the UDC
-        // binds but never connects to the bus.
-        stack: &[&modules::FSL_OTG_ARC, &modules::EHCI_HCD, &modules::ARCOTG_UDC],
-        gadgets: Gadgets::Modules(GadgetModules {
-            network: &modules::G_ETHER,
-            // As stock loads it.
-            drive: (&modules::G_FILE_STORAGE, "removable=1 vendor=0x1949 product=0x0004 release=0x0100"),
-            serial: Some((&modules::G_SERIAL, "use_acm=1 iProduct=dwindle")),
-            hid: Some(&modules::G_HID),
-            drive_backing: "/sys/devices/platform/fsl-usb2-udc/gadget/gadget-lun0/file",
-        }),
-    },
-    wifi: Wifi {
-        // As stock loads them; the calibration file is the one for Wi-Fi-only boards.
-        modules: &[
-            (&modules::CFG80211, ""),
-            (&modules::ATH6KL_SDIO, "recovery_enable=1 suspend_mode=1 board_data_file=/opt/ar6k/target/AR6003/hw2.1.1/bin/AR6003_wfo_calfile.bin"),
-        ],
-        off_asleep: false,
-    },
-    bluetooth: None,
-};
-
-/// The Kindle basic 10th generation (2019), Lab126's "Rex" board, an i.MX6SLL, on Amazon's
-/// firmware 5.18.1.1.1.
-pub static KINDLE_10: Board = Board {
-    name: "Kindle basic 10th generation",
-    amazons_kernel: "4.1.15-lab126",
-    // Lab126's "Falcon" code, which the bootloader leaves in RAM for Amazon's kernel to reach
-    // the eMMC through, never returns when a kernel started by kexec calls it, and the kernel
-    // calls it to save its log before every reset. Off, the eMMC goes to the SD/MMC driver:
-    // see `sys::fdt`.
-    our_kernel_options: &["nofalcon"],
-    disk: Disk { emmc: "/dev/mmcblk1", root: "/dev/mmcblk1p8", data: "/dev/mmcblk1p9", store: "/dev/mmcblk1p10" },
-    // A partition of its own, "wfm", of 4 MiB.
-    waveform: WaveformArea { device: "/dev/mmcblk1p2", start: 0, end: 0x40_0000 },
-    panel: Panel {
-        framebuffer: "/dev/fb0",
-        amazons_driver: Some(AmazonsPanel {
-            boot_image: "/dev/mmcblk1p1",
-            module: "lib/modules/4.1.15-lab126/kernel/drivers/video/fbdev/mxc/mxc_epdc_v2_fb.ko",
-            waveform_at: "/mnt/wfm",
-        }),
-        width: 600,
-        driver: crate::ui::display::Driver::Rex,
-        // The panel's driver is loaded already, by Amazon's initramfs.
-        modules: &[&modules::CYTTSP5, &modules::CYTTSP5_I2C],
-    },
-    touch: Touch {
-        // After the two power keys, which are built in.
-        device: "/dev/input/event2",
-        // Amazon's kernel has the driver report in protocol A.
-        protocol: crate::ui::touch::Protocol::A,
-        grip_suppression: Some("/sys/bus/i2c/devices/1-0024/enable_grip_suppression"),
-    },
-    // The PMIC's, which the button is wired to; the SoC's own, event0, never fires.
-    power_button: "/dev/input/event1",
-    power: Power {
-        battery: "/sys/class/power_supply/bd71827_bat",
-        units: BatteryUnits::Bd71827,
-        charger: "/sys/class/power_supply/bd71827_ac",
-        // VBUS. `present` is 1 only once the port's been detected as a computer's.
-        usb_present: "/sys/class/power_supply/imx_usb_charger/online",
-        gauge: Gauge::Battery,
-        hall: Some("/sys/bus/platform/devices/rex_hall/hall_detect"),
-        leds: Leds::Classes { green: "/sys/class/leds/green", amber: "/sys/class/leds/amber", level: 30 },
-        backlight: "/sys/class/backlight/bl",
-        warm_watchdog: Some("/sys/class/power_supply/bd71827_bat/watchdog_use_warm_reset"),
-    },
-    usb: Usb {
-        // The ChipIdea controller is built into both kernels, and so is its cable detection.
-        // Amazon's has configfs and the functions as modules, ours has them built in.
-        stack: &[],
-        gadgets: Gadgets::Configfs(Configfs {
-            framework: &[&modules::CONFIGFS, &modules::LIBCOMPOSITE],
-            functions: &[
-                ("ecm", &[&modules::U_ETHER, &modules::USB_F_ECM]),
-                ("mass_storage", &[&modules::USB_F_MASS_STORAGE]),
-                ("acm", &[&modules::U_SERIAL, &modules::USB_F_ACM]),
-                // Only our kernel has it, built in.
-                ("hid", &[]),
-            ],
-        }),
-    },
-    wifi: Wifi {
-        // As stock loads it, with the NVRAM for Wi-Fi-only boards. The driver reads both files
-        // itself.
-        modules: &[(
-            &modules::BCMDHD,
-            "iface_name=wlan0 firmware_path=/opt/brcm_4343w/wifi/firmware/fw_bcmdhd_sr.bin nvram_path=/opt/brcm_4343w/wifi/nvram/nvram_wfo.txt",
-        )],
-        // It resets the chip on every wake, as Lab126 changed it, and its last events as it
-        // stops wake the system again at once.
-        off_asleep: true,
-    },
-    // A BCM4343W, as is its Wi-Fi, powered through Lab126's driver. Stock gave the controller
-    // to Broadcom's own stack rather than the kernel's.
-    bluetooth: Some(Bluetooth {
-        power: "/proc/bluetooth/btenable",
-        uart: "/dev/ttymxc2",
-        uart_switch: "/proc/bluetooth/sleep/uart_clk",
-        uart_clock: 80_000_000,
-        firmware: "/opt/brcm_4343w/bluetooth/firmware/BCM4343A1_001.002.009.0152.0516.hcd",
-        address: "/proc/device-tree/idme/bt_mac_addr/value",
-    }),
-};
-
 /// The board this is running on.
 impl Board {
     /// Every module dwindle loads on this board, on either kernel.
@@ -369,7 +268,7 @@ pub fn get() -> &'static Board {
     BOARD.get_or_init(|| {
         let compatible = std::fs::read("/proc/device-tree/compatible").ok();
         let board = of(compatible.as_deref());
-        if let Some(compatible) = compatible.filter(|c| std::ptr::eq(board, &PAPERWHITE_3) && !c.is_empty()) {
+        if let Some(compatible) = compatible.filter(|c| board.platform == Platform::Wario && !c.is_empty()) {
             log!("board: unknown, compatible with {}; going on as a {}", names(&compatible).join(", "), board.name);
         }
         board
@@ -379,8 +278,9 @@ pub fn get() -> &'static Board {
 /// The board with this device tree `compatible` list, or without a device tree.
 fn of(compatible: Option<&[u8]>) -> &'static Board {
     match compatible {
-        Some(c) if names(c).iter().any(|n| n == "amzn,imx6sll-rex") => &KINDLE_10,
-        _ => &PAPERWHITE_3,
+        // The only rex Kindle known so far.
+        Some(c) if names(c).iter().any(|n| n == "amzn,imx6sll-rex") => &rex::JAEGER,
+        _ => &wario::MUSCAT,
     }
 }
 
@@ -395,13 +295,23 @@ mod tests {
 
     #[test]
     fn a_kernel_without_a_device_tree_is_the_paperwhite_3s() {
-        assert!(std::ptr::eq(of(None), &PAPERWHITE_3));
+        assert!(std::ptr::eq(of(None), &wario::MUSCAT));
     }
 
     #[test]
     fn rex_is_the_kindle_basic_10th_generation() {
-        assert!(std::ptr::eq(of(Some(b"amzn,imx6sll-rex\0fsl,imx6sll\0")), &KINDLE_10));
-        assert!(std::ptr::eq(of(Some(b"fsl,imx6sll-evk\0fsl,imx6sll\0")), &PAPERWHITE_3));
+        assert!(std::ptr::eq(of(Some(b"amzn,imx6sll-rex\0fsl,imx6sll\0")), &rex::JAEGER));
+        assert!(std::ptr::eq(of(Some(b"fsl,imx6sll-evk\0fsl,imx6sll\0")), &wario::MUSCAT));
+    }
+
+    #[test]
+    fn every_board_is_on_its_platform_and_is_found_by_its_name() {
+        for platform in [Platform::Wario, Platform::Rex] {
+            assert_eq!(Platform::from_name(platform.name()), Some(platform));
+            for board in platform.boards() {
+                assert_eq!(board.platform, platform, "{}", board.sku);
+            }
+        }
     }
 
     #[test]

@@ -2,15 +2,15 @@
 //! that's running.
 //!
 //! With the `kernel` feature, our kernel and its modules are built into the binary (`build.rs`,
-//! from `kernel/out`), along with ours built for Amazon's kernel. On our kernel, the one built
+//! from `kernel/out/<platform>`), along with ours built for Amazon's kernel. On our kernel, the one built
 //! in, modules come from the binary and nowhere else. On Amazon's, ours come from the binary and
 //! the rest from the root, as stock left them. On any other kernel, a build of ours that isn't
 //! this binary's, no module loads, as nothing can tell the kernel a module would have to match,
 //! and the error says so.
 //!
 //! Without the feature, every module comes from `/lib/modules/<release>` on the root, as
-//! recovery's do. The kernel built in, and ours built for Amazon's, are for one board
-//! ([`bundle_board`]): on another, Amazon's kernel gets every module from the root.
+//! recovery's do. The kernel built in, and ours built for Amazon's, are for one platform
+//! ([`bundle_platform`]): on another, Amazon's kernel gets every module from the root.
 //!
 //! `insmod PATH` in the shell loads any file by its path, on any kernel.
 
@@ -29,19 +29,16 @@ pub fn amazons() -> &'static str {
     crate::board::get().amazons_kernel
 }
 
-/// The board the kernel built into this binary is for, and ours built for Amazon's kernel.
+/// The platform the kernel built into this binary is for, and ours built for Amazon's kernel.
 #[cfg(feature = "kernel")]
-pub fn bundle_board() -> &'static crate::board::Board {
-    match bundle::BOARD {
-        "kindle10" => &crate::board::KINDLE_10,
-        _ => &crate::board::PAPERWHITE_3,
-    }
+pub fn bundle_platform() -> crate::board::Platform {
+    crate::board::Platform::from_name(bundle::PLATFORM).unwrap_or(crate::board::Platform::Wario)
 }
 
-/// Whether the kernel and modules built in are for the board this is running on.
+/// Whether the kernel and modules built in are for the platform this is running on.
 #[cfg(feature = "kernel")]
 pub fn bundle_is_for_this_board() -> bool {
-    std::ptr::eq(bundle_board(), crate::board::get())
+    bundle_platform() == crate::board::get().platform
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -277,10 +274,10 @@ mod tests {
         assert!(matches!(other, Kernel::Other { .. }));
     }
 
-    /// A module stock has, and ours has built for the bundle's board: its Wi-Fi driver.
+    /// A module stock has, and ours has built for the bundle's platform: a Wi-Fi driver.
     #[cfg(feature = "kernel")]
     fn stocks() -> &'static Module {
-        bundle_board().wifi.modules[0].0
+        bundle_platform().boards()[0].wifi.modules[0].0
     }
 
     #[cfg(feature = "kernel")]
@@ -294,9 +291,9 @@ mod tests {
 
     #[cfg(feature = "kernel")]
     #[test]
-    fn every_module_the_bundles_board_loads_is_built_in() {
+    fn every_module_the_bundles_boards_load_is_built_in() {
         assert!(built(bundle::AMAZONS, KEXEC.path).is_some(), "no kexec for Amazon's kernel, to boot ours");
-        for module in bundle_board().modules() {
+        for module in bundle_platform().boards().iter().flat_map(|b| b.modules()) {
             if module.kind != Kind::AmazonsOnly {
                 assert!(source(module, &Kernel::Bundled).is_ok(), "{} isn't built in for our kernel", module.path);
             }

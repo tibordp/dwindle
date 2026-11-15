@@ -2,7 +2,7 @@
 # Runs the library's tests on Linux in Docker: the code is Linux-only, so
 # it doesn't build for the Mac. Named volumes keep the registry and the
 # build between runs. Extra arguments go to `cargo test`. It tests the main
-# build with our kernel from kernel/out built in, the main build without our
+# build with our kernel from kernel/out/wario built in, the main build without our
 # kernel (`full`), and the recovery build (docs/recovery.md), each in a
 # target of its own.
 set -e

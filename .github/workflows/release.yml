@@ -28,16 +28,11 @@ jobs:
             exit 1
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
+      # Releases are the Paperwhite 3's, wario's.
       - uses: ./.github/actions/kernel
-      - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ env.TARGET }}
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.15.2
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-zigbuild
+          platform: wario
+      - uses: ./.github/actions/zigbuild
       - name: Build
         run: scripts/kindle.sh build
       - name: Package

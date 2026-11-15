@@ -1,19 +1,21 @@
 # The inside of modules/build-kernel.sh: dwindle's kernel and every module for it. A tree of
 # its own, so that the one modules for Amazon's kernel are built in isn't touched.
 set -e
-BOARD=${BOARD:-paperwhite3}
-case "$BOARD" in
-    paperwhite3)
-        LINUX=linux-3.0.35 RELEASE=3.0.35-dwindle TREE=/k/dwindle
+# Unexported: Vivante's GPU driver has a make variable of the same name.
+platform=${PLATFORM:-wario}
+unset PLATFORM
+case "$platform" in
+    wario)
+        LINUX=linux-3.0.35 RELEASE=3.0.35-dwindle TREE=/k/wario-dwindle
         VERMAGIC="$RELEASE preempt mod_unload ARMv7 p2v8"
-        AMAZONS=/in/config-3.0.35-lab126 FRAGMENT=/in/kernel.config PATCHES=/in/patches
+        AMAZONS=/in/wario/config-3.0.35-lab126 FRAGMENT=/in/wario/kernel.config PATCHES=/in/wario/patches
         ;;
-    kindle10)
-        LINUX=linux-4.1.15 RELEASE=4.1.15-dwindle TREE=/k/dwindle-kindle10
+    rex)
+        LINUX=linux-4.1.15 RELEASE=4.1.15-dwindle TREE=/k/rex-dwindle
         VERMAGIC="$RELEASE SMP preempt mod_unload modversions ARMv7 p2v8"
-        AMAZONS=/in/config-4.1.15-lab126 FRAGMENT=/in/kernel-kindle10.config PATCHES=/in/patches-kindle10
+        AMAZONS=/in/rex/config-4.1.15-lab126 FRAGMENT=/in/rex/kernel.config PATCHES=/in/rex/patches
         ;;
-    *) echo "no board $BOARD" >&2; exit 2 ;;
+    *) echo "no platform $platform" >&2; exit 2 ;;
 esac
 JOBS=$(nproc)
 
@@ -107,7 +109,7 @@ for try in 1 2 3; do make -j"$JOBS" zImage modules > /tmp/kernel.log 2>&1 && bre
 
 # The Kindle basic 10th generation's panel driver is Amazon's module, loaded with its version
 # checks waived: the types it sees have to be the same here, or it'd get them wrong.
-[ "$BOARD" != kindle10 ] || bash /in/check-panel-imports.sh
+[ "$platform" != rex ] || bash /in/check-panel-imports.sh
 
 # Ours that aren't a change to anything, built for this kernel too.
 extra() {
@@ -118,7 +120,7 @@ extra() {
     "$@"
     make M="$dir" modules > "/tmp/$(basename "$dir").log" 2>&1 || { tail -30 "/tmp/$(basename "$dir").log"; exit 1; }
 }
-buffer() { cp /in/dwindle_buffer.c "$dir/"; echo 'obj-m := dwindle_buffer.o' > "$dir/Kbuild"; }
+buffer() { cp /in/wario/dwindle_buffer.c "$dir/"; echo 'obj-m := dwindle_buffer.o' > "$dir/Kbuild"; }
 # The Paperwhite 3's: the Kindle basic 10th generation's kernel has memfd, so no buffer module,
 # and its kexec is still to come.
 kexec() {
@@ -126,7 +128,7 @@ kexec() {
     cp arch/arm/kernel/relocate_kernel.S "$dir/"
     printf 'obj-m := dwindle_kexec.o\ndwindle_kexec-y := kexec.o relocate_kernel.o\n' > "$dir/Kbuild"
 }
-if [ "$BOARD" != kindle10 ]; then
+if [ "$platform" = wario ]; then
     extra dwindle_buffer buffer
     extra dwindle_kexec kexec
 fi
@@ -138,7 +140,7 @@ rm -rf "$STAGE"
 make modules_install INSTALL_MOD_PATH="$STAGE" INSTALL_MOD_STRIP=1 DEPMOD=true > /tmp/install.log 2>&1 || { tail -20 /tmp/install.log; exit 1; }
 find "$MODULES" -maxdepth 1 ! -type d -delete
 mkdir -p "$MODULES/extra" "$STAGE/boot"
-if [ "$BOARD" != kindle10 ]; then
+if [ "$platform" = wario ]; then
     # The trackpad's, where it is for Amazon's kernel: here it's the tree's own.
     mv "$MODULES/kernel/drivers/usb/gadget/g_hid.ko" "$MODULES/extra/g_hid.ko"
     for module in "/k/extra-$RELEASE/dwindle_buffer/dwindle_buffer.ko" "/k/extra-$RELEASE/dwindle_kexec/dwindle_kexec.ko"; do
@@ -153,7 +155,7 @@ rm -rf "/out/lib/modules/$RELEASE"
 mkdir -p /out/lib/modules /out/boot
 cp -r "$MODULES" /out/lib/modules/
 cp "$STAGE/boot/zImage" /out/boot/zImage
-# Written last, so that the rest of kernel/out is complete by the time dwindle's build sees
+# Written last, so that the rest of kernel/out/<platform> is complete by the time dwindle's build sees
 # build-id change.
 echo "$ID" > /out/build-id
 strings vmlinux | grep -m1 'Linux version'

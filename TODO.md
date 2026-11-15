@@ -246,9 +246,9 @@ our own kernel comes by kexec, as on the PW3. p3 `keys`, p6 `miscdata` and p7 `s
 3. **kexec:** works by hand, with `kexec PATH`: dwindle comes up on our kernel with the panel,
    touch and Wi-Fi (see `modules/README.md`).
 4. **Bring-up on it:** done.
-5. **In main:** done: built with `DWINDLE_BOARD=kindle10`, main has our kernel and kexecs
-   into it at boot. Releases, CI and `scripts/kindle.sh` still build for the Paperwhite 3
-   alone.
+5. **In main:** done: built with `DWINDLE_PLATFORM=rex`, main has our kernel and kexecs
+   into it at boot. CI builds and tests it too; releases and `scripts/kindle.sh` still build
+   for the Paperwhite 3 alone.
 6. **Recovery:** done: the recovery build is the KT4's recovery, and stock is removed. Its
    digitizer can't reach the Replace recovery tile's dialog, so recovery's shell has
    `recovery replace`.

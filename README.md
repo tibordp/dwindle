@@ -120,7 +120,7 @@ or USB; over USB it's also `192.168.15.244`. `help` in the shell lists its comma
 ### On the Kindle basic 10th generation
 
 There's no release for the Kindle basic 10th generation, and `scripts/kindle.sh install`
-refuses its stock. Build dwindle for it (see Building, with `DWINDLE_BOARD=kindle10`), then
+refuses its stock. Build dwindle for it (see Building, with `DWINDLE_PLATFORM=rex`), then
 from stock's shell, with the root remounted
 read-write: copy the shim to `/sbin/init`, keeping stock's as `/sbin/init.orig`, the main build
 to `/sbin/dwindle.main`, and the recovery build to `/sbin/dwindle.trial`; write `trial` to
@@ -149,14 +149,15 @@ scripts/kindle.sh build
 scripts/test.sh
 ```
 
-Those build the Paperwhite 3's. For the Kindle basic 10th generation, the kernel and the module for
-Amazon's kernel are built with `BOARD=kindle10`, and dwindle with `DWINDLE_BOARD=kindle10`, in
-a target directory of its own:
+Those build for the Paperwhite 3's platform, wario. Our kernel is built for Lab126's platform,
+not for one Kindle: for rex, the Kindle basic 10th generation's, the kernel and the module for
+Amazon's kernel are built with `PLATFORM=rex`, and dwindle with `DWINDLE_PLATFORM=rex`, in a
+target directory of its own:
 
 ```sh
-BOARD=kindle10 modules/build-kernel.sh
-BOARD=kindle10 modules/build.sh
-DWINDLE_BOARD=kindle10 CARGO_TARGET_DIR=target/kt4 cargo zigbuild --release --target armv7-unknown-linux-musleabihf
+PLATFORM=rex modules/build-kernel.sh
+PLATFORM=rex modules/build.sh
+DWINDLE_PLATFORM=rex CARGO_TARGET_DIR=target/rex cargo zigbuild --release --target armv7-unknown-linux-musleabihf
 ```
 
 The recovery build and the shim are the same for both.
@@ -221,7 +222,7 @@ The kernel built into the main build is Linux, under the GPL version 2: Amazon's
 the patches, configuration and modules in [`modules/`](modules), which are under the GPL
 version 2 too. Each release offers the kernel's source beside its binaries. The SDMA firmware
 linked into the kernel is NXP's, under
-[`modules/firmware/LICENSE.sdma_firmware`](modules/firmware/LICENSE.sdma_firmware); the
+[`modules/wario/firmware/LICENSE.sdma_firmware`](modules/wario/firmware/LICENSE.sdma_firmware); the
 icons are Tabler's, under [`crates/ui/assets/icons.LICENSE`](crates/ui/assets/icons.LICENSE);
 the Rust crates and fonts built in are under their own licences, which a release lists in
 `THIRD-PARTY.md`.

@@ -36,7 +36,7 @@ Both have a frontlight and a USB port, used as a device. U-Boot boots Amazon's k
 on the Kindle basic 10th generation, so our kernel only ever comes by kexec. Amazon's 3.0 has
 no devtmpfs and no `getrandom`, loads firmware through userspace, and loads only modules built
 from Amazon's source. The main build replaces Amazon's kernel with ours at boot (see Booting),
-built for the board it's for (`DWINDLE_BOARD`, [../modules/README.md](../modules/README.md)).
+built for the platform it's for (`DWINDLE_PLATFORM`, [../modules/README.md](../modules/README.md)).
 
 Three things about this hardware shape everything:
 
@@ -136,12 +136,12 @@ On the Paperwhite 3:
 **Our kernel**, on the Paperwhite 3, is Amazon's, built from their tarball with IPv6, cgroups v1 (the freezer and CPU
 accounting), `setns` for mount namespaces, UTS namespaces whose kernel release can be set,
 a standard `/proc/meminfo` with `MemAvailable`, `getrandom()`, an entropy estimate that
-reading doesn't spend, and a few fixes to Amazon's code (`modules/kernel.config` and
-`modules/patches/series`), and no initramfs. Its release is `3.0.35-dwindle`, and every module
+reading doesn't spend, and a few fixes to Amazon's code (`modules/wario/kernel.config` and
+`modules/wario/patches/series`), and no initramfs. Its release is `3.0.35-dwindle`, and every module
 it loads is built with it, Wi-Fi's and the panel's included: none of Amazon's, which it would
 refuse. Only the drivers dwindle loads are built as modules, with TUN and FUSE built in and none
 of the drivers for other Kindles on the board, and the only firmware built in is NXP's for the SDMA
-controller, from linux-firmware (`modules/firmware/WHENCE`). The kernel and its modules are
+controller, from linux-firmware (`modules/wario/firmware/WHENCE`). The kernel and its modules are
 built into main (the `kernel` feature), and so are ours for Amazon's kernel: on our kernel,
 modules come from the binary and nowhere else, and on another build of ours, none load, as
 each kernel build has an ID, in its `uname -v`, and main knows only its own. Our kernel is
@@ -160,7 +160,7 @@ everything on the disk before p1, without which the panel can't show anything. T
 `mmcblk1boot0`, to the shim, with Amazon's kernel, its initramfs and the device tree in an
 Android boot image on p1, the waveform on a partition of its own, p2, and the root on p8. Our kernel is
 Amazon's 4.1.15 with IPv6, TUN, configfs gadgets and FAT `fallocate`
-(`modules/kernel-kindle10.config` and `modules/patches-kindle10/series`), released as
+(`modules/rex/kernel.config` and `modules/rex/patches/series`), released as
 `4.1.15-dwindle`, and kexec writes it a device tree from the running kernel's, with the eMMC
 handed to the kernel's own SD/MMC driver and Lab126's Falcon code switched off (`nofalcon`).
 Amazon's panel driver can't be built from their source, so main loads it into our kernel from
@@ -860,7 +860,7 @@ empty and the image let go of. Every chroot is stopped so before a reboot or pow
   4 GiB, and there has to be room for it. It's in PID 1, and finishes if the client goes.
   - FAT has no holes in files. By default the image is quick-formatted: our kernel's FAT gives
     it its clusters without zeroing them (`fallocate` with `FALLOC_FL_NO_HIDE_STALE`, from
-    `modules/patches`), and only the blocks ext3 and e2fsck read are written, the inode tables in
+    `modules/wario/patches`), and only the blocks ext3 and e2fsck read are written, the inode tables in
     full, about a hundredth of the image. A gigabyte takes about a second. The rest of the
     image holds the clusters' old contents, deleted files included, until ext3 writes over
     it; the journal starts at a random sequence, so that an old image's journal left
