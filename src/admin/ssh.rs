@@ -88,11 +88,11 @@ mod identity {
 }
 
 /// Who the server is and who may log in, with nothing kept anywhere: a host
-/// key for this boot, and a password for this boot that the panel shows, so
-/// knowing it means being there.
+/// key for this boot, and a password the panel shows, `dwindle` until someone
+/// there asks for a random one.
 #[cfg(not(feature = "persistence"))]
 mod identity {
-    use std::sync::LazyLock;
+    use std::sync::Mutex;
 
     use super::*;
 
@@ -106,16 +106,26 @@ mod identity {
     /// Easy to read off a screen and type: no 0, O, 1, l or I.
     const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
 
-    static PASSWORD: LazyLock<String> = LazyLock::new(|| {
+    /// The password until someone asks for a random one: the same at every boot, so that
+    /// getting in needn't wait for someone to read the screen.
+    const DEFAULT: &str = "dwindle";
+
+    static PASSWORD: Mutex<Option<String>> = Mutex::new(None);
+
+    pub fn password() -> String {
+        PASSWORD.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| DEFAULT.to_owned())
+    }
+
+    /// A random password in place of the one there was, until the next boot.
+    pub fn new_password() -> String {
         let mut bytes = [0u8; 10];
         if let Err(e) = rng::read_urandom(&mut bytes) {
             log!("ssh: no randomness for a password: {e}");
         }
-        bytes.iter().map(|b| ALPHABET[*b as usize % ALPHABET.len()] as char).collect()
-    });
-
-    pub fn password() -> &'static str {
-        &PASSWORD
+        let password: String = bytes.iter().map(|b| ALPHABET[*b as usize % ALPHABET.len()] as char).collect();
+        *PASSWORD.lock().unwrap_or_else(|e| e.into_inner()) = Some(password.clone());
+        log!("ssh: a random password in place of the one there was");
+        password
     }
 
     pub fn host_key() -> io::Result<PrivateKey> {
@@ -127,13 +137,14 @@ mod identity {
     }
 
     pub async fn password_ok(given: &str, _peer: &str) -> bool {
-        let want = password().as_bytes();
+        let want = password();
+        let want = want.as_bytes();
         given.len() == want.len() && given.bytes().zip(want).fold(0, |acc, (a, b)| acc | (a ^ b)) == 0
     }
 }
 
 #[cfg(not(feature = "persistence"))]
-pub use identity::password;
+pub use identity::{new_password, password};
 #[cfg(feature = "persistence")]
 pub use identity::host_fingerprint;
 

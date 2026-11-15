@@ -125,8 +125,8 @@ from stock's shell, with the root remounted
 read-write: copy the shim to `/sbin/init`, keeping stock's as `/sbin/init.orig`, the main build
 to `/sbin/dwindle.main`, and the recovery build to `/sbin/dwindle.trial`; write `trial` to
 `/etc/dwindle.slot` and reboot. That boots the recovery build from the trial slot: log in with
-the password on its screen, and `recovery replace` in its shell (or its Replace recovery tile)
-makes it recovery; then `arm` and `reboot` boot main. Once dwindle is running,
+the password on its screen, `dwindle`, and `recovery replace` in its shell (or its Replace
+recovery tile) makes it recovery; then `arm` and `reboot` boot main. Once dwindle is running,
 `clean` lists stock's files, and `clean --delete` removes them, which frees the root's space:
 there's room for main and recovery beside stock, but not for much more.
 

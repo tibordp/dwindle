@@ -1154,9 +1154,9 @@ minute, as with VNC, and one is checked at a time, as each takes 19 MiB (a hash 
 can ask for more); keys are never locked out. SSH can be turned off altogether, in Settings or
 with `ssh off`: then nothing listens on 22, and every session ends with it, which leaves the
 shell on USB as a serial port. Recovery has none of that: it always listens, and it makes a key
-and a random password each boot and shows the password on the panel. A connection holds the system
-awake. It also
-forwards TCP tunnels, which is how VNC gets reached when it's set to listen locally only.
+each boot and shows its password on the panel: `dwindle`, until the button beside it makes a
+random one. A connection holds the system awake. It also forwards TCP tunnels, which is how
+VNC gets reached when it's set to listen locally only.
 
 **The shell** (`admin/shell.rs`) isn't a Unix shell. It's PID 1's own commands, run inside PID 1:
 `status`, `power`, `settings`, `services`, `wifi`, `usb`, `app`, `screen`, `log`, `dmesg`, `ps`,

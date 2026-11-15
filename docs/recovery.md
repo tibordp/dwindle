@@ -130,8 +130,10 @@ There's nothing to authenticate against, and the binary could be handed to
 anyone, so it can't carry anyone's key.
 
 - **The host key** is made at each boot, so clients have to skip checking it.
-- **The password** is random, made at each boot, and shown on the panel. Knowing
-  it means being there. If the panel itself is broken, this doesn't help.
+- **The password** is `dwindle`, the same at every boot and shown on the panel, so that
+  getting in needn't wait for someone to read the screen. The button beside it puts a random
+  one in its place, until the next boot. Recovery joins no Wi-Fi network by itself, having no
+  settings, so it's reached over USB unless someone joins one.
 - **Entropy** comes from crediting the pool as it is at boot, since this kernel
   has no `getrandom` and crypto would otherwise wait minutes on `/dev/random`.
   That's weak, and accepted: it's a throwaway host key on a 3.0 kernel with no

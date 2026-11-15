@@ -6,7 +6,7 @@ use dwindle_ui::component::{Component, Task, Update, component};
 use dwindle_ui::text::{FontClass, TextStyle};
 use dwindle_ui::theme;
 use dwindle_ui::widget::Element;
-use dwindle_ui::widgets::{Align, Dialog, Icon, Track, app_tile, column, dialog, expand, grid, modal, panel, row, rule, tail, text};
+use dwindle_ui::widgets::{Align, Dialog, Icon, Track, app_tile, column, dialog, expand, grid, icon_button, modal, panel, row, rule, tail, text};
 
 use super::SETTINGS;
 use super::settings::{EJECT_FIRST, usb_title};
@@ -112,6 +112,8 @@ enum Msg {
     PickReplace,
     Replace,
     ReplaceDone(Result<(), String>),
+    /// A random SSH password in place of the one there is.
+    NewPassword,
 }
 
 fn look() -> Task<Msg> {
@@ -138,6 +140,9 @@ impl Component for Recovery {
                 return Update::task(next);
             }
             Msg::Ask(what) => page.asking = Some(what),
+            Msg::NewPassword => {
+                ssh::new_password();
+            }
             Msg::Dismiss => page.asking = None,
             Msg::Do(request) => {
                 page.asking = None;
@@ -224,10 +229,11 @@ fn quiet() -> TextStyle {
     TextStyle { grey: theme::DARK, ..theme::small() }
 }
 
-/// White on black, as the text someone's come to this screen to read.
+/// White on black, as the text someone's come to this screen to read, and beside it, a button
+/// for a random password in place of the one shown.
 fn getting_in() -> Element<Msg> {
     let on_ink = |style: TextStyle| TextStyle { grey: theme::PAPER, ..style };
-    panel(
+    let card = panel(
         column([
             text("Password").style(TextStyle { grey: theme::LIGHT, ..theme::small() }).into(),
             text(ssh::password()).style(on_ink(TextStyle::new(FontClass::Mono, PASSWORD_SIZE).bold())).lines(1).into(),
@@ -236,8 +242,8 @@ fn getting_in() -> Element<Msg> {
         .spacing(theme::SPACE_XS)
         .padding(theme::SPACE_M)
         .align(Align::Stretch),
-    )
-    .into()
+    );
+    row([expand(card).into(), icon_button(Icon::Restart).on_press(Msg::NewPassword).into()]).spacing(theme::SPACE_M).align(Align::Center).into()
 }
 
 /// A row of the table of where it is on the network.
