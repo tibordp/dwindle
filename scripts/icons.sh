@@ -10,6 +10,7 @@ VERSION=3.50.0
 ICONS="
 activity
 arrow-back-up
+arrows-shuffle
 backspace
 battery-2
 bluetooth
@@ -40,6 +41,7 @@ cloud-snow
 cloud-storm
 device-gamepad-2
 device-tablet
+disc
 divide
 dots
 droplet
@@ -57,6 +59,8 @@ home
 info-circle
 key
 layout-grid
+list-numbers
+microphone-2
 minus
 moon
 mouse
@@ -68,11 +72,15 @@ player-pause
 player-play
 player-skip-back
 player-skip-forward
+playlist
+playlist-add
 plus
 power
 printer
 qrcode
 refresh
+repeat
+repeat-once
 robot
 screen-share
 search

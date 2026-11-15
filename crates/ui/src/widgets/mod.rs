@@ -30,7 +30,7 @@ pub use self::image::{ImageView, image_view};
 pub use self::layout::{
     Align, Card, Corner, Expand, Flex, Grid, Page, Panel, Rule, SLOP, Scroll, Space, Track, card, column, corner, expand, grid, page, panel, reveal, row, rule, scroll, space,
 };
-pub use self::level::{Meter, Slider, meter, slider};
+pub use self::level::{Meter, ProgressBar, Slider, meter, progress_bar, slider};
 pub use self::linked::{Linked, Piece, linked};
 pub use self::picture::{Picture, PictureGesture, Touches, picture};
 pub use self::sketchpad::{Sketchpad, sketchpad};
@@ -59,4 +59,4 @@ into_element!(Any: Text, FitText, Space, Rule, Sketchpad, Chart, IconView, Image
 pub trait Message: Clone + Send {}
 impl<T: Clone + Send> Message for T {}
 
-into_element!(Message: Tray<M>, ContextMenu<M>, Button<M>, ListItem<M>, TextInput<M>, TextArea<M>, IconButton<M>, AppTile<M>, Slider<M>, Tabs<M>, Linked<M>);
+into_element!(Message: Tray<M>, ContextMenu<M>, Button<M>, ListItem<M>, TextInput<M>, TextArea<M>, IconButton<M>, AppTile<M>, Slider<M>, ProgressBar<M>, Tabs<M>, Linked<M>);

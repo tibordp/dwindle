@@ -1001,7 +1001,8 @@ fn every_icon_is_centred_across_its_tile() {
         Icon::Trash, Icon::Pulse, Icon::Squares, Icon::Pencil, Icon::Sun, Icon::Moon, Icon::Clock, Icon::World, Icon::Server, Icon::Tablet, Icon::Tag,
         Icon::Battery, Icon::Usb, Icon::Info, Icon::Key, Icon::Forward, Icon::Calculator, Icon::Calendar, Icon::Notes, Icon::QrCode, Icon::Gamepad, Icon::Snail, Icon::Bomb, Icon::Flag, Icon::Grid3x3, Icon::SquareTwo, Icon::Undo, Icon::Users,
         Icon::Robot, Icon::Network, Icon::Chess { piece: crate::widgets::ChessPiece::King, filled: false }, Icon::Chess { piece: crate::widgets::ChessPiece::Pawn, filled: true }, Icon::Divide, Icon::Times, Icon::Minus,
-        Icon::Plus, Icon::Equals, Icon::Backspace,
+        Icon::Plus, Icon::Equals, Icon::Backspace, Icon::Shuffle, Icon::Repeat, Icon::RepeatOne, Icon::Playlist, Icon::PlaylistAdd, Icon::Disc,
+        Icon::Microphone, Icon::Queue,
     ];
     for icon in icons {
         let root: Element<()> = app_tile(icon, "").into();
@@ -1284,6 +1285,42 @@ mod selecting {
         ui.render();
         long_press(&mut ui, 40, 320);
         assert_eq!(ui.menu_rects().len(), 1);
+    }
+
+    mod progress_bars {
+        use super::*;
+        use crate::widgets::progress_bar;
+
+        #[test]
+        fn a_tap_seeks_to_the_step_under_it() {
+            let root: Element<u32> = column([space(0, 100).into(), progress_bar(10, 40).on_seek(|step| step).into()]).into();
+            let mut ui = Ui::new(root, 600, 400);
+            ui.render();
+            tap(&mut ui, 450, 140, Duration::ZERO);
+            assert_eq!(ui.output(), [30]);
+        }
+
+        #[test]
+        fn a_drag_seeks_once_where_it_lifts() {
+            let root: Element<u32> = column([space(0, 100).into(), progress_bar(10, 40).on_seek(|step| step).into()]).into();
+            let mut ui = Ui::new(root, 600, 400);
+            ui.render();
+            press(&mut ui, 100, 140, TouchPhase::Down, Duration::ZERO);
+            press(&mut ui, 300, 140, TouchPhase::Move, Duration::ZERO);
+            press(&mut ui, 450, 140, TouchPhase::Up, Duration::ZERO);
+            assert_eq!(ui.output(), [30]);
+        }
+
+        #[test]
+        fn it_is_filled_thickly_up_to_its_value_and_a_thin_line_after() {
+            let root: Element<()> = column([progress_bar(10, 40).into()]).into();
+            let mut ui = Ui::new(root, 400, 100);
+            ui.render();
+            let frame = ui.frame();
+            let inked = |x: i32| (0..100).filter(|&y| frame.get(x, y) < 128).count();
+            assert!(inked(50) >= 10, "filled at a quarter's left: {}", inked(50));
+            assert!((1..=3).contains(&inked(300)), "a line further on: {}", inked(300));
+        }
     }
 
     mod context_menus {

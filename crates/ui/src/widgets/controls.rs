@@ -589,13 +589,21 @@ pub struct ListItem<M> {
     detail_lines: usize,
     icon: Option<Icon>,
     on_press: Option<M>,
+    /// A rule under it, to part it from the next in a list.
+    rule: bool,
 }
 
 pub fn list_item<M: Clone + Send + 'static>(title: impl Into<String>) -> ListItem<M> {
-    ListItem { title: title.into(), detail: None, detail_lines: 1, icon: None, on_press: None }
+    ListItem { title: title.into(), detail: None, detail_lines: 1, icon: None, on_press: None, rule: true }
 }
 
 impl<M: Clone + Send + 'static> ListItem<M> {
+    /// On its own, not in a list: no rule under it.
+    pub fn alone(mut self) -> Self {
+        self.rule = false;
+        self
+    }
+
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
         self
@@ -662,7 +670,9 @@ impl<M: Clone + Send + 'static> Widget<M> for ListItem<M> {
         let r = Rect::new(0, 0, tree.size.w, tree.size.h);
         let (fill, ink) = colours(s.press.shown, false);
         p.fill_rect(r, fill);
-        p.fill_rect(Rect::new(0, r.h - theme::HAIRLINE, r.w, theme::HAIRLINE), theme::LIGHT);
+        if self.rule {
+            p.fill_rect(Rect::new(0, r.h - theme::HAIRLINE, r.w, theme::HAIRLINE), theme::LIGHT);
+        }
         if let Some(icon) = self.icon {
             icon.draw(cx.fonts, p, Point::new(theme::SPACE_M + ROW_ICON / 2, r.h / 2), ROW_SIZE, ink);
         }

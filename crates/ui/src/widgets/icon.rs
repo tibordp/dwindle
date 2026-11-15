@@ -94,6 +94,21 @@ pub enum Icon {
     Music,
     Volume,
     Bluetooth,
+    /// Playing in a random order.
+    Shuffle,
+    /// Playing the list again from the top at its end.
+    Repeat,
+    /// Playing the one track again.
+    RepeatOne,
+    Playlist,
+    /// Adding to a playlist.
+    PlaylistAdd,
+    /// An album.
+    Disc,
+    /// An artist.
+    Microphone,
+    /// What's to play next.
+    Queue,
     Restart,
     Search,
     Cloud,
@@ -196,6 +211,14 @@ impl Icon {
             Icon::Music => glyphs::MUSIC,
             Icon::Volume => glyphs::VOLUME,
             Icon::Bluetooth => glyphs::BLUETOOTH,
+            Icon::Shuffle => glyphs::ARROWS_SHUFFLE,
+            Icon::Repeat => glyphs::REPEAT,
+            Icon::RepeatOne => glyphs::REPEAT_ONCE,
+            Icon::Playlist => glyphs::PLAYLIST,
+            Icon::PlaylistAdd => glyphs::PLAYLIST_ADD,
+            Icon::Disc => glyphs::DISC,
+            Icon::Microphone => glyphs::MICROPHONE_2,
+            Icon::Queue => glyphs::LIST_NUMBERS,
             Icon::Restart => glyphs::REFRESH,
             Icon::Search => glyphs::SEARCH,
             Icon::Cloud => glyphs::CLOUD,
