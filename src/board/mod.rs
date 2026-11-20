@@ -106,6 +106,9 @@ pub struct Panel {
     /// Its width in pixels, upright: things are laid out for 1072 and scaled to this.
     pub width: i32,
     pub driver: crate::ui::display::Driver,
+    /// Where the panel's pixel clock comes from on our kernel, where the board's own kernel has
+    /// it otherwise than Amazon's source does.
+    pub pixel_clock: Option<PixelClock>,
     /// The panel's and touchscreen's modules, in load order.
     pub modules: &'static [&'static Module],
 }
@@ -120,6 +123,16 @@ pub struct AmazonsPanel {
     /// Where the driver reads the waveform from, as `waveform_to_use/<name>`: the waveform's
     /// partition is mounted there, read-only.
     pub waveform_at: &'static str,
+}
+
+/// The clock the panel's pixel clock is divided from, as Amazon's kernel for a board sets it in
+/// code, and ours is told in the device tree it's booted with (see `sys::fdt`): the mux the
+/// pixel clock's divider is under, the clock it's to take, and that clock's rate, each clock by
+/// the clock controller's number for it.
+pub struct PixelClock {
+    pub mux: u32,
+    pub source: u32,
+    pub rate: u32,
 }
 
 pub struct Touch {

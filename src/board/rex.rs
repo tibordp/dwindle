@@ -28,6 +28,7 @@ pub static JAEGER: Board = Board {
             waveform_at: "/mnt/wfm",
         }),
         width: 600,
+        pixel_clock: None,
         driver: crate::ui::display::Driver::Rex,
         // The panel's driver is loaded already, by Amazon's initramfs.
         modules: &[&modules::CYTTSP5, &modules::CYTTSP5_I2C],
@@ -113,6 +114,16 @@ pub static MOONSHINE: Board = Board {
             waveform_at: "/mnt/wfm",
         }),
         width: 1072,
+        // As its own kernel sets it: PLL3's PFD2 at 320 MHz, a quarter of which is the 80 MHz
+        // the panel asks for. Amazon's source has PLL5's video divider at 200 MHz, from which
+        // the nearest is 66.7 MHz.
+        pixel_clock: Some(PixelClock {
+            // epdc_pre_sel
+            mux: 69,
+            // pll3_pfd2_508m
+            source: 41,
+            rate: 320_000_000,
+        }),
         driver: crate::ui::display::Driver::Rex,
         // A Goodix touchscreen. Some Paperwhite 4s have the basic 10th generation's Parade one
         // instead, which stock finds by asking for each at its I2C address; dwindle loads only

@@ -1,8 +1,9 @@
 //! A flattened device tree, written from the one the running kernel has in `/proc/device-tree`,
 //! for a kernel booted by kexec on a board that boots with a device tree (the Kindle basic
 //! 10th generation). It's the tree as the bootloader handed it over, with what it filled in,
-//! but for `/chosen`: the command line is the one given, and there's no initrd. On the Kindle
-//! basic 10th generation, the eMMC goes to the kernel's own driver: see [`emmc_to_our_driver`].
+//! but for `/chosen`: the command line is the one given, and there's no initrd. On rex, the eMMC
+//! goes to the kernel's own driver (see [`emmc_to_our_driver`]), and on the Paperwhite 4 the
+//! panel's pixel clock is given its source (see [`pixel_clock`]).
 //!
 //! `/proc/device-tree` has every node as a directory and every property as a file; the
 //! `name` files are the nodes' own names again, which a flattened tree keeps in the nodes.
@@ -10,6 +11,8 @@
 
 use std::io;
 use std::path::Path;
+
+use crate::board::PixelClock;
 
 const MAGIC: u32 = 0xd00d_feed;
 const BEGIN_NODE: u32 = 1;
@@ -27,12 +30,15 @@ struct Node {
 
 /// The running kernel's device tree, flattened, with `bootargs` as its command line.
 pub fn from_live(bootargs: &str) -> io::Result<Vec<u8>> {
-    from_dir(Path::new("/proc/device-tree"), bootargs)
+    from_dir(Path::new("/proc/device-tree"), bootargs, crate::board::get().panel.pixel_clock.as_ref())
 }
 
-fn from_dir(root: &Path, bootargs: &str) -> io::Result<Vec<u8>> {
+fn from_dir(root: &Path, bootargs: &str, clock: Option<&PixelClock>) -> io::Result<Vec<u8>> {
     let mut tree = read(root, String::new())?;
     emmc_to_our_driver(&mut tree);
+    if let Some(clock) = clock {
+        pixel_clock(&mut tree, clock);
+    }
     match tree.children.iter_mut().find(|n| n.name == "chosen") {
         Some(chosen) => set_chosen(chosen, bootargs),
         None => {
@@ -74,6 +80,26 @@ fn emmc_to_our_driver(node: &mut Node) {
             }
             _ => emmc_to_our_driver(child),
         }
+    }
+}
+
+/// The panel's pixel clock's source, as `assigned-clocks` on the EPDC's node, which the kernel
+/// sets up before the panel's driver starts: the mux takes the source, and the source is set to
+/// its rate. The clock controller is the one the node's own `clocks` names first.
+fn pixel_clock(node: &mut Node, clock: &PixelClock) {
+    let epdc = property(node, "compatible").is_some_and(|c| c.split(|b| *b == 0).any(|c| c == b"fsl,imx7d-epdc"));
+    if let (true, Some(controller)) = (epdc, property(node, "clocks").and_then(|c| c.get(..4)).map(<[u8]>::to_vec)) {
+        let cells = |words: &[u32]| words.iter().flat_map(|w| w.to_be_bytes()).collect::<Vec<u8>>();
+        let controller = u32::from_be_bytes(controller.try_into().unwrap_or_default());
+        node.properties.retain(|(name, _)| !name.starts_with("assigned-clock"));
+        node.properties.push(("assigned-clocks".into(), cells(&[controller, clock.mux, controller, clock.source])));
+        node.properties.push(("assigned-clock-parents".into(), cells(&[controller, clock.source])));
+        // 0 leaves the mux's rate to its source.
+        node.properties.push(("assigned-clock-rates".into(), cells(&[0, clock.rate])));
+        return;
+    }
+    for child in &mut node.children {
+        pixel_clock(child, clock);
     }
 }
 
@@ -219,7 +245,7 @@ mod tests {
         write("chosen/name", b"chosen\0");
         write("memory/reg", &[0x80, 0, 0, 0, 0x20, 0, 0, 0]);
         write("memory/device_type", b"memory\0");
-        let blob = from_dir(&root, "console=ttymxc0 init=/sbin/dwindle.main").unwrap();
+        let blob = from_dir(&root, "console=ttymxc0 init=/sbin/dwindle.main", None).unwrap();
         std::fs::remove_dir_all(&root).unwrap();
 
         assert_eq!(word(&blob, 0), MAGIC);
@@ -255,6 +281,26 @@ mod tests {
         assert_eq!(names, ["bus-width", "compatible", "non-removable"]);
         assert_eq!(property(emmc, "compatible"), Some(&b"fsl,imx6sll-usdhc\0fsl,imx7d-usdhc\0"[..]));
         assert_eq!(property(&root.children[0].children[0], "wifi-host"), Some(&b""[..]), "the Wi-Fi's controller is as it was");
+    }
+
+    #[test]
+    fn the_panels_pixel_clock_is_given_its_source_on_the_epdcs_node() {
+        let node = |name: &str, properties: &[(&str, &[u8])]| Node {
+            name: name.into(),
+            properties: properties.iter().map(|(n, v)| (n.to_string(), v.to_vec())).collect(),
+            children: Vec::new(),
+        };
+        let mut bus = node("aips-bus@02000000", &[]);
+        bus.children.push(node("epdc@020f4000", &[("clocks", &[0, 0, 0, 2, 0, 0, 0, 0x7f, 0, 0, 0, 2, 0, 0, 0, 0x80]), ("compatible", b"fsl,imx6sll-epdc\0fsl,imx7d-epdc\0")]));
+        bus.children.push(node("lcdif@020f8000", &[("clocks", &[0, 0, 0, 2, 0, 0, 0, 0x7e])]));
+        let mut root = node("", &[]);
+        root.children.push(bus);
+        pixel_clock(&mut root, &PixelClock { mux: 69, source: 41, rate: 320_000_000 });
+        let epdc = &root.children[0].children[0];
+        assert_eq!(property(epdc, "assigned-clocks"), Some(&[0, 0, 0, 2, 0, 0, 0, 69, 0, 0, 0, 2, 0, 0, 0, 41][..]));
+        assert_eq!(property(epdc, "assigned-clock-parents"), Some(&[0, 0, 0, 2, 0, 0, 0, 41][..]));
+        assert_eq!(property(epdc, "assigned-clock-rates"), Some(&[0, 0, 0, 0, 0x13, 0x12, 0xd0, 0][..]));
+        assert_eq!(root.children[0].children[1].properties.len(), 1, "nothing else is touched");
     }
 
     #[test]

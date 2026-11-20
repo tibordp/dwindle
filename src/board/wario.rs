@@ -18,6 +18,7 @@ pub static MUSCAT: Board = Board {
     panel: Panel {
         framebuffer: "/dev/fb0",
         amazons_driver: None,
+        pixel_clock: None,
         width: 1072,
         driver: crate::ui::display::Driver::Wario,
         // Amazon's eink module is loaded only on their kernel, as ours has no use for it.

@@ -172,7 +172,10 @@ builds it a kernel of its own, with its frontlight and USB detector, and its pan
 build of its own too, which needs four symbols Amazon's source leaves out. Our one rex kernel
 has both Kindles' drivers, and those four symbols, as the Paperwhite 4's kernel has them
 (`modules/rex/patches/0009-paperwhite-4-panel-symbols.patch`); see
-[../modules/README.md](../modules/README.md).
+[../modules/README.md](../modules/README.md). The Paperwhite 4's kernel also takes the panel's pixel clock
+from PLL3 at 320 MHz, where Amazon's source takes PLL5 at 200 MHz, from which the 80 MHz its
+panel asks for can't be divided; ours is told the same in the device tree kexec writes it, as
+`assigned-clocks` on the EPDC's node (`Panel::pixel_clock`).
 Amazon's panel driver can't be built from their source, so main loads it into our kernel from
 the boot image's initramfs, with its version checks waived. Our kernel has neither the cgroup
 freezer nor CPU accounting, as each changes structures that driver reaches, so chroots there
