@@ -220,3 +220,12 @@ fn a_router_is_an_address_or_none() {
     assert_eq!(Option::<Ipv4Addr>::parse("").unwrap(), None);
     assert!(Option::<Ipv4Addr>::parse("router").is_err());
 }
+
+#[test]
+fn a_whole_number_or_default_reads_a_number_as_set_and_default_as_not() {
+    assert_eq!(<Option<u32> as Type>::parse("0"), Ok(Some(0)));
+    assert_eq!(<Option<u32> as Type>::parse("default"), Ok(None));
+    assert!(<Option<u32> as Type>::parse("bright").is_err());
+    assert_eq!(Some(511).format(), "511");
+    assert_eq!(None::<u32>.format(), "default");
+}

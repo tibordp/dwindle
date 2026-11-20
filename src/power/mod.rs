@@ -55,7 +55,7 @@ pub fn start() {
         return;
     }
     settings::watch("/power", || global().send(Msg::Policy(System::policy())));
-    settings::watch("/light", || global().send(Msg::Light(settings::get(&keys::LIGHT))));
+    settings::watch("/light", || global().send(Msg::Light(light_preference())));
     std::thread::Builder::new().name("power".into()).spawn(move || controller.run()).expect("spawn power");
 }
 
@@ -379,12 +379,18 @@ pub fn wake_up() {
     global().send(Msg::WakeUp);
 }
 
+/// The frontlight level the user wants: the `/light/level` setting, or by default a quarter of
+/// the frontlight's range, which differs from one Kindle to another.
+pub fn light_preference() -> u32 {
+    settings::get(&keys::LIGHT).unwrap_or_else(|| backlight::max().unwrap_or(4095) / 4)
+}
+
 /// Sets the frontlight level the user wants (0 to [`crate::power::backlight::max`]),
 /// as the `/light/level` setting. Idle, the controller dims it.
 pub fn set_light(level: u32) {
     // The setting's watch tells the controller; unchanged, it still counts
     // as someone being here.
-    if !settings::set(&keys::LIGHT, level) {
+    if !settings::set(&keys::LIGHT, Some(level)) {
         global().send(Msg::Light(level));
     }
 }

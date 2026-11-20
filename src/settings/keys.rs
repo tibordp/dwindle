@@ -10,7 +10,11 @@ use std::borrow::Cow;
 use super::Zone;
 use super::{Addresses, Entry, Hostname, Key, Text};
 
-pub const LIGHT: Key<u32> = Key::new("/light/level", 1024, "frontlight level, 0-4095; dims to a quarter when idle");
+pub const LIGHT: Key<Option<u32>> = Key::new(
+    "/light/level",
+    None,
+    "frontlight level, from 0 to the frontlight's maximum, which `light` shows, or default for a quarter of it; dims to a quarter when idle",
+);
 
 pub const DIM: Key<Option<Duration>> = Key::new("/power/dim", Some(Duration::from_secs(5 * 60)), "idle seconds before the light dims, or never");
 

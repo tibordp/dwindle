@@ -267,9 +267,6 @@ watchdog's reset warm (patch 0004) that log is in `/proc/printkbuf` after the ne
 
 dwindle runs on a Kindle Paperwhite 4 (Wi-Fi) since 2026-11-20, on our kernel. Still to do:
 
-- **The panel's pixel clock.** On our kernel the panel driver asks for 80 MHz and gets 66.7
-  ("Unable to get an accurate EPDC pix clk"); on Amazon's it gets what it asks for, so updates
-  on ours may take a fifth longer. Some clock's parent or rate that Amazon's kernel sets differs.
 - **The Parade touchscreen.** Some Paperwhite 4s have the Kindle basic 10th generation's Parade
   (cyttsp5) touchscreen where this one has a Goodix. Stock asks at I2C address 0x24 for the
   Parade one and loads its driver if it answers, the Goodix one's otherwise; dwindle loads only
@@ -279,5 +276,3 @@ dwindle runs on a Kindle Paperwhite 4 (Wi-Fi) since 2026-11-20, on our kernel. S
   installed by hand: main built without our kernel (16 MB), with stock's `/sbin/init` as
   recovery; then the recovery build from the trial slot, made recovery with its tile; then
   `clean --delete`, and main with our kernel.
-- **The frontlight's default.** The light starts at 1024, a quarter of the Paperwhite 3's
-  range; the Paperwhite 4's goes to 2047, so it starts at half.

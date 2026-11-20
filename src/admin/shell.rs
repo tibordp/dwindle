@@ -58,7 +58,7 @@ commands:
   battery             battery and charger
   date [UNIX]         show the clock, or set it and the RTC
                       (ssh kindle date $(date +%s))
-  light [N|N%|off]    show or set the frontlight, 0-4095 or a percentage
+  light [N|N%|off]    show or set the frontlight, 0 to its maximum or a percentage
   cpu [GOVERNOR]      CPU frequency and governor (ondemand, powersave, ...)
   usb [network|drive|serial|charge]
                       show or set the USB port's mode, now and whenever a cable
@@ -928,7 +928,7 @@ fn light(arg: Option<&str>) -> std::io::Result<Output> {
             };
             match level {
                 Some(level) => level.min(max),
-                None => return Ok(Output::err("usage: light [0-4095|N%|off]\n".into())),
+                None => return Ok(Output::err(format!("usage: light [0-{max}|N%|off]\n"))),
             }
         }
     };

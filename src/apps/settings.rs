@@ -1327,7 +1327,7 @@ fn describe_timeout(seconds: Option<u64>) -> String {
 
 fn power_page() -> Element<Msg> {
     let max = backlight::max().unwrap_or(4095);
-    let step = step_of(settings::get(&keys::LIGHT), max);
+    let step = step_of(crate::power::light_preference(), max);
     let timeout = |which: Timeout| {
         let now = settings::get(which.key()).map(|d| d.as_secs());
         let icon = match which {

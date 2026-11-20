@@ -21,7 +21,6 @@ use super::status::later;
 use crate::bluetooth;
 use crate::net::wifi::{self, Status};
 use crate::power::{self, backlight};
-use crate::settings::{self, keys};
 use crate::sys::clock;
 use crate::ui::{OpenApp, Request};
 use crate::net;
@@ -82,7 +81,7 @@ impl Page {
         self.time = format!("{:02}:{:02} {}", now.civil.hour, now.civil.minute, now.zone);
         self.battery = power::battery().ok().map(|b| (b.capacity, b.status == "Charging"));
         self.max_light = backlight::max().unwrap_or(4095);
-        self.light = step_of(settings::get(&keys::LIGHT), self.max_light);
+        self.light = step_of(crate::power::light_preference(), self.max_light);
         self.wifi = Some(wifi::status());
         #[cfg(feature = "bluetooth")]
         {

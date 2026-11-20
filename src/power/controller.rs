@@ -478,7 +478,7 @@ impl Backend for System {
     }
 
     fn light_preference(&self) -> u32 {
-        settings::get(&keys::LIGHT)
+        crate::power::light_preference()
     }
 
     fn set_fast_cpu(&mut self, fast: bool) {

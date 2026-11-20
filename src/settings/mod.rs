@@ -48,6 +48,20 @@ impl Type for u32 {
     }
 }
 
+/// A whole number, or `default`.
+impl Type for Option<u32> {
+    fn parse(text: &str) -> Result<Self, String> {
+        match text {
+            "default" => Ok(None),
+            t => u32::parse(t).map(Some),
+        }
+    }
+
+    fn format(&self) -> String {
+        self.map_or("default".into(), |n| n.to_string())
+    }
+}
+
 impl Type for bool {
     fn parse(text: &str) -> Result<bool, String> {
         text.parse().map_err(|_| format!("{text:?} is neither true nor false"))
