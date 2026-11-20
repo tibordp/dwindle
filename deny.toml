@@ -14,6 +14,9 @@ allow = [
     "CDLA-Permissive-2.0",
     "ISC",
     "MIT",
+    # Symphonia's, which Music decodes with. MPL 2.0 lets a GPL work take its files (its section
+    # 3.3), as none is marked Incompatible With Secondary Licenses.
+    "MPL-2.0",
     "OFL-1.1",
     "Unicode-3.0",
     "Unlicense",
