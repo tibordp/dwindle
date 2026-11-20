@@ -8,9 +8,9 @@ a path.
 The recovery build doesn't use any of the files on `/var/local`: see
 [recovery.md](recovery.md).
 
-The sections below are the Kindle Paperwhite 3's. The Kindle basic 10th generation's
-differences are in [their own section](#the-kindle-basic-10th-generation): the rest is the
-same on both.
+The sections below are the Kindle Paperwhite 3's. The rex Kindles' differences are in
+[their own section](#the-kindle-basic-10th-generation-and-the-paperwhite-4): the rest is the
+same on all three.
 
 ## Partitions (eMMC, `mmcblk0`)
 
@@ -206,7 +206,11 @@ Not storage, but the kernel interfaces dwindle writes and reads:
 | `chroots/NAME/` | empty: the mount point for a chroot's image, in its own namespace only |
 | `chroots/hostname`, `chroots/localtime` | written as a chroot starts, and bound into it |
 
-## The Kindle basic 10th generation
+## The Kindle basic 10th generation and the Paperwhite 4
+
+Both are on rex, with the same disk. What's said here of the one is of the other too, but for
+the end.
+
 
 Its eMMC is `mmcblk1`, with a GPT, and U-Boot in `mmcblk1boot0`:
 
@@ -238,6 +242,10 @@ Devices: `/dev/input/event1` (the power button, the PMIC's), `/dev/input/event2`
 (touchscreen), `/dev/mmcblk1p1` and `/dev/mmcblk1p2`, read-only, `/dev/mmcblk1p9` (mounted),
 and `/dev/mmcblk1p10` and `/dev/loop0` (the user store). `/dev/dwindle-buffer` isn't used, as
 both kernels have sealed memfds.
+
+On the Paperwhite 4, the touchscreen's module is
+`kernel/drivers/input/touchscreen/gt9xx-ts.ko`, and USB power is read from the MAX14656, at
+`/sys/bus/i2c/devices/2-0035/online`.
 
 Kernel interfaces, in place of the Paperwhite 3's:
 

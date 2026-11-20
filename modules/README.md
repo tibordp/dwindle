@@ -7,7 +7,7 @@ is, and is the kernel recovery runs on, so three modules of ours are built for i
 
 Amazon builds one kernel for each of Lab126's platforms, a SoC and the Kindles on it, so ours is
 built for a platform too, in a directory of its own: `wario/`, the Paperwhite 3's, and `rex/`,
-the Kindle basic 10th generation's, which the Paperwhite 4 is on too. The build scripts take the
+the Kindle basic 10th generation's and the Paperwhite 4's. The build scripts take the
 platform as `PLATFORM`, `wario` if it's not given. Every difference from stock is in this
 directory, and nowhere else:
 
@@ -19,7 +19,7 @@ directory, and nowhere else:
 | `wario/dwindle_buffer.c` | a module of ours: memory for an app and PID 1 to share, which 3.0 has no memfd for |
 | `wario/firmware/` | the only firmware built into our kernel, with where it's from and its licence in `firmware/WHENCE` |
 | `rex/config-4.1.15-lab126`, `rex/kernel.config`, `rex/patches/` | the same three for rex |
-| `rex/mxc_epdc_v2_fb.imports`, `rex/mxc_epdc_v2_fb.networking`, `rex/amazons-symtypes/`, `check-panel-imports.sh` | how rex's build checks Amazon's panel module would see the same kernel it was built for |
+| `rex/mxc_epdc_v2_fb.*.imports`, `rex/mxc_epdc_v2_fb.networking`, `rex/amazons-symtypes/`, `check-panel-imports.sh` | how rex's build checks Amazon's panel module would see the same kernel it was built for |
 | `dwindle_kexec.c` | a module of ours: kexec, which Amazon's kernels were built without |
 | `build-kernel.sh` | builds our kernel and all its modules; `kernel-in-container.sh` is its inside |
 | `build.sh` | builds our modules for Amazon's kernel; `in-container.sh` is its inside |
@@ -179,7 +179,7 @@ The shell's `kexec PATH [CMDLINE]` loads it and goes down as for a reboot, endin
 with all of USB unloaded first, cable detection included, as before a sleep, so that the new
 kernel's drivers start the controller from nothing.
 Unless given a command line, it passes on this kernel's with the board's options for our
-kernel (`nofalcon` on the Kindle basic 10th generation) and `panic=10 init=/sbin/dwindle.main`,
+kernel (`nofalcon` on rex) and `panic=10 init=/sbin/dwindle.main`,
 so the new kernel runs main itself as PID 1, with no shim and nothing armed, and with its panic
 timeout set from the start. Should main die there, the reboot goes through U-Boot and the shim
 into recovery, as from any slot, and should the kernel not be able to run it, it runs
@@ -385,7 +385,8 @@ comes after those with no one device over 20 ms to its name.
 ## Rex's kernel
 
 `PLATFORM=rex modules/build-kernel.sh` builds it, into `kernel/out/rex`, from
-`Kindle_src_5.18.1.1.1_4769670023.tar.gz` in `kernel/`, the Kindle basic 10th generation's:
+`Kindle_src_5.18.1.1.1_4769670023.tar.gz` in `kernel/`, the Kindle basic 10th generation's,
+which serves the Paperwhite 4 too:
 Amazon's 4.1.15 with `rex/kernel.config` over their config, released as `4.1.15-dwindle`. It
 adds IPv6, TUN and USB gadgets made through configfs (ECM, ACM, mass storage and HID, built in),
 and `rex/patches/0002-fat-fallocate-no-hide-stale.patch`, wario's FAT `fallocate` for 4.1.
@@ -396,13 +397,28 @@ Amazon's source leaves out `mxc_epdc_fb_lab126.c`, which their panel driver incl
 driver isn't built here, and dwindle is to load Amazon's own `mxc_epdc_v2_fb.ko` into this
 kernel with its version checks waived (`CONFIG_MODULE_FORCE_LOAD`). The build checks in their
 place that the module would see the kernel it was built for: `check-panel-imports.sh` takes
-each of the 155 symbols it imports (`rex/mxc_epdc_v2_fb.imports`, read from the module), and for
+each of the symbols it imports, read from the module, one list for each Kindle's build of it:
+the Kindle basic 10th generation's 155 (`rex/mxc_epdc_v2_fb.jaeger.imports`) and the
+Paperwhite 4's 167 (`rex/mxc_epdc_v2_fb.moonshine.imports`). For
 any whose CRC differs from Amazon's, compares the types its CRC covers with Amazon's own,
 kept in `rex/amazons-symtypes/`. Only networking types, which IPv6 reshapes and a panel
 driver never touches, may differ (`rex/mxc_epdc_v2_fb.networking`). That's why the cgroup freezer
 and cpuacct, which the Paperwhite 3's kernel has, aren't in this one: each controller changes
 `struct cgroup`, which the slab, `struct page` and `struct module` reach, and the module
 couldn't be loaded safely. Chroots make do with a cgroup hierarchy that has no controllers.
+
+**The Paperwhite 4.** Amazon builds the Paperwhite 4 a kernel of its own, with the TI LM3695
+frontlight and the MAX14656 USB detector where the Kindle basic 10th generation has a TPS61160
+and a TSU6111, and its panel module is a build of its own. Ours has both Kindles' drivers, each
+binding only to what the device tree has, and `rex/patches/0010-both-usb-detectors.patch` lets
+the two USB detectors build together. The Paperwhite 4's panel module imports four symbols
+Amazon's source doesn't have: `do_pixel_line`, a NEON routine, `frontlight_set_brightness`
+and `get_ui_brightness`, and `idme_hwid_value`. `rex/patches/0009-paperwhite-4-panel-symbols.patch`
+adds them as the Paperwhite 4's own kernel has them, read from its image: the routine is the
+same instructions, and the other three get the CRCs the module expects. With Falcon off, the
+Paperwhite 4's eMMC took HS400 from the SD/MMC driver and then failed every transfer, so
+`rex/patches/0011-emmc-without-hs400.patch` keeps it to HS200, as the Kindle basic 10th
+generation's eMMC runs.
 
 The module also reaches into the PXP driver's `struct pxp_tx_desc`, which no symbol's CRC
 covers. Amazon's module was built without its `pixel_nums`, which nothing uses, and with it

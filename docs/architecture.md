@@ -16,24 +16,27 @@ These describe the parts that exist. Plans not built yet are in [../TODO.md](../
 
 ## The machines
 
-Two boards, which `board.rs` tells apart at boot: everything that differs between them, from
-the disk's partitions to the panel's driver, is a field of [`board::Board`](../src/board.rs),
-so the code above it is the same.
+Three boards, on two of Lab126's platforms, which [`board`](../src/board/mod.rs) tells apart at
+boot: everything that differs between them, from the disk's partitions to the panel's driver,
+is a field of [`board::Board`](../src/board/mod.rs), so the code above it is the same.
 
-| | Kindle Paperwhite 3 (2015, "Wario") | Kindle basic 10th generation (2019, "Rex") |
-|---|---|---|
-| SoC | i.MX6 SoloLite: one Cortex-A9, 396 to 996 MHz | i.MX6SLL: one Cortex-A9, up to 996 MHz |
-| RAM | 512 MiB | 512 MiB |
-| Panel | 1072×1448, 300 ppi, behind an EPDC | 600×800, 167 ppi, behind the same EPDC family; the toolkit lays out at 1072 wide and scales ([ui.md](ui.md)) |
-| Touch | Cypress TrueTouch Gen4, protocol B | Cypress Gen5, protocol A |
-| PMIC | MAX77696: battery, charger, RTC, lights | ROHM BD71827: battery, charger, RTC; the lights are LED classes |
-| Wi-Fi | ath6kl | Broadcom 4343W (`bcmdhd`) |
-| Amazon's kernel | 3.0.35, with ATAGs | 4.1.15, with a device tree, in an Android boot image on p1 |
-| Our kernel | `3.0.35-dwindle` | `4.1.15-dwindle` |
-| eMMC | `mmcblk0`, MBR | `mmcblk1`, GPT |
+| | Kindle Paperwhite 3 (2015, wario) | Kindle basic 10th generation (2019, rex) | Kindle Paperwhite 4 (2018, rex) |
+|---|---|---|---|
+| SoC | i.MX6 SoloLite: one Cortex-A9, 396 to 996 MHz | i.MX6SLL: one Cortex-A9, up to 996 MHz | the same |
+| RAM | 512 MiB | 512 MiB | 512 MiB |
+| Panel | 1072×1448, 300 ppi, behind an EPDC | 600×800, 167 ppi, behind the same EPDC family; the toolkit lays out at 1072 wide and scales ([ui.md](ui.md)) | 1072×1448, 300 ppi, as the Kindle basic 10th generation's |
+| Touch | Cypress TrueTouch Gen4, protocol B | Cypress Gen5 (Parade), protocol A | Goodix GT9xx, protocol B |
+| Frontlight | the PMIC's | TI TPS61160 | TI LM3695 |
+| PMIC | MAX77696: battery, charger, RTC, lights | ROHM BD71827: battery, charger, RTC; the lights are LED classes | the same |
+| Wi-Fi | ath6kl | Broadcom 4343W (`bcmdhd`) | the same |
+| Amazon's kernel | 3.0.35, with ATAGs | 4.1.15, with a device tree, in an Android boot image on p1 | the same, but a build of its own |
+| Our kernel | `3.0.35-dwindle` | `4.1.15-dwindle` | the same kernel |
+| eMMC | `mmcblk0`, MBR | `mmcblk1`, GPT | the same |
 
-Both have a frontlight and a USB port, used as a device. U-Boot boots Amazon's kernel, signed
-on the Kindle basic 10th generation, so our kernel only ever comes by kexec. Amazon's 3.0 has
+All three have a frontlight and a USB port, used as a device. Every rex Kindle's device tree
+is compatible with `amzn,imx6sll-rex`, and the Paperwhite 4's is told by a node for its
+frontlight, a TI LM3695. U-Boot boots Amazon's kernel,
+signed on rex, so our kernel only ever comes by kexec. Amazon's 3.0 has
 no devtmpfs and no `getrandom`, loads firmware through userspace, and loads only modules built
 from Amazon's source. The main build replaces Amazon's kernel with ours at boot (see Booting),
 built for the platform it's for (`DWINDLE_PLATFORM`, [../modules/README.md](../modules/README.md)).
@@ -163,6 +166,13 @@ Amazon's 4.1.15 with IPv6, TUN, configfs gadgets and FAT `fallocate`
 (`modules/rex/kernel.config` and `modules/rex/patches/series`), released as
 `4.1.15-dwindle`, and kexec writes it a device tree from the running kernel's, with the eMMC
 handed to the kernel's own SD/MMC driver and Lab126's Falcon code switched off (`nofalcon`).
+
+**On the Paperwhite 4** the chain and the disk are the Kindle basic 10th generation's. Amazon
+builds it a kernel of its own, with its frontlight and USB detector, and its panel module is a
+build of its own too, which needs four symbols Amazon's source leaves out. Our one rex kernel
+has both Kindles' drivers, and those four symbols, as the Paperwhite 4's kernel has them
+(`modules/rex/patches/0009-paperwhite-4-panel-symbols.patch`); see
+[../modules/README.md](../modules/README.md).
 Amazon's panel driver can't be built from their source, so main loads it into our kernel from
 the boot image's initramfs, with its version checks waived. Our kernel has neither the cgroup
 freezer nor CPU accounting, as each changes structures that driver reaches, so chroots there
@@ -235,7 +245,7 @@ empty in another process.
 | In `src/` | |
 |---|---|
 | `main.rs` | this process's role, `boot()`, the service table |
-| `board.rs` | the device: one description per board of its partitions, panel driver, input devices, PMIC paths and modules, recognised at boot |
+| `board/` | the device: one description per board, by platform, of its partitions, panel driver, input devices, PMIC paths and modules, recognised at boot |
 | `service.rs` | running the table: retries, dependencies, stopping, the way down |
 | `sys/` | syscall wrappers, device nodes, uevents and firmware, entropy, the log, the clock, input devices, processes, the ways out |
 | `power/` | `core` decides, `controller` carries it out, `hw` is the hardware, `history` the battery's past |
@@ -1045,7 +1055,7 @@ small, because it talks directly to netlink and ioctls.
 
 Nothing on the network gets an answer while the system sleeps.
 
-**Bluetooth** is on the Kindle basic 10th generation only: a Broadcom 4343W, as is its Wi-Fi,
+**Bluetooth** is on rex only, the Kindle basic 10th generation and the Paperwhite 4: a Broadcom 4343W, as is its Wi-Fi,
 on a UART, `/dev/ttymxc2`. It's on as the setting `/bluetooth/enabled` says, from boot and
 whenever the setting changes: Settings' Bluetooth page and the shell's `bluetooth on` and
 `off` set it. Coming on, in PID 1:

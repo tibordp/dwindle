@@ -53,7 +53,7 @@ fn set_chosen(chosen: &mut Node, bootargs: &str) {
     chosen.properties.push(("bootargs".into(), value));
 }
 
-/// Amazon's kernel reaches the Kindle basic 10th generation's eMMC only through Lab126's
+/// Amazon's kernel reaches a rex Kindle's eMMC only through Lab126's
 /// "Falcon" code, which the bootloader leaves in RAM, and which never returns when a kernel
 /// started by kexec calls it a second time. Its tree has the eMMC's controller as `falcon_blk`,
 /// with `nofalcon` to keep the SD/MMC driver off it. Here, the controller gets the

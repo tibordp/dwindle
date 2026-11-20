@@ -126,7 +126,8 @@ fn handle(msg: &[u8]) {
         }
     }
 
-    if subsystem == "power_supply" {
+    // The Paperwhite 4's USB detector, the MAX14656, says online and offline on its I2C device.
+    if subsystem == "power_supply" || (subsystem == "i2c" && matches!(action, "online" | "offline")) {
         power::supply_changed();
         changes::notify(Change::Supply);
     }

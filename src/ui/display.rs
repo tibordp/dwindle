@@ -30,8 +30,8 @@ const TEMP_USE_AMBIENT: i32 = 0x1000;
 pub enum Driver {
     /// `mxc_epdc_fb`, on the Paperwhite 3.
     Wario,
-    /// `mxc_epdc_v2_fb`, on the Kindle basic 10th generation, with its own update data and
-    /// numbers.
+    /// `mxc_epdc_v2_fb`, on rex: the Kindle basic 10th generation and the Paperwhite 4, with its
+    /// own update data and numbers.
     Rex,
 }
 

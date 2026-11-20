@@ -1,5 +1,5 @@
 //! The touchscreen (on the Paperwhite 3 a cyttsp4, on the Kindle basic 10th generation a
-//! cyttsp5) as finger events in screen coordinates. Either multitouch protocol: B's slots, or
+//! cyttsp5, on the Paperwhite 4 a Goodix) as finger events in screen coordinates. Either multitouch protocol: B's slots, or
 //! A's list of contacts in each report, which this keeps in slots of its own.
 //!
 //! When one of two fingers lifts, the controller often reports the other

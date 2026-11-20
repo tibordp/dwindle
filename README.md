@@ -10,16 +10,19 @@ A replacement userland for Amazon Kindle, written in Rust
 
 ## The devices
 
-dwindle runs on two Kindles, jailbroken, with SSH working in stock:
+dwindle runs on three Kindles, jailbroken, with SSH working in stock:
 
 - **The Kindle Paperwhite 3** (7th generation, Wi-Fi), on Amazon's firmware 5.16.2.1.1. The
   first install refuses unless `/sbin/init` is that firmware's.
 - **The Kindle basic 10th generation** (2019), on Amazon's firmware 5.18.1.1.1. Its panel is
   600×800, and the screen is laid out as on the Paperwhite and scaled. The first install
   refuses unless `/sbin/init` is that firmware's.
+- **The Kindle Paperwhite 4** (2018, Wi-Fi), on Amazon's firmware 5.18.1.1.1, with the Goodix
+  touchscreen. Some have a Parade touchscreen instead, which dwindle doesn't drive yet. The
+  first install refuses unless `/sbin/init` is that firmware's.
 
 Other Kindles, the 3G models' modem, and other firmware versions aren't supported.
-[`docs/architecture.md`](docs/architecture.md) has how the two differ.
+[`docs/architecture.md`](docs/architecture.md) has how they differ.
 
 ## Features
 
@@ -44,7 +47,7 @@ Other Kindles, the 3G models' modem, and other firmware versions aren't supporte
   a library by artist, album and song from the tags, a queue with shuffle and repeat, covers,
   and playlists. Most apps run in processes of their own and make their requests of the system
   through a typed API.
-- **Bluetooth:** on the Kindle basic 10th generation, pairing and sound to headphones or a
+- **Bluetooth:** on the Kindle basic 10th generation and the Paperwhite 4, pairing and sound to headphones or a
   speaker (A2DP, with an SBC encoder of dwindle's own), for one app at a time.
 - **Power:** one controller decides when to dim, when to sleep and when Wi-Fi saves power,
   from the needs services and apps declare. Timers can wake the system from suspend.
@@ -75,7 +78,7 @@ The safeguards:
   [`docs/recovery.md`](docs/recovery.md).
 - **Below that,** Amazon's own recovery takes an update file on the user store, over USB.
 - **The panel's waveform is never written.** It's in the raw area before the first partition
-  on the Paperwhite 3, and on a partition of its own on the Kindle basic 10th generation, and
+  on the Paperwhite 3, and on a partition of its own on the other two, and
   without it the panel can't show anything.
 
 Installing the shim is the one risky step: a shim that didn't run would leave nothing to
@@ -128,7 +131,8 @@ A Dwindle is `dwindle.local` (or the name in `/system/hostname`) while it's awak
 or USB; over USB it's also `192.168.15.244`. `help` in the shell lists its commands. Once
 dwindle is running, `clean` lists stock's files, and `clean --delete` removes them, which
 frees the root's space: on the Kindle basic 10th generation there's room for main and recovery
-beside stock, but not for much more.
+beside stock, but not for much more, and on the Paperwhite 4 not for both: `install` stops
+with the root full, and `TODO.md` has the way round it.
 
 ## Building
 
@@ -198,7 +202,7 @@ cargo run -p dwindle-sim
 - `crates/sim`: the simulator.
 - `crates/shim`: `/sbin/init`, which chooses the slot to boot. `scripts/test-shim.sh` and
   `scripts/test-shim-qemu.sh` run it through its cases.
-- `src/board.rs`: everything that differs between the two Kindles.
+- `src/board`: everything that differs between the Kindles, by platform.
 - `modules/`: building our kernels and modules from Amazon's source.
 - `kernel/`: not in git: Amazon's source, and the kernel and modules built from it.
 - `scripts/`: building, testing, installing, releasing.

@@ -1,0 +1,81 @@
+Both Kindles' USB cable detectors in one kernel: the Kindle basic 10th generation's TSU6111 and
+the Paperwhite 4's MAX14656.
+
+Amazon builds one into each Kindle's kernel, and each driver defines usb_gadget_installed(),
+which the gadget core calls to have the detector look at the cable again once there's a gadget.
+Built together, they'd define it twice. The gadget core defines it now, and calls each, which
+does nothing without its chip.
+
+--- a/drivers/extcon/extcon-tsu6111.c
++++ b/drivers/extcon/extcon-tsu6111.c
+@@ -212,7 +212,7 @@
+ 	return ret;
+ }
+ 
+-int usb_gadget_installed(void)
++int tsu6111_gadget_installed(void)
+ {
+ 	struct tsu6111_chip *chip = chip_ptr;
+ 	if (!chip)
+@@ -224,7 +224,6 @@
+ 
+ 	return 0;
+ }
+-EXPORT_SYMBOL(usb_gadget_installed);
+ 
+ static irqreturn_t tsu6111_irq_handler(int irq, void *data)
+ {
+--- a/drivers/power/max14656_charger_detector.c
++++ b/drivers/power/max14656_charger_detector.c
+@@ -369,7 +369,7 @@
+ /* DONT reuse g_chip, it acts as an enclosure to usb_gadget_installed */
+ static struct max14656_chip *g_chip = NULL;
+ 
+-int usb_gadget_installed(void)
++int max14656_gadget_installed(void)
+ {
+ 	struct max14656_chip *chip = g_chip;
+ 	if (!g_chip) {
+@@ -388,7 +388,6 @@
+ 
+ 	return 0;
+ }
+-EXPORT_SYMBOL(usb_gadget_installed);
+ #endif /* CONFIG_USB_REX */
+ 
+ static void max14656_init_worker(struct work_struct *work)
+--- a/drivers/usb/gadget/udc/udc-core.c
++++ b/drivers/usb/gadget/udc/udc-core.c
+@@ -518,7 +518,31 @@
+ }
+ 
+ #ifdef CONFIG_USB_REX
+-extern int usb_gadget_installed(void);
++#ifdef CONFIG_EXTCON_TSU6111
++extern int tsu6111_gadget_installed(void);
++#endif
++#ifdef CONFIG_CHARGER_DETECTOR_MAX14656
++extern int max14656_gadget_installed(void);
++#endif
++
++/*
++ * Has the cable detector look again, now that there's a gadget: the TSU6111 or the MAX14656,
++ * whichever the kernel has. Ours has both, for the Kindle basic 10th generation and the
++ * Paperwhite 4, and each does nothing without its chip.
++ */
++int usb_gadget_installed(void)
++{
++	int ret = 0;
++
++#ifdef CONFIG_EXTCON_TSU6111
++	ret = tsu6111_gadget_installed();
++#endif
++#ifdef CONFIG_CHARGER_DETECTOR_MAX14656
++	ret = ret ? ret : max14656_gadget_installed();
++#endif
++	return ret;
++}
++EXPORT_SYMBOL(usb_gadget_installed);
+ #endif /* CONFIG_USB_REX */
+ 
+ int usb_gadget_probe_driver(struct usb_gadget_driver *driver)

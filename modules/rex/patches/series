@@ -1,4 +1,4 @@
-# Patches to Amazon's 4.1.15 for the Kindle basic 10th generation, in order.
+# Patches to Amazon's 4.1.15 for rex: the Kindle basic 10th generation and the Paperwhite 4, in order.
 0001-pxp-descriptor-as-amazons.patch
 0002-fat-fallocate-no-hide-stale.patch
 0003-poweroff-without-falcon.patch
@@ -7,3 +7,6 @@
 0006-cpufreq-supplies-for-the-frequency-found.patch
 0007-pmic-keeps-the-run-voltage.patch
 0008-battery-status-changes-announced.patch
+0009-paperwhite-4-panel-symbols.patch
+0010-both-usb-detectors.patch
+0011-emmc-without-hs400.patch

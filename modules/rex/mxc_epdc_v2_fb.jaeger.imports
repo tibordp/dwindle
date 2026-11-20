@@ -1,6 +1,6 @@
-# The kernel symbols Amazon's mxc_epdc_v2_fb.ko (firmware 5.18.1.1.1) imports, with their
-# CRCs, read from its __versions. Our Kindle basic 10th generation kernel loads that module
-# with its version checks waived, so modules/kernel-in-container.sh checks these instead.
+# The kernel symbols the Kindle basic 10th generation's mxc_epdc_v2_fb.ko (firmware 5.18.1.1.1)
+# imports, with their CRCs, read from its __versions. Our rex kernel loads that module with its
+# version checks waived, so modules/check-panel-imports.sh checks these instead.
 0x02196324	__aeabi_idiv
 0xe707d823	__aeabi_uidiv
 0xf7802486	__aeabi_uidivmod

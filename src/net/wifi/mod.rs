@@ -400,7 +400,7 @@ static UNLOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 
 /// The step that takes Wi-Fi down for each suspend and brings it back after, on a board whose
 /// driver doesn't keep the chip through one ([`crate::board::Wifi::off_asleep`]) and with
-/// Wi-Fi on: on the Kindle basic 10th generation, bcmdhd resets the chip on every wake, and
+/// Wi-Fi on: on rex, bcmdhd resets the chip on every wake, and
 /// its last events would wake the system as it went to sleep. Quiet wakes have Wi-Fi as full
 /// ones do, as a driver that keeps the chip reconnects in both.
 #[derive(Default)]
@@ -647,7 +647,7 @@ impl Radio {
     }
 
     /// Runs until the interface goes away or comes back as another, or the driver's been
-    /// unloaded for a suspend that's over now: bcmdhd, on the Kindle basic 10th generation,
+    /// unloaded for a suspend that's over now: bcmdhd, on rex,
     /// probes its chip afresh on every wake, and the interface that comes of it is a new one.
     /// Returns why, for the thread to start the radio again.
     fn run(mut self, requests: &Receiver<Request>) -> String {

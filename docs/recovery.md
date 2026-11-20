@@ -70,7 +70,7 @@ As a backstop, `scripts/kindle.sh build` fails if the recovery binary mentions
 |---|---|---|
 | The binary | the root filesystem | nothing runs |
 | USB and panel modules | `/lib/modules` on the root filesystem | loaded optimistically: logged, and it carries on without |
-| Wi-Fi modules and firmware | the root filesystem, `/opt/ar6k` on the Paperwhite 3, `/opt/brcm_4343w` on the Kindle basic 10th generation | no Wi-Fi |
+| Wi-Fi modules and firmware | the root filesystem, `/opt/ar6k` on the Paperwhite 3, `/opt/brcm_4343w` on rex | no Wi-Fi |
 | `/etc/resolv.conf`, a symlink into `/var/run` | the root filesystem | no name lookups |
 | The waveform | nothing of ours: see below | |
 
@@ -106,7 +106,7 @@ reformats it if that fails. So diags can't be counted on to boot.
 So there's a recovery of Amazon's below ours, which doesn't depend on anything of
 ours. This is from its strings and the boot log, not from reading the code.
 
-On the Kindle basic 10th generation, the initramfs is in the Android boot image on p1, and its
+On rex, the Kindle basic 10th generation and the Paperwhite 4, the initramfs is in the Android boot image on p1, and its
 `/init` is the same program, going by its strings: it mounts the waveform's partition, p2, at
 `/mnt/wfm`, loads the panel's driver from its own `/lib/modules` with the waveform's name,
 reads the same two files on the root, and looks for updates on the user store, p10. Recovery,

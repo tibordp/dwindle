@@ -166,10 +166,11 @@ pub const CYTTSP4_I2C: Module = stock!("cyttsp4_i2c", "kernel/drivers/input/touc
 pub const CYTTSP4_CORE: Module = stock!("cyttsp4_core", "kernel/drivers/input/touchscreen/cyttsp4_core.ko");
 pub const CYTTSP4_MT_B: Module = stock!("cyttsp4_mt_b", "kernel/drivers/input/touchscreen/cyttsp4_mt_b.ko");
 
-// The Kindle basic 10th generation's touchscreen. On Amazon's kernel, their initramfs has
-// loaded the panel's driver already, with its waveform; on ours, it's read from the boot image.
+// The touchscreens on rex. On Amazon's kernel, their initramfs has loaded the panel's driver already, with its waveform; on ours, it's read from the boot image.
 pub const CYTTSP5: Module = stock!("cyttsp5", "kernel/drivers/input/touchscreen/cyttsp5.ko");
 pub const CYTTSP5_I2C: Module = stock!("cyttsp5_i2c", "kernel/drivers/input/touchscreen/cyttsp5_i2c.ko");
+/// The Paperwhite 4's, a Goodix.
+pub const GT9XX_TS: Module = stock!("gt9xx_ts", "kernel/drivers/input/touchscreen/gt9xx-ts.ko");
 // Its USB gadget, made through configfs: on Amazon's kernel, configfs, the composite framework
 // and each function are modules; ours has them built in. The ChipIdea controller is built in.
 pub const CONFIGFS: Module = amazons_only!("configfs", "kernel/fs/configfs/configfs.ko");

@@ -1,5 +1,5 @@
-//! A file from the initramfs in an Android boot image, as the Kindle basic 10th generation's
-//! kernel partition holds: read in place and never written, for Amazon's panel driver, which
+//! A file from the initramfs in an Android boot image, as a rex Kindle's kernel partition
+//! holds: read in place and never written, for Amazon's panel driver, which
 //! their source can't build and which nothing else on the device has a copy of.
 //!
 //! The boot image is a header in its first page, then the kernel, then the ramdisk, each

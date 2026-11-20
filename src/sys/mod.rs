@@ -110,7 +110,7 @@ pub fn load_module_image(image: &[u8], params: &str) -> io::Result<()> {
 /// Loads a kernel module from an image in memory with its version checks waived: its vermagic
 /// and the CRCs of the symbols it imports aren't compared with the kernel's. Only for a module
 /// that can't be built for the kernel, and whose build checks it would see the same kernel
-/// anyway: Amazon's panel driver on the Kindle basic 10th generation, whose kernel has
+/// anyway: Amazon's panel driver on rex, whose kernel has
 /// `CONFIG_MODULE_FORCE_LOAD` for it (`modules/README.md`). It being there already is fine.
 pub fn load_module_image_unchecked(image: &[u8], params: &str) -> io::Result<()> {
     /// `MODULE_INIT_IGNORE_MODVERSIONS | MODULE_INIT_IGNORE_VERMAGIC`.

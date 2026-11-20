@@ -8,11 +8,14 @@
 //!
 //! The board is recognised at the first [`get`], from the device tree: wario's kernel has none,
 //! so a kernel without a device tree is taken as the Paperwhite 3, and so is a device tree of a
-//! platform not described here.
+//! platform not described here. Every rex Kindle's device tree is compatible with
+//! `amzn,imx6sll-rex`, and the Paperwhite 4's has a node for its frontlight, a TI LM3695, which
+//! the basic 10th generation's doesn't.
 
 pub mod rex;
 pub mod wario;
 
+use std::path::Path;
 use std::sync::OnceLock;
 
 use crate::log;
@@ -41,7 +44,7 @@ impl Platform {
     /// The Kindles on it that dwindle knows.
     pub fn boards(self) -> &'static [&'static Board] {
         static WARIO: [&Board; 1] = [&wario::MUSCAT];
-        static REX: [&Board; 1] = [&rex::JAEGER];
+        static REX: [&Board; 2] = [&rex::JAEGER, &rex::MOONSHINE];
         match self {
             Platform::Wario => &WARIO,
             Platform::Rex => &REX,
@@ -267,7 +270,7 @@ pub fn get() -> &'static Board {
     static BOARD: OnceLock<&'static Board> = OnceLock::new();
     BOARD.get_or_init(|| {
         let compatible = std::fs::read("/proc/device-tree/compatible").ok();
-        let board = of(compatible.as_deref());
+        let board = of(compatible.as_deref(), |name| has_compatible(Path::new("/proc/device-tree"), name));
         if let Some(compatible) = compatible.filter(|c| board.platform == Platform::Wario && !c.is_empty()) {
             log!("board: unknown, compatible with {}; going on as a {}", names(&compatible).join(", "), board.name);
         }
@@ -275,13 +278,26 @@ pub fn get() -> &'static Board {
     })
 }
 
-/// The board with this device tree `compatible` list, or without a device tree.
-fn of(compatible: Option<&[u8]>) -> &'static Board {
+/// The board with this device tree `compatible` list, or without a device tree. `has` says
+/// whether a node in the device tree is compatible with a name.
+fn of(compatible: Option<&[u8]>, has: impl Fn(&str) -> bool) -> &'static Board {
     match compatible {
-        // The only rex Kindle known so far.
-        Some(c) if names(c).iter().any(|n| n == "amzn,imx6sll-rex") => &rex::JAEGER,
+        Some(c) if names(c).iter().any(|n| n == "amzn,imx6sll-rex") => match has("ti,lm3695") {
+            true => &rex::MOONSHINE,
+            false => &rex::JAEGER,
+        },
         _ => &wario::MUSCAT,
     }
+}
+
+/// Whether a node under `dir`, a device tree as `/proc/device-tree` has it, is compatible with
+/// `name`.
+fn has_compatible(dir: &Path, name: &str) -> bool {
+    if std::fs::read(dir.join("compatible")).is_ok_and(|c| names(&c).iter().any(|n| n == name)) {
+        return true;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    entries.flatten().any(|e| e.file_type().is_ok_and(|t| t.is_dir()) && has_compatible(&e.path(), name))
 }
 
 /// `compatible`'s names, which are each ended by a NUL.
@@ -295,13 +311,28 @@ mod tests {
 
     #[test]
     fn a_kernel_without_a_device_tree_is_the_paperwhite_3s() {
-        assert!(std::ptr::eq(of(None), &wario::MUSCAT));
+        assert!(std::ptr::eq(of(None, |_| false), &wario::MUSCAT));
     }
 
     #[test]
-    fn rex_is_the_kindle_basic_10th_generation() {
-        assert!(std::ptr::eq(of(Some(b"amzn,imx6sll-rex\0fsl,imx6sll\0")), &rex::JAEGER));
-        assert!(std::ptr::eq(of(Some(b"fsl,imx6sll-evk\0fsl,imx6sll\0")), &wario::MUSCAT));
+    fn rex_is_the_paperwhite_4_with_its_front_light_and_the_kindle_basic_10th_generation_without() {
+        let rex = b"amzn,imx6sll-rex\0fsl,imx6sll\0";
+        assert!(std::ptr::eq(of(Some(rex), |_| false), &rex::JAEGER));
+        assert!(std::ptr::eq(of(Some(rex), |n| n == "ti,lm3695"), &rex::MOONSHINE));
+        assert!(std::ptr::eq(of(Some(b"fsl,imx6sll-evk\0fsl,imx6sll\0"), |_| true), &wario::MUSCAT));
+    }
+
+    #[test]
+    fn a_compatible_node_is_found_anywhere_in_the_device_tree() {
+        let root = std::env::temp_dir().join(format!("dwindle-board-{}", std::process::id()));
+        let light = root.join("soc/aips-bus@02100000/i2c@021a0000/lm3695@63");
+        std::fs::create_dir_all(&light).unwrap();
+        std::fs::write(root.join("compatible"), b"amzn,imx6sll-rex\0fsl,imx6sll\0").unwrap();
+        std::fs::write(light.join("compatible"), b"ti,lm3695\0").unwrap();
+        assert!(has_compatible(&root, "ti,lm3695"));
+        assert!(has_compatible(&root, "fsl,imx6sll"));
+        assert!(!has_compatible(&root, "tps61160-backlight"));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

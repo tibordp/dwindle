@@ -1,0 +1,215 @@
+What the Paperwhite 4's panel driver imports beyond the Kindle basic 10th generation's, as the
+Paperwhite 4's own kernel has it: Amazon's source for firmware 5.18.1.1.1 leaves each out.
+
+- idme reads the board's hwid, as it does vcom, and exports it: 5 when the device tree has none.
+- The frontlight remembers the level last set through /dev/frontlight, the user's, which
+  get_ui_brightness() gives, and frontlight_set_brightness() sets a level as the ioctl does.
+  The panel driver lowers the light around some updates with them, and only once a level's been
+  set through the device; dwindle sets it through sysfs. Unlike the Paperwhite 4's,
+  frontlight_set_brightness() checks there's a backlight.
+- do_pixel_line(), the panel driver's NEON measure of a line, is the Paperwhite 4's routine,
+  the same 39 instructions.
+
+--- a/drivers/misc/frontlight.c
++++ b/drivers/misc/frontlight.c
+@@ -13,8 +13,46 @@
+ 
+ static DEFINE_MUTEX(core_lock);
+ struct backlight_device *backlight_device;
++/* The level last set through the device below, the user's: -1 until there's been one. */
++static int ui_brightness = -1;
+ static struct miscdevice frontlight_misc_device;
+ 
++/* The level the user chose, or 0 if none has been set through the device. */
++int get_ui_brightness(void)
++{
++	return ui_brightness == -1 ? 0 : ui_brightness;
++}
++EXPORT_SYMBOL(get_ui_brightness);
++
++/*
++ * Sets the level, as the device's ioctl does, and remembers it as the user's if ui is set. The
++ * Paperwhite 4's panel driver lowers and restores the light with it, and only once the user has
++ * set a level through the device.
++ */
++int frontlight_set_brightness(int brightness, int ui)
++{
++	int ret = -EINVAL;
++
++	if (unlikely(!backlight_device))
++		return -ENODEV;
++	mutex_lock(&backlight_device->ops_lock);
++	if (backlight_device->ops) {
++		if (brightness > backlight_device->props.max_brightness) {
++			dev_err(frontlight_misc_device.this_device, "brightness larger than max: %u\n", brightness);
++		} else {
++			dev_dbg(frontlight_misc_device.this_device, "set brightness to %u\n", brightness);
++			backlight_device->props.brightness = brightness;
++			backlight_update_status(backlight_device);
++			if (ui)
++				ui_brightness = backlight_device->props.brightness;
++			ret = 0;
++		}
++	}
++	mutex_unlock(&backlight_device->ops_lock);
++	return ret;
++}
++EXPORT_SYMBOL(frontlight_set_brightness);
++
+ static long frontlight_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+ {
+ 	int __user *argp = (int __user *)arg;
+@@ -29,21 +67,8 @@
+ 		case FL_IOCTL_SET_INTENSITY:
+ 			if (get_user(brightness, argp))
+ 				ret = -EFAULT;
+-			else {
+-				mutex_lock(&backlight_device->ops_lock);
+-				if (backlight_device->ops) {
+-					if (brightness > backlight_device->props.max_brightness) {
+-						dev_err(frontlight_misc_device.this_device, "brightness larger than max: %u\n", brightness);
+-						ret = -EINVAL;
+-					} else {
+-						dev_dbg(frontlight_misc_device.this_device, "set brightness to %u\n", brightness);
+-						backlight_device->props.brightness = brightness;
+-						backlight_update_status(backlight_device);
+-						ret = 0;
+-					}
+-				}
+-				mutex_unlock(&backlight_device->ops_lock);
+-			}
++			else
++				ret = frontlight_set_brightness(brightness, 1);
+ 			break;
+ 		case FL_IOCTL_GET_INTENSITY:
+ 			if (put_user(backlight_device->props.brightness, argp))
+--- a/drivers/misc/idme.c
++++ b/drivers/misc/idme.c
+@@ -118,6 +118,8 @@
+ EXPORT_SYMBOL(idme_get_board_rev);
+ 
+ int idme_vcom_value;
++/* The board's hardware revision, which the Paperwhite 4's panel driver reads. */
++int idme_hwid_value;
+ int idme_productid2_value;
+ 
+ #define OPTEE_DYNAMIC_IDME
+@@ -139,6 +141,7 @@
+ 	bool access_restrict = false;
+ 
+ 	idme_vcom_value = S32_MIN;
++	idme_hwid_value = 5;
+ 	idme_productid2_value = 0;
+ 
+ 	root = of_find_node_by_path("/idme");
+@@ -216,6 +219,14 @@
+ 					pr_err("%s: can't read vcom err=%d\n",__func__,ret);
+ 			}
+ 
++			if ((strncmp(child->name,"hwid",4) == 0) && pp_value->value) {
++				ret = kstrtoint((char*)pp_value->value, 10, &idme_hwid_value);
++				if ( ret == 0)
++					pr_info("%s: hwid = %d\n",__func__, idme_hwid_value);
++				else
++					pr_err("%s: can't read hwid err=%d\n",__func__,ret);
++			}
++
+ 			if ((strncmp(child->name,"productid2",10) == 0) && pp_value->value) {
+ 				pr_debug("%s: %s %d\n",__func__, (char*) pp_value->value, pp_value->length);
+ 				ret = kstrtoint((char*)pp_value->value, 10, &idme_productid2_value);
+@@ -279,6 +290,7 @@
+ 	return 0;
+ }
+ EXPORT_SYMBOL(idme_vcom_value);
++EXPORT_SYMBOL(idme_hwid_value);
+ EXPORT_SYMBOL(idme_productid2_value);
+ #ifdef OPTEE_DYNAMIC_IDME
+ EXPORT_SYMBOL(idme_bootmode_value);
+--- a/drivers/video/fbdev/mxc/Makefile
++++ b/drivers/video/fbdev/mxc/Makefile
+@@ -12,3 +12,4 @@
+ obj-$(CONFIG_FB_MXS_SII902X) += mxsfb_sii902x.o
+ obj-$(CONFIG_FB_MXC_DCIC) += mxc_dcic.o
+ obj-$(CONFIG_HANNSTAR_CABC) += hannstar_cabc.o
++obj-$(CONFIG_KERNEL_MODE_NEON) += mxc_epdc_v2_pixel_line.o mxc_epdc_v2_pixel_line_ksyms.o
+--- a/drivers/video/fbdev/mxc/mxc_epdc_v2_pixel_line.S
++++ b/drivers/video/fbdev/mxc/mxc_epdc_v2_pixel_line.S
+@@ -0,0 +1,59 @@
++/*
++ * do_pixel_line, which the Paperwhite 4's panel driver calls on each line of an update, between
++ * kernel_neon_begin() and kernel_neon_end(), and which Amazon's source for firmware 5.18.1.1.1
++ * leaves out. This is the routine in that Kindle's own kernel, instruction for instruction.
++ *
++ * void do_pixel_line(void *pixel_start, uint32_t *strength, uint32_t *transition, uint32_t width)
++ *
++ * The line is pairs of bytes, 32 bytes at a time, until at least width - 32 bytes have been
++ * read: none at all if width is 32. For each pair it takes the difference of the two. The sum of
++ * the differences is added to *strength, and the number of pairs that differ by more than 15 is
++ * stored in *transition. Both are counted in NEON lanes first, which wrap, as in Amazon's: the
++ * sums in eight 16-bit lanes, the counts in sixteen 8-bit lanes.
++ */
++#include <linux/linkage.h>
++
++	.text
++	.fpu	neon
++
++ENTRY(do_pixel_line)
++	subs	r3, r3, #32
++	vmov.i8	q12, #15
++	push	{lr}
++	vmov.i8	q13, #1
++	sub	sp, sp, #36
++	vmov.i32	q10, #0			@ the counts
++	vmov.i32	q11, #0			@ the sums
++	beq	2f
++	mov	ip, r0
++1:	vld2.8	{d16-d19}, [ip]			@ the pairs' first bytes in q8, second in q9
++	add	ip, ip, #32
++	rsb	lr, r0, ip
++	vabd.u8	q8, q8, q9
++	cmp	lr, r3
++	vcgt.u8	q9, q8, q12
++	vpadal.u8	q11, q8
++	vand	q8, q9, q13
++	vadd.i8	q10, q10, q8
++	bcc	1b
++2:	vpaddl.u16	q11, q11
++	vpaddl.u8	q10, q10
++	vpaddl.u32	q8, q11
++	vpaddl.u16	q10, q10
++	vstr	d16, [sp, #16]
++	vstr	d17, [sp, #24]
++	vpaddl.u32	q8, q10
++	ldr	r3, [sp, #16]
++	ldr	r0, [sp, #24]
++	vst1.64	{d16-d17}, [sp :64]
++	add	r0, r3, r0
++	ldr	ip, [sp, #8]
++	ldr	r3, [sp]
++	add	r3, r3, ip
++	str	r3, [r2]
++	ldr	r3, [r1]
++	add	r3, r3, r0
++	str	r3, [r1]
++	add	sp, sp, #36
++	pop	{pc}
++ENDPROC(do_pixel_line)
+--- a/drivers/video/fbdev/mxc/mxc_epdc_v2_pixel_line_ksyms.c
++++ b/drivers/video/fbdev/mxc/mxc_epdc_v2_pixel_line_ksyms.c
+@@ -0,0 +1,8 @@
++/*
++ * The NEON routine in mxc_epdc_v2_pixel_line.S, for the Paperwhite 4's panel driver, a module.
++ */
++#include <linux/export.h>
++#include <linux/types.h>
++
++extern void do_pixel_line(void *pixel_start, uint32_t *strength, uint32_t *transition, uint32_t width);
++EXPORT_SYMBOL(do_pixel_line);
+--- a/include/linux/frontlight.h
++++ b/include/linux/frontlight.h
+@@ -15,3 +15,5 @@
+ #endif
+ 
+ extern int frontlight_register(struct backlight_device *device);
++extern int get_ui_brightness(void);
++extern int frontlight_set_brightness(int brightness, int ui);

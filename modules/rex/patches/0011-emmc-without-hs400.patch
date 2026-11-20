@@ -1,0 +1,24 @@
+The eMMC no faster than HS200.
+
+With Falcon off, the SD/MMC driver takes the eMMC, as the i.MX7D's uSDHC, which offers HS400.
+The Paperwhite 4's eMMC (Hynix H8G4a2) takes it, and then every transfer timed out (-110) until
+the root couldn't be mounted. HS400 samples data on the card's strobe line, with a delay the
+board's tree doesn't give. The basic 10th generation's eMMC came up in HS200 every time and
+works, so the driver offers no more than that.
+
+--- a/drivers/mmc/host/sdhci-esdhc-imx.c
++++ b/drivers/mmc/host/sdhci-esdhc-imx.c
+@@ -348,8 +348,11 @@
+ 					| SDHCI_USE_SDR50_TUNING
+ 					| (SDHCI_TUNING_MODE_3 << SDHCI_RETUNING_MODE_SHIFT);
+ 
+-			if (imx_data->socdata->flags & ESDHC_FLAG_HS400)
+-				val |= SDHCI_SUPPORT_HS400;
++			/*
++			 * Not HS400: the rex Kindles' tree has no strobe DLL delay for it, and the
++			 * Paperwhite 4's eMMC, which takes HS400, then fails every transfer. HS200,
++			 * which the basic 10th generation's eMMC takes, works.
++			 */
+ 		}
+ 	}
+ 
