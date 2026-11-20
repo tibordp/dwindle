@@ -24,7 +24,7 @@ is a field of [`board::Board`](../src/board/mod.rs), so the code above it is the
 |---|---|---|---|
 | SoC | i.MX6 SoloLite: one Cortex-A9, 396 to 996 MHz | i.MX6SLL: one Cortex-A9, up to 996 MHz | the same |
 | RAM | 512 MiB | 512 MiB | 512 MiB |
-| Panel | 1072×1448, 300 ppi, behind an EPDC | 600×800, 167 ppi, behind the same EPDC family; the toolkit lays out at 1072 wide and scales ([ui.md](ui.md)) | 1072×1448, 300 ppi, as the Kindle basic 10th generation's |
+| Panel | 1072×1448, 300 ppi, behind an EPDC | 600×800, 167 ppi, behind the same EPDC family; the toolkit lays out at 1072 wide and scales ([ui.md](ui.md)) | 1072×1448, 300 ppi, as the Paperwhite 3's, behind the Kindle basic 10th generation's EPDC |
 | Touch | Cypress TrueTouch Gen4, protocol B | Cypress Gen5 (Parade), protocol A | Goodix GT9xx, protocol B |
 | Frontlight | the PMIC's | TI TPS61160 | TI LM3695 |
 | PMIC | MAX77696: battery, charger, RTC, lights | ROHM BD71827: battery, charger, RTC; the lights are LED classes | the same |

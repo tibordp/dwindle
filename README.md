@@ -47,8 +47,9 @@ Other Kindles, the 3G models' modem, and other firmware versions aren't supporte
   a library by artist, album and song from the tags, a queue with shuffle and repeat, covers,
   and playlists. Most apps run in processes of their own and make their requests of the system
   through a typed API.
-- **Bluetooth:** on the Kindle basic 10th generation and the Paperwhite 4, pairing and sound to headphones or a
-  speaker (A2DP, with an SBC encoder of dwindle's own), for one app at a time.
+- **Bluetooth:** on the Kindle basic 10th generation and the Paperwhite 4, pairing and sound
+  to headphones or a speaker (A2DP, with an SBC encoder of dwindle's own), for one app at a
+  time.
 - **Power:** one controller decides when to dim, when to sleep and when Wi-Fi saves power,
   from the needs services and apps declare. Timers can wake the system from suspend.
 - **Settings:** kept in one file, checked against a schema.
