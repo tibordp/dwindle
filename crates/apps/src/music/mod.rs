@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dwindle_api::changes::Change;
+use dwindle_api::power::{self, Hold};
 use dwindle_api::sound::{self, Output, Status};
 use dwindle_api::system::{self, Request};
 use dwindle_api::store;
@@ -108,6 +109,13 @@ struct State {
     repeat: Repeat,
     playing: Option<Playing>,
     paused: bool,
+    /// A track's being opened to play, for this turn: from [`Music::start`] until it's
+    /// [`Msg::Started`].
+    starting: bool,
+    /// While a track plays and isn't paused, from the moment it's asked for, through the
+    /// opening of each next one: the system runs on through the power button, which locks the
+    /// screen instead of sleeping.
+    running: Option<Hold>,
     /// Something to say under the title: why playing stopped.
     note: Option<String>,
     /// Counts tracks started, so that word of an old one's end can be told apart.
@@ -138,6 +146,8 @@ impl Default for State {
             repeat: Repeat::Off,
             playing: None,
             paused: false,
+            starting: false,
+            running: None,
             note: None,
             turn: 0,
             unavailable: None,
@@ -323,6 +333,7 @@ impl Music {
         };
         state.turn += 1;
         state.at = Some(at);
+        state.starting = true;
         let was_paused = std::mem::take(&mut state.paused);
         state.note = None;
         let previous = state.playing.take();
@@ -437,6 +448,21 @@ impl Component for Music {
     }
 
     fn update(&self, state: &mut State, msg: Msg) -> Update<Msg, Request> {
+        let update = self.handle(state, msg);
+        let playing = (state.playing.is_some() || state.starting) && !state.paused;
+        if playing != state.running.is_some() {
+            state.running = playing.then(|| power::hold("music").keep_running());
+        }
+        update
+    }
+
+    fn view(&self, state: &State) -> Element {
+        self.screen(state)
+    }
+}
+
+impl Music {
+    fn handle(&self, state: &mut State, msg: Msg) -> Update<Msg, Request> {
         match msg {
             Msg::Loaded(result) => {
                 match result {
@@ -500,24 +526,27 @@ impl Component for Music {
                 }
                 state.queue.extend(track);
             }
-            Msg::Started(turn, result) if turn == state.turn => match result {
-                Ok((output, rate, stop, finished, base, from, done)) => {
-                    state.playing = Some(Playing { output, rate, stop, finished, base, from });
-                    let ended = Task::future(async move {
-                        let ended = done.lock().unwrap_or_else(|e| e.into_inner()).take();
-                        let ending = match ended {
-                            Some(ended) => ended.await.unwrap_or(Ending::Stopped),
-                            None => Ending::Stopped,
-                        };
-                        Msg::Ended(turn, ending)
-                    });
-                    return Update::task(Task::batch([ended, Music::tick(state), look_for_cover(state)]));
+            Msg::Started(turn, result) if turn == state.turn => {
+                state.starting = false;
+                match result {
+                    Ok((output, rate, stop, finished, base, from, done)) => {
+                        state.playing = Some(Playing { output, rate, stop, finished, base, from });
+                        let ended = Task::future(async move {
+                            let ended = done.lock().unwrap_or_else(|e| e.into_inner()).take();
+                            let ending = match ended {
+                                Some(ended) => ended.await.unwrap_or(Ending::Stopped),
+                                None => Ending::Stopped,
+                            };
+                            Msg::Ended(turn, ending)
+                        });
+                        return Update::task(Task::batch([ended, Music::tick(state), look_for_cover(state)]));
+                    }
+                    Err(e) => {
+                        state.at = None;
+                        state.note = Some(e);
+                    }
                 }
-                Err(e) => {
-                    state.at = None;
-                    state.note = Some(e);
-                }
-            },
+            }
             Msg::Started(..) => {}
             Msg::Ended(turn, ending) if turn == state.turn => match ending {
                 Ending::Done => {
@@ -545,6 +574,10 @@ impl Component for Music {
                     state.note = Some("The headphones went away.".into());
                 }
                 Ending::Failed(e) => {
+                    // Nothing plays on: left set, the player would keep Music's hold, and the
+                    // system running, for good.
+                    state.playing = None;
+                    state.paused = false;
                     let title = state.current().map(|t| t.title.clone());
                     state.note = Some(match title {
                         Some(title) => format!("{title}: {e}"),
@@ -696,7 +729,7 @@ impl Component for Music {
         Update::none()
     }
 
-    fn view(&self, state: &State) -> Element {
+    fn screen(&self, state: &State) -> Element {
         let view = state.stack.last().cloned().unwrap_or(View::Library);
         let Some(index) = state.index.clone().filter(|_| state.store) else {
             let words = if state.store { "Looking for music…".to_owned() } else { "A computer is using the user store over USB. Eject the drive on the computer to play music.".to_owned() };

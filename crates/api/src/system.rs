@@ -23,6 +23,8 @@ pub enum Request {
     Open(&'static str),
     PowerMenu,
     CancelPower,
+    /// Lock the screen, with the system running on.
+    Lock,
     /// Arm, and reboot into dwindle.
     Reboot,
     /// Arm, and turn off: the next boot, by the power button, is dwindle's.

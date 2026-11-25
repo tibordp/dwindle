@@ -65,6 +65,7 @@ commands:
                       goes in: networking, the user store as a drive, this shell
                       on a serial port, or charging only. Changing it ends a
                       session over USB
+  lock                lock the screen, with the Dwindle running on
   suspend [SECS]      sleep until the power button, or SECS seconds
                       (USB goes down while asleep; this session ends)
   power               holds keeping the system awake, timers, idle timeouts
@@ -265,7 +266,7 @@ const COMMANDS: &[&str] = &[
     "kexec",
     #[cfg(feature = "apps")]
     "kiosk",
-    "light", "log", "ls", "power",
+    "light", "lock", "log", "ls", "power",
     "poweroff", "ps", "reboot",
     #[cfg(not(feature = "persistence"))]
     "recovery", "rmmod", "screen", "services", "settings", 
@@ -577,6 +578,10 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
         "cpu" => cpu(args.first().copied()),
         "power" => Ok(power_command(&args)),
         "settings" => Ok(settings_command(&args)),
+        "lock" => {
+            power::lock();
+            Ok(Output::ok("locked; press the power button to unlock\n".into()))
+        }
         // Said now, rather than saying it's going to and then not.
         "suspend" if let Err(e) = power::may_sleep().await => Ok(Output::err(format!("suspend: {e}\n"))),
         "suspend" => match args.first().map(|s| s.parse::<u64>()) {
@@ -739,7 +744,12 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
         #[cfg(feature = "persistence")]
         "clean" => match args.as_slice() {
             [] => blocking(|| super::clean::run(false)).await.map(Output::ok),
-            ["--delete"] => blocking(|| super::clean::run(true)).await.map(Output::ok),
+            ["--delete"] => blocking(|| {
+                let _running = power::hold("clean").keep_running();
+                super::clean::run(true)
+            })
+            .await
+            .map(Output::ok),
             _ => Ok(Output::err("usage: clean [--delete]\n".into())),
         },
         #[cfg(feature = "persistence")]
@@ -822,7 +832,12 @@ pub async fn run(line: &str, stdin: &[u8]) -> Output {
                 Some(slot) => sys::slot_path(slot),
                 None => sys::slot_path(sys::MAIN_SLOT),
             };
-            blocking(move || Ok(install(&target, &image))).await
+            blocking(move || {
+                // A slot half written would be worse than none: the button waits for it.
+                let _running = power::hold("install").keep_running();
+                Ok(install(&target, &image))
+            })
+            .await
         }
         "arm" => {
             let slot = args.first().copied().unwrap_or(sys::MAIN_SLOT).to_owned();

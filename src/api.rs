@@ -166,7 +166,7 @@ impl Connection {
             }
             (api_power::NAME, api_power::HOLD) => {
                 let (handle, name, needs): (HandleId, String, Needs) = args(bytes)?;
-                let mut hold = power::hold(self.named(&name));
+                let mut hold = power::hold_for(self.name, self.named(&name));
                 hold.set(needs);
                 lock(&self.handles).insert(handle, Box::new(hold));
                 Outcome::Now(answer(&()))

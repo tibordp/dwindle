@@ -127,11 +127,12 @@ struct Shared {
 struct Input {
     touch: fn(Phase, i32, i32),
     key: fn(KeyEvent),
-    /// Keeps the system up while someone's there, as a session over SSH does.
+    /// Keeps the screen unlocked and the system up while someone's using the screen from
+    /// here: locked, the screen would keep them out, as only the power button unlocks it.
     awake: fn() -> Option<Hold>,
 }
 
-static ON_THE_SCREEN: Input = Input { touch: ui::remote_touch, key: ui::remote_key, awake: || Some(power::hold("vnc").awake().low_latency()) };
+static ON_THE_SCREEN: Input = Input { touch: ui::remote_touch, key: ui::remote_key, awake: || Some(power::hold("vnc").screen().low_latency()) };
 
 fn bad(why: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why.into())

@@ -88,7 +88,7 @@ impl Timeout {
     fn title(self) -> &'static str {
         match self {
             Timeout::Dim => "Dim the light after",
-            Timeout::Sleep => "Sleep after",
+            Timeout::Sleep => "Lock and sleep after",
             Timeout::UsbSleep => "Sleep on USB power after",
         }
     }
@@ -188,6 +188,7 @@ enum Page {
     Network(String),
     Power,
     ChooseTimeout(Timeout),
+    ChooseButton,
     Time,
     #[cfg(feature = "timezones")]
     Regions,
@@ -339,6 +340,7 @@ enum Msg {
     Dismiss,
     Light(u32),
     SetTimeout(Timeout, Option<u64>),
+    SetButton(crate::power::ButtonPress),
     #[cfg(feature = "timezones")]
     SetZone(String),
     Save(Field),
@@ -584,6 +586,10 @@ impl Component for Settings {
                 settings::set(which.key(), seconds.map(Duration::from_secs));
                 s.stack.pop();
             }
+            Msg::SetButton(press) => {
+                settings::set(&keys::BUTTON, press);
+                s.stack.pop();
+            }
             #[cfg(feature = "timezones")]
             Msg::SetZone(name) => {
                 if let Err(e) = settings::write(|tx| tx.set_text(keys::TIME_ZONE.path, &name)) {
@@ -745,6 +751,7 @@ impl Component for Settings {
             Page::Network(ssid) => (ssid.clone(), network_page(ssid)),
             Page::Power => ("Display & power".to_owned(), power_page()),
             Page::ChooseTimeout(which) => (which.title().to_owned(), timeout_page(*which)),
+            Page::ChooseButton => ("Power button".to_owned(), button_page()),
             Page::Time => ("Time".to_owned(), time_page()),
             #[cfg(feature = "timezones")]
             Page::Regions => ("Time zone".to_owned(), regions_page()),
@@ -1340,8 +1347,28 @@ fn power_page() -> Element<Msg> {
     let mut items = vec![timeout(Timeout::Dim)];
     if cfg!(feature = "sleep") {
         items.extend([timeout(Timeout::Sleep), timeout(Timeout::UsbSleep)]);
+        let button = describe_button(settings::get(&keys::BUTTON));
+        items.push(list_item("Power button").icon(Icon::Lock).detail(button.to_owned()).on_press(Msg::Open(Page::ChooseButton)).into());
     }
     column([text("Brightness").into(), slider(step, LIGHT_STEPS).on_change(Msg::Light).into(), expand(rows(items)).into()]).spacing(theme::SPACE_M).into()
+}
+
+/// What a press of the power button does, said as the choice is.
+fn describe_button(press: crate::power::ButtonPress) -> &'static str {
+    match press {
+        crate::power::ButtonPress::Sleep => "Lock and sleep",
+        crate::power::ButtonPress::Lock => "Lock the screen",
+    }
+}
+
+fn button_page() -> Element<Msg> {
+    use crate::power::ButtonPress;
+    let now = settings::get(&keys::BUTTON);
+    rows([ButtonPress::Sleep, ButtonPress::Lock].into_iter().map(|press| {
+        let label = describe_button(press);
+        let item = list_item(if press == now { format!("{label} (now)") } else { label.to_owned() });
+        item.on_press(Msg::SetButton(press)).into()
+    }))
 }
 
 fn timeout_page(which: Timeout) -> Element<Msg> {

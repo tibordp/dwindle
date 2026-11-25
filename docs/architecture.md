@@ -344,19 +344,43 @@ oneshot for the answer.
 The rule is that exactly one thread decides. Everything else states its needs.
 
 ```
- holds, timers, touches, button, settings ──► Controller ──► Core::plan(now) ──► Plan
-                                                 ▲                                │
-                                                 └── loops, sleeping until plan.next
+ holds, timers, touches, button, front app, settings ──► Controller ──► Core::plan(now) ──► Plan
+                                                            ▲                                │
+                                                            └── loops, sleeping until plan.next
  Plan: light level · low latency · fast CPU · suspend now, with this alarm · when to look again
+ Core: in use (Full) · locked (Locked) · quietly awake for a timer (Dark)
 ```
 
-- **A hold** says `awake`, `light`, `low_latency` or `critical`, for as long as the value
-  lives. `at_most` is a backstop for one that could leak, and `no_limit` takes a limit off
-  again. SSH holds the system awake per connection, VNC holds it awake with low latency per
-  client, and a print job holds it up to a limit. In a quiet wake none of these count: only
-  a timer's `Wake` and a critical hold keep it up, as a press of the button or `suspend`
-  would let go of the rest, and a session whose link went with the sleep would otherwise
-  keep every quiet wake up.
+Awake, the system steps down as it's left alone: the light dims, then the screen locks, then
+the system sleeps. Locked, the light's off, the screen shows the lock screen and takes no
+touches, and everything else runs on: only the power button brings the screen back. Every way
+into a sleep goes through the lock, if only for a moment.
+
+| | Stops | Of an app's, counts |
+|---|---|---|
+| `light` | dimming, the idle lock, the idle sleep | only while it's in front |
+| `screen` | the idle lock, the idle sleep | only while it's in front |
+| `awake` | the idle sleep | only while it's in front |
+| `keep_running` | every sleep: the button locks instead, and the system sleeps once it's let go | wherever it is |
+| `low_latency`, `fast_cpu` | nothing: Wi-Fi power saving off, the CPU fast | wherever it is |
+
+- **A hold** asks for some of these for as long as the value lives. `at_most` is a backstop
+  for one that could leak, and `no_limit` takes a limit off again. An app's are taken through
+  the API, for it, and the controller is told which app is in front: an app out of sight
+  doesn't keep the light on or the system up for the screen. SSH holds the system `awake` per
+  connection, with `low_latency` while someone types. VNC holds the `screen` with
+  `low_latency` per client, as a locked screen would keep its user out. A print job holds it
+  `awake` up to a limit. `install`, `clean --delete`, the chroot jobs and Files' copying keep
+  it running while they write, and Music while a track plays; the sound output keeps the CPU
+  fast while it streams. In a quiet wake none of `awake`, `screen` or `light` count: only a
+  timer's `Wake` and `keep_running` keep it up, as a session whose link went with the sleep
+  would otherwise keep every quiet wake up.
+- **The power button** locks the screen. With `/power/button` at `sleep`, as it is by
+  default, it sleeps the system too, at once, despite `awake`, `screen` and `light`, or as soon
+  as nothing keeps it running. At `lock`, the system runs on, and sleeps once left alone as
+  long as `/power/sleep` says, counted from the lock. Pressed while locked or asleep, it brings
+  the screen back, and calls off a sleep that was waiting. The power menu's Lock screen and the
+  shell's `lock` lock it too.
 - **A timer** runs on `CLOCK_BOOTTIME`, so suspended time counts, and setting the clock
   doesn't disturb it. A lazy one fires at the next wake. A waking one sets the RTC, with
   `within(slack)` letting several share a wake. It hands its owner a `Wake`, a hold already
@@ -369,8 +393,17 @@ The rule is that exactly one thread decides. Everything else states its needs.
   suspending: getting ready takes a second or more, and a hold taken, a timer set, the
   button pressed again or a touch in that time is acted on rather than slept through. If
   the sleep's off, everything put away for it comes back.
-- **Asking to sleep is answered**: `power::sleep` and `may_sleep` say why not, a critical
-  hold or a build that doesn't sleep, and the shell's `suspend` then says the same.
+- **Asking to sleep is answered**: `power::sleep` and `may_sleep` say why not, something
+  that keeps the system running or a build that doesn't sleep, and the shell's `suspend` then
+  says the same.
+- **The screen is told it's locked** only when the system stays up locked: a lock that's the
+  way into a sleep at once leaves the sleep screen to the sleep's steps. It's told it's
+  unlocked before the wake steps, so either way the panel changes once. The app in front is
+  told it's covered while the screen's locked. An app that paints its own picture for a sleep
+  (`Asleep::Repaint`) is told `Phase::Sleeping` for the lock too, and its picture is what the
+  lock shows, through a sleep from the lock as well; it can keep that picture current with
+  `show_asleep`. For any other, the lock screen shows: the sleep screen with a lock in place of
+  the moon, and nothing on it that could go out of date.
 - **A step** runs before a user-visible sleep and after the full wake that follows, each on
   its own thread with a 10 s limit. There are four, set by `on_sleep` in the table: the
   USB port, Wi-Fi, the battery's history and the screen. They sleep from the last in the
@@ -380,13 +413,15 @@ The rule is that exactly one thread decides. Everything else states its needs.
   generation's `bcmdhd`) and with Wi-Fi on. It leaves the network and unloads the driver
   before each suspend, and the radio starts afresh after, so quiet wakes reconnect as they
   do on the Paperwhite 3, whose driver keeps its interface and reconnects by itself.
-- **The policy**: by default the light dims to a quarter after 5 minutes idle and the system
-  sleeps after 10, or never while on USB power, as sleeping drops the link. `/power/*` sets these.
+- **The policy**: by default the light dims to a quarter after 5 minutes idle, and the screen
+  locks and the system sleeps after 10. On USB power the screen still locks then, but the
+  system doesn't sleep, as sleeping drops the link. `/power/*` sets these, and what the power
+  button does.
 
 ### A sleep and two kinds of wake
 
 ```
- idle long enough, or the button, nothing critical held
+ idle long enough, or the button, nothing kept running
    │
    ├─ steps sleep:  screen: Phase::Sleeping to the app in front
    │                         Asleep::Repaint → up to 500 ms to paint the sleeping picture
@@ -407,7 +442,7 @@ The rule is that exactly one thread decides. Everything else states its needs.
    └─ the alarm ── quiet wake (Awake::Dark): no wake steps, the light stays off, the panel held
                      due timers fire, lazy ones too, each waking one with its hold
                      an app can get something on the panel with system::show_asleep
-                     back to sleep once nothing but a timer's wake or a critical hold
+                     back to sleep once nothing but a timer's wake or keep_running
                      holds it, at least 1 s after waking;
                      a wake's own hold lets go after a minute unless its timer says otherwise
                      the power button turns this into a full wake
@@ -415,7 +450,7 @@ The rule is that exactly one thread decides. Everything else states its needs.
 
 The `wakeup_count` handshake stops an event arriving just before suspend being slept
 through: writing the count back fails, and it tries again in 5 s, with the screen
-left as it is for the sleep unless someone turns up or takes a hold meanwhile, which
+left as it is for the sleep unless the button's pressed or a hold taken meanwhile, which
 calls it off. Reading the count waits for as long as a wakeup event is in progress, so
 it's read on a thread of its own and given 2 s.
 

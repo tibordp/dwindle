@@ -60,6 +60,7 @@ info-circle
 key
 layout-grid
 list-numbers
+lock
 microphone-2
 minus
 moon

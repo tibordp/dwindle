@@ -62,7 +62,7 @@ pub fn shell() -> Shell {
         App { name: "files", label: "Files", icon: Icon::Folder, root: Box::new(files::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: false, process: true, exports: &[], imports: &[changes::NAME, clock::NAME, open::NAME, power::NAME, store::NAME] },
         // Music needs the sound output, which is Bluetooth's: on a board without it, it goes below.
         #[cfg(all(feature = "apps", feature = "bluetooth"))]
-        App { name: "music", label: "Music", icon: Icon::Music, root: Box::new(music::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: true, exports: &[], imports: &[changes::NAME, dwindle_api::sound::NAME, store::NAME] },
+        App { name: "music", label: "Music", icon: Icon::Music, root: Box::new(music::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: true, exports: &[], imports: &[changes::NAME, power::NAME, dwindle_api::sound::NAME, store::NAME] },
         #[cfg(feature = "apps")]
         App { name: crate::print::APP, label: "Paper", icon: Icon::Printer, root: Box::new(paper::root), asleep: Asleep::Repaint, hidden: Hidden::Stop, landscape: false, process: true, exports: &[], imports: &[changes::NAME, clock::NAME, power::NAME, print::NAME, store::NAME, system::NAME] },
         #[cfg(feature = "apps")]

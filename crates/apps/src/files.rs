@@ -225,11 +225,12 @@ enum Msg {
     OpenSettings,
 }
 
-/// Does this away from the screen, holding it awake, and says how it went.
+/// Does this away from the screen, keeping the system running through it, and says how it
+/// went.
 fn job<T: Send + 'static>(work: impl FnOnce() -> io::Result<T> + Send + 'static, done: impl FnOnce(Result<T, String>) -> Msg + Send + 'static) -> Task<Msg> {
     Task::future(async move {
         let result = tokio::task::spawn_blocking(move || {
-            let _awake = power::hold("files").awake();
+            let _running = power::hold("files").keep_running();
             work()
         })
         .await;

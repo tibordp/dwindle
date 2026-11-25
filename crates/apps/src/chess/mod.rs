@@ -195,8 +195,12 @@ struct State {
     /// Counts the times the game or the network screen changed, so that results on their way
     /// for an older one are thrown away.
     generation: u64,
-    /// Keeps the system up while the Dwindle thinks.
-    thinking: Option<Hold>,
+    /// The Dwindle's move asked for and not yet made, by the number it was asked under, with
+    /// what keeps the system up while it thinks. A move that comes for any other is thrown
+    /// away, and anything that changes the game lets go of this.
+    thinking: Option<(u64, Hold)>,
+    /// Counts the times the Dwindle's been asked for a move.
+    asked: u64,
     lobby: Option<Lobby>,
     opponent: Option<Opponent>,
     /// This Dwindle's name, as the other one is told it.
@@ -219,6 +223,7 @@ impl Default for State {
             leaving: false,
             generation: 0,
             thinking: None,
+            asked: 0,
             lobby: None,
             opponent: None,
             hostname: String::new(),
@@ -244,6 +249,7 @@ enum Msg {
     Level(Level),
     You(Color),
     Start(Mode),
+    /// The Dwindle's move, asked for under this number.
     EngineMoved(u64, Option<Move>),
     /// Into the network screen, or out of it.
     Lobby(bool),
@@ -280,18 +286,18 @@ impl State {
         if self.mode.here(side) || self.game.outcome().is_some() {
             return Task::none();
         }
-        self.generation += 1;
-        let generation = self.generation;
         let position = self.game.position().clone();
         let keys = self.game.keys();
         let seed = clock::now_precise().as_nanos() as u64;
-        self.thinking = Some(power::hold("chess").awake());
+        self.asked += 1;
+        let asked = self.asked;
+        self.thinking = Some((asked, power::hold("chess").awake()));
         Task::future(async move {
             let started = std::time::Instant::now();
             let found = tokio::task::spawn_blocking(move || engine::best_move(&position, &keys, level, seed)).await.ok().flatten();
             // A move the moment after the player's would come before the player's had shown.
             tokio::time::sleep(SLOWEST_REPLY.saturating_sub(started.elapsed())).await;
-            Msg::EngineMoved(generation, found)
+            Msg::EngineMoved(asked, found)
         })
     }
 
@@ -349,6 +355,7 @@ impl State {
     }
 
     fn start(&mut self, mode: Mode) -> Task<Msg> {
+        self.thinking = None;
         self.mode = mode;
         self.game = Game::new();
         self.turned = matches!(mode, Mode::Engine { you: Color::Black, .. } | Mode::Network { you: Color::Black });
@@ -360,6 +367,7 @@ impl State {
 
     /// Plays the other Dwindle, over `link`, as `you`.
     fn start_network(&mut self, link: Link, name: String, you: Color) -> Task<Msg> {
+        self.thinking = None;
         self.lobby = None;
         self.generation += 1;
         self.opponent = Some(Opponent {
@@ -393,6 +401,7 @@ impl State {
     /// Lets go of the other Dwindle and of the network screen.
     fn disconnect(&mut self) -> Task<Msg> {
         self.generation += 1;
+        self.thinking = None;
         self.lobby = None;
         let link = self.opponent.take().map(|o| o.link);
         Task::future(async move {
@@ -405,6 +414,7 @@ impl State {
 
     fn open_lobby(&mut self) -> Task<Msg> {
         self.generation += 1;
+        self.thinking = None;
         self.screen = Screen::Lobby;
         if self.hostname.is_empty() {
             self.hostname = system::hostname();
@@ -554,8 +564,8 @@ impl Component for Chess {
                 Task::none()
             }
             Msg::Start(mode) => state.start(mode),
-            Msg::EngineMoved(generation, found) => {
-                if generation != state.generation {
+            Msg::EngineMoved(asked, found) => {
+                if state.thinking.as_ref().map(|(id, _)| *id) != Some(asked) {
                     return Update::none();
                 }
                 state.thinking = None;
@@ -1267,6 +1277,34 @@ mod tests {
         let _ = state.tap(e4);
         assert_eq!(state.game.moves().len(), 1);
         assert_eq!(state.selected, None);
+    }
+
+    #[tokio::test]
+    async fn the_dwindles_move_for_a_game_since_left_is_thrown_away_and_lets_go() {
+        dwindle_api::testing::install();
+        let mut state = State::default();
+        let engine = Mode::Engine { level: Level::Easy, you: Color::Black };
+        let _ = state.start(engine);
+        let asked = state.thinking.as_ref().map(|(id, _)| *id).expect("the Dwindle plays white, and thinks");
+        // A new game, the player white this time: nothing to think about, and nothing held.
+        let _ = state.start(Mode::Engine { level: Level::Easy, you: Color::White });
+        assert!(state.thinking.is_none());
+        let e4 = state.game.position().legal_moves().into_iter().find(|m| m.uci() == "e2e4").unwrap();
+        let _ = Chess.update(&mut state, Msg::EngineMoved(asked, Some(e4)));
+        assert!(state.game.moves().is_empty(), "the old game's move isn't played in the new one");
+        // Into the lobby while it thinks: the move that comes is thrown away, and nothing's held.
+        let _ = state.start(engine);
+        let asked = state.thinking.as_ref().map(|(id, _)| *id).unwrap();
+        let _ = state.open_lobby();
+        assert!(state.thinking.is_none());
+        let _ = Chess.update(&mut state, Msg::EngineMoved(asked, Some(e4)));
+        assert!(state.game.moves().is_empty());
+        // Asked and answered: played, and let go.
+        let _ = state.start(engine);
+        let asked = state.thinking.as_ref().map(|(id, _)| *id).unwrap();
+        let _ = Chess.update(&mut state, Msg::EngineMoved(asked, Some(e4)));
+        assert_eq!(state.game.moves().len(), 1);
+        assert!(state.thinking.is_none());
     }
 
     /// One side of a game between two Dwindles, the other side's end of the link left with it.

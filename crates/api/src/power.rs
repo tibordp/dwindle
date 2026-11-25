@@ -26,18 +26,29 @@ pub const AT_MOST: u16 = 3;
 /// nobody's looking at shouldn't be kept up for good by an app that's stuck.
 pub const WAKE_LIMIT: Duration = Duration::from_secs(60);
 
-/// The needs a hold puts to the controller.
+/// The needs a hold puts to the controller. Idle, the system dims the light, then locks the
+/// screen, then sleeps; the first three each stop it a step further up, and the power button
+/// sleeps it all the same. [`Needs::keep_running`] stops even the button: it locks the screen
+/// instead, and the system sleeps once that's let go.
+///
+/// An app's `awake`, `screen` and `light` count only while it's in front; the rest count
+/// wherever it is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Needs {
-    /// No sleeping when idle. The power button still works.
+    /// No sleeping when idle. The screen still locks.
     pub awake: bool,
-    /// No dimming the frontlight when idle.
+    /// No locking the screen when idle, nor sleeping: for someone using the screen from
+    /// elsewhere, over VNC. The light still dims.
+    pub screen: bool,
+    /// No dimming the frontlight when idle, locking the screen, nor sleeping.
     pub light: bool,
     /// Wi-Fi power saving off: replies in milliseconds instead of a
     /// beacon interval or two.
     pub low_latency: bool,
-    /// No sleeping at all, not even for the power button.
-    pub critical: bool,
+    /// No sleeping at all: the power button locks the screen instead, and the system sleeps
+    /// once this is let go. For what the user wants to go on while nobody's looking at the
+    /// screen, such as music playing, and only while it does.
+    pub keep_running: bool,
     /// The CPU at its top speed, which keeps the memory bus fast too: for work that has to
     /// keep up with a clock, such as a Bluetooth audio stream, which the UART can't carry at
     /// the bus's low frequency.
@@ -45,12 +56,28 @@ pub struct Needs {
 }
 
 impl Needs {
-    pub const NOTHING: Needs = Needs { awake: false, light: false, low_latency: false, critical: false, fast_cpu: false };
+    pub const NOTHING: Needs = Needs { awake: false, screen: false, light: false, low_latency: false, keep_running: false, fast_cpu: false };
     pub const AWAKE: Needs = Needs { awake: true, ..Needs::NOTHING };
+    pub const SCREEN: Needs = Needs { screen: true, ..Needs::NOTHING };
     pub const LIGHT: Needs = Needs { light: true, ..Needs::NOTHING };
     pub const LOW_LATENCY: Needs = Needs { low_latency: true, ..Needs::NOTHING };
-    pub const CRITICAL: Needs = Needs { awake: true, critical: true, ..Needs::NOTHING };
+    pub const KEEP_RUNNING: Needs = Needs { keep_running: true, ..Needs::NOTHING };
     pub const FAST_CPU: Needs = Needs { fast_cpu: true, ..Needs::NOTHING };
+
+    /// Whether this stops an idle sleep.
+    pub fn stops_idle_sleep(&self) -> bool {
+        self.awake || self.screen || self.light || self.keep_running
+    }
+
+    /// Whether this stops the screen locking when idle.
+    pub fn stops_idle_lock(&self) -> bool {
+        self.screen || self.light
+    }
+
+    /// Without what counts only while its app is in front.
+    pub fn in_the_background(self) -> Needs {
+        Needs { awake: false, screen: false, light: false, ..self }
+    }
 }
 
 impl BitOr for Needs {
@@ -59,9 +86,10 @@ impl BitOr for Needs {
     fn bitor(self, o: Needs) -> Needs {
         Needs {
             awake: self.awake || o.awake,
+            screen: self.screen || o.screen,
             light: self.light || o.light,
             low_latency: self.low_latency || o.low_latency,
-            critical: self.critical || o.critical,
+            keep_running: self.keep_running || o.keep_running,
             fast_cpu: self.fast_cpu || o.fast_cpu,
         }
     }
@@ -69,7 +97,14 @@ impl BitOr for Needs {
 
 impl std::fmt::Display for Needs {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let names = [(self.critical, "critical"), (self.awake && !self.critical, "awake"), (self.light, "light"), (self.low_latency, "low-latency"), (self.fast_cpu, "fast-cpu")];
+        let names = [
+            (self.keep_running, "keep-running"),
+            (self.awake, "awake"),
+            (self.screen, "screen"),
+            (self.light, "light"),
+            (self.low_latency, "low-latency"),
+            (self.fast_cpu, "fast-cpu"),
+        ];
         let names: Vec<&str> = names.iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect();
         f.write_str(if names.is_empty() { "nothing" } else { "" })?;
         f.write_str(&names.join(" "))
@@ -110,12 +145,13 @@ impl Hold {
         self
     }
 
-    /// No sleeping when idle.
+    /// No sleeping when idle, while the app is in front.
     pub fn awake(self) -> Hold {
         self.with(Needs::AWAKE)
     }
 
-    /// No dimming the light when idle.
+    /// No dimming the light, locking the screen or sleeping when idle, while the app is in
+    /// front.
     pub fn light(self) -> Hold {
         self.with(Needs::LIGHT)
     }
@@ -125,9 +161,10 @@ impl Hold {
         self.with(Needs::LOW_LATENCY)
     }
 
-    /// No sleeping, even when the user asks: for work that must not be cut short.
-    pub fn critical(self) -> Hold {
-        self.with(Needs::CRITICAL)
+    /// No sleeping, even for the power button, which locks the screen instead: for what the
+    /// user wants to go on while nobody's looking, such as music playing. Only while it does.
+    pub fn keep_running(self) -> Hold {
+        self.with(Needs::KEEP_RUNNING)
     }
 
     /// Released after `limit` from now even if still alive: a backstop for holds that

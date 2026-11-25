@@ -95,7 +95,7 @@ fn messages_come_out_as_they_went_in() {
 fn an_app_asks_only_for_what_is_for_apps() {
     assert_eq!(request_to_message(Request::Home), Some(FromApp::Home));
     assert_eq!(request_to_message(Request::Open("files")), Some(FromApp::Open("files".into())));
-    for request in [Request::Reboot, Request::PowerOff, Request::Recovery, Request::PowerMenu, Request::CancelPower, Request::Reopen, Request::Choose(0), Request::ChooseNone] {
+    for request in [Request::Reboot, Request::PowerOff, Request::Recovery, Request::PowerMenu, Request::CancelPower, Request::Lock, Request::Reopen, Request::Choose(0), Request::ChooseNone] {
         assert_eq!(request_to_message(request), None);
     }
 }

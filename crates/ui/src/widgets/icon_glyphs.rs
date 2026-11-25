@@ -52,6 +52,7 @@ pub const INFO_CIRCLE: char = '\u{eac5}';
 pub const KEY: char = '\u{eac7}';
 pub const LAYOUT_GRID: char = '\u{edba}';
 pub const LIST_NUMBERS: char = '\u{ef11}';
+pub const LOCK: char = '\u{eae2}';
 pub const MICROPHONE_2: char = '\u{ef2c}';
 pub const MINUS: char = '\u{eaf2}';
 pub const MOON: char = '\u{eaf8}';

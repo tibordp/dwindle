@@ -121,7 +121,7 @@ pub fn create(new: New) -> io::Result<()> {
     }
     progress(&new.name, Doing::Writing, 0, Some(new.size));
     tokio::spawn(async move {
-        let _awake = crate::power::hold("chroot create").awake();
+        let _awake = crate::power::hold("chroot create").keep_running();
         let name = new.name.clone();
         let made = make(&new).await;
         if let Err(e) = &made {
@@ -391,7 +391,7 @@ pub fn export(name: &str) -> io::Result<String> {
     progress(name, Doing::Exporting, 0, None);
     let name = name.to_owned();
     tokio::spawn(async move {
-        let _awake = crate::power::hold("chroot export").awake();
+        let _awake = crate::power::hold("chroot export").keep_running();
         let written = pack(&name, file).await;
         if let Err(e) = &written {
             log!("chroots: exporting {name}: {e}");

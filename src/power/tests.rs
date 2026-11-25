@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use super::controller::{Backend, Controller, Handle, Msg};
 use super::core::Led;
-use super::{Needs, Policy, Step};
+use super::{ButtonPress, Needs, Policy, Step};
 
 type Events = Arc<Mutex<Vec<String>>>;
 
@@ -83,6 +83,10 @@ impl Backend for Fake {
 
     fn set_led(&mut self, led: Led) {
         self.log(format!("led {led:?}"));
+    }
+
+    fn set_locked(&mut self, locked: bool) {
+        self.log(format!("locked {locked}"));
     }
 
     fn light_preference(&self) -> u32 {
@@ -162,7 +166,7 @@ impl Step for Rec {
 }
 
 fn policy(dim: Option<u64>, sleep: Option<u64>) -> Policy {
-    Policy { dim_after: dim.map(s), sleep_after: sleep.map(s), sleep_after_on_usb: None }
+    Policy { dim_after: dim.map(s), sleep_after: sleep.map(s), sleep_after_on_usb: None, button: ButtonPress::Sleep }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -236,6 +240,110 @@ async fn hold_keeps_it_awake_until_dropped() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(rig.only(&["sleep"]), Vec::<String>::new());
     drop(hold);
+    rig.expect(&["sleep"], &["sleep None"]).await;
+    rig.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn held_awake_idle_locks_the_screen_and_sleeps_once_let_go() {
+    let rig = rig(policy(None, Some(10)));
+    rig.step("screen");
+    let hold = rig.h.hold("ssh").awake();
+    rig.expect(&["locked", "light"], &["light 100", "locked true", "light 0"]).await;
+    assert_eq!(rig.secs(), 10);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(rig.only(&["sleep", "screen"]), Vec::<String>::new());
+    drop(hold);
+    // Asleep from the lock, and woken by the button an hour later: the screen hears it's
+    // unlocked before the wake steps undo the sleep's, so the panel changes once.
+    rig.expect(&["locked", "screen", "sleep"], &["locked true", "screen sleep", "sleep None", "locked false", "screen wake"]).await;
+    rig.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_button_sleeping_at_once_never_shows_the_lock_screen() {
+    let rig = rig(policy(None, None));
+    rig.step("screen");
+    rig.expect(&["light"], &["light 100"]).await;
+    rig.h.send(Msg::Button);
+    rig.expect(&["locked", "screen", "sleep"], &["screen sleep", "sleep None", "screen wake"]).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(rig.only(&["locked"]), Vec::<String>::new());
+    rig.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_button_with_something_kept_running_locks_and_sleeps_once_it_stops() {
+    let rig = rig(policy(None, None));
+    rig.step("screen");
+    let music = rig.h.hold_for("music", "music: playing").keep_running();
+    rig.h.send(Msg::Front(Some("launcher".into())));
+    rig.expect(&["light"], &["light 100"]).await;
+    rig.h.send(Msg::Button);
+    rig.expect(&["locked", "light"], &["light 100", "locked true", "light 0"]).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(rig.only(&["sleep", "screen"]), Vec::<String>::new());
+    drop(music);
+    rig.expect(&["locked", "screen", "sleep"], &["locked true", "screen sleep", "sleep None", "locked false", "screen wake"]).await;
+    rig.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_track_ending_and_the_next_starting_behind_the_lock_is_no_sleep() {
+    let rig = rig(policy(None, None));
+    rig.step("screen");
+    rig.jumps.store(false, Ordering::SeqCst);
+    let music = rig.h.hold_for("music", "music").keep_running();
+    rig.expect(&["light"], &["light 100"]).await;
+    rig.h.send(Msg::Button);
+    rig.expect(&["locked"], &["locked true"]).await;
+    // Let go of and taken again, a second apart.
+    drop(music);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    rig.ms.fetch_add(1_000, Ordering::SeqCst);
+    let music = rig.h.hold_for("music", "music").keep_running();
+    rig.h.send(Msg::Supply);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    rig.ms.fetch_add(60_000, Ordering::SeqCst);
+    rig.h.send(Msg::Supply);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(rig.only(&["screen", "sleep"]), Vec::<String>::new(), "nothing got ready for a sleep");
+    // The music ends for good: asleep a moment later.
+    drop(music);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    rig.ms.fetch_add(super::core::RUNNING_GRACE.as_millis() as u64, Ordering::SeqCst);
+    rig.h.send(Msg::Supply);
+    rig.expect(&["screen", "sleep"], &["screen sleep", "sleep None"]).await;
+    rig.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_to_lock_the_button_locks_and_a_second_press_unlocks() {
+    let rig = rig(Policy { button: ButtonPress::Lock, ..policy(None, None) });
+    rig.step("screen");
+    rig.jumps.store(false, Ordering::SeqCst);
+    rig.expect(&["light"], &["light 100"]).await;
+    rig.h.send(Msg::Button);
+    rig.expect(&["locked", "light"], &["light 100", "locked true", "light 0"]).await;
+    assert_eq!(rig.h.report().state, "locked");
+    // A touch doesn't bring it back.
+    rig.h.send(Msg::Activity);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(rig.only(&["locked"]), ["locked true"]);
+    rig.h.send(Msg::Button);
+    rig.expect(&["locked", "light"], &["light 100", "locked true", "light 0", "locked false", "light 100"]).await;
+    assert_eq!(rig.only(&["screen", "sleep"]), Vec::<String>::new(), "no sleep steps for a lock");
+    rig.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_apps_hold_counts_only_while_it_is_in_front() {
+    let rig = rig(policy(None, Some(10)));
+    let _game = rig.h.hold_for("chess", "chess: game").awake().light();
+    rig.h.send(Msg::Front(Some("chess".into())));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(rig.only(&["sleep", "locked"]), Vec::<String>::new());
+    rig.h.send(Msg::Front(Some("launcher".into())));
     rig.expect(&["sleep"], &["sleep None"]).await;
     rig.stop();
 }
@@ -380,15 +488,16 @@ async fn a_hold_taken_while_getting_ready_to_sleep_is_not_slept_through() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_critical_hold_taken_while_getting_ready_stops_even_the_button() {
+async fn keeping_running_taken_while_getting_ready_stops_even_the_button_and_locks() {
     let rig = rig(policy(None, None));
     rig.step("screen");
-    rig.h.send(Msg::Step("late".into(), Arc::new(Late(rig.h.clone(), Needs::CRITICAL, Mutex::new(None)))));
+    rig.h.send(Msg::Step("late".into(), Arc::new(Late(rig.h.clone(), Needs::KEEP_RUNNING, Mutex::new(None)))));
     rig.h.send(Msg::Button);
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    assert_eq!(rig.only(&["sleep"]), Vec::<String>::new(), "{:?}", rig.only(&["screen"]));
+    // The steps went down, and come back up to the lock screen.
+    rig.expect(&["screen", "locked"], &["screen sleep", "locked true", "screen wake"]).await;
+    assert_eq!(rig.only(&["sleep"]), Vec::<String>::new());
     // And says so to whoever asks.
-    assert_eq!(rig.h.may_sleep().await, Err("not now: held by late".to_owned()));
+    assert_eq!(rig.h.may_sleep().await, Err("not now: kept running by late".to_owned()));
     rig.stop();
 }
 
@@ -424,9 +533,13 @@ async fn a_failed_sleep_that_nobody_wants_any_more_brings_everything_back() {
     rig.ms.store(10_000, Ordering::SeqCst);
     rig.h.send(Msg::Supply);
     rig.expect(&["screen", "sleep"], &["screen sleep", "sleep failed"]).await;
-    // Someone turns up before it's tried again.
+    // A touch doesn't count, as the screen says asleep; the button does, before it's tried
+    // again.
     rig.ms.fetch_add(1_000, Ordering::SeqCst);
     rig.h.send(Msg::Activity);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(rig.only(&["screen", "sleep"]), ["screen sleep", "sleep failed"]);
+    rig.h.send(Msg::Button);
     rig.expect(&["screen", "sleep"], &["screen sleep", "sleep failed", "screen wake"]).await;
     rig.stop();
 }
@@ -461,12 +574,18 @@ async fn asking_to_sleep_says_whether_it_will() {
     let rig = rig(policy(None, None));
     rig.jumps.store(false, Ordering::SeqCst);
     assert_eq!(rig.h.may_sleep().await, Ok(()));
-    let hold = rig.h.hold("flash").critical();
-    assert_eq!(rig.h.may_sleep().await, Err("not now: held by flash".to_owned()));
-    assert_eq!(rig.h.sleep(None).await, Err("not now: held by flash".to_owned()));
+    let hold = rig.h.hold("flash").keep_running();
+    assert_eq!(rig.h.may_sleep().await, Err("not now: kept running by flash".to_owned()));
+    assert_eq!(rig.h.sleep(None).await, Err("not now: kept running by flash".to_owned()));
     drop(hold);
     assert_eq!(rig.h.sleep(Some(s(60))).await, Ok(()));
-    rig.expect(&["sleep"], &["sleep Some(60)"]).await;
+    // The hold let go of just now may be taken again: the sleep waits a moment for that.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(rig.only(&["sleep"]), Vec::<String>::new());
+    rig.ms.fetch_add(super::core::RUNNING_GRACE.as_millis() as u64, Ordering::SeqCst);
+    rig.h.send(Msg::Supply);
+    // The minute counts from asking.
+    rig.expect(&["sleep"], &["sleep Some(57)"]).await;
     rig.stop();
 }
 

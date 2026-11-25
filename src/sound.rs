@@ -259,9 +259,9 @@ fn gain() -> f32 {
 fn run(shared: &Shared, stream: Stream, rate: u32) {
     let output_rate = stream.rate();
     let mut resampler = Resampler::new(rate, output_rate.hz());
-    // Awake and fast while it plays: at the bus's low frequency the UART only just carries the
-    // stream. It starts out playing.
-    let take_hold = || power::hold(format!("sound {}", shared.app)).awake().fast_cpu();
+    // Fast while it plays: at the bus's low frequency the UART only just carries the stream.
+    // Whether the system stays up for it is the app's to say. It starts out playing.
+    let take_hold = || power::hold(format!("sound {}", shared.app)).fast_cpu();
     let mut hold = Some(take_hold());
     let mut playing = true;
     // None while paused after the sink closed the stream: it's opened again on resuming.

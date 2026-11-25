@@ -36,7 +36,7 @@ const TILE_HEIGHT: i32 = 189;
 const ARROW_WIDTH: i32 = 56;
 /// How big the power dialog is.
 pub const POWER_WIDTH: i32 = 860;
-pub const POWER_HEIGHT: i32 = 656;
+pub const POWER_HEIGHT: i32 = 800;
 
 /// Steps of the frontlight, above off.
 pub(super) const LIGHT_STEPS: u32 = 12;
@@ -298,8 +298,9 @@ pub fn power_menu() -> Element<Request> {
 }
 
 fn power_dialog() -> Dialog<Request> {
-    dialog("Restart the Dwindle, or turn it off.")
+    dialog("Lock the screen, restart the Dwindle, or turn it off.")
         .title("Power")
+        .button("Lock screen", Request::Lock)
         .button("Reboot", Request::Reboot)
         .button("Power off", Request::PowerOff)
         .button("Reboot to recovery", Request::Recovery)

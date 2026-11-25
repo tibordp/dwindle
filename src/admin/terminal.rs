@@ -608,7 +608,7 @@ mod program {
     /// `chroot create`: the image written with its progress shown as it goes, on a terminal as a
     /// line that changes, else every quarter.
     pub(super) async fn create(term: &mut impl Terminal, name: String, bytes: u64, image: Option<String>, quick: bool) -> io::Result<Ended> {
-        let _awake = crate::power::hold("chroot create").awake();
+        let _awake = crate::power::hold("chroot create").keep_running();
         let (said, mut hear) = tokio::sync::mpsc::unbounded_channel::<(u64, u64)>();
         let mut making = tokio::task::spawn_blocking(move || chroots::create(&name, bytes, image.as_deref(), quick, |done, total| { let _ = said.send((done, total)); }));
         let mut last = 0;
@@ -641,7 +641,7 @@ mod program {
     /// `chroot import`: the archive unpacked by the helper, from a file, a download, or the
     /// client's input, which it can only send as SSH's command.
     pub(super) async fn import(term: &mut impl Terminal, name: String, from: String, stdin: bool) -> io::Result<Ended> {
-        let _awake = crate::power::hold("chroot import").awake();
+        let _awake = crate::power::hold("chroot import").keep_running();
         let feed = if from == "-" {
             if term.is_terminal() || !stdin {
                 return Err(io::Error::other(format!("with -, stdin must be a pipe: ssh kindle chroot import {name} - < root.tar.gz")));
@@ -660,7 +660,7 @@ mod program {
     /// `chroot export`: the image packed by the helper, into a new file or to the client, which
     /// can only take it in a file or a pipe.
     pub(super) async fn export(term: &mut impl Terminal, name: String, to: Option<String>) -> io::Result<Ended> {
-        let _awake = crate::power::hold("chroot export").awake();
+        let _awake = crate::power::hold("chroot export").keep_running();
         let out = match to {
             Some(path) if path.starts_with('/') => Out::File(File::create_new(&path).map_err(|e| io::Error::new(e.kind(), format!("{path}: {e}")))?),
             Some(_) => return Err(io::Error::other("PATH must be absolute")),

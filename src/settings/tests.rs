@@ -229,3 +229,18 @@ fn a_whole_number_or_default_reads_a_number_as_set_and_default_as_not() {
     assert_eq!(Some(511).format(), "511");
     assert_eq!(None::<u32>.format(), "default");
 }
+
+#[test]
+fn every_key_declared_is_one_the_settings_know() {
+    // A key left out of the list can't be set: the file refuses what it doesn't know.
+    let source = include_str!("keys.rs");
+    let listed = &source[source.find("static ALL").unwrap()..];
+    let declared: Vec<&str> = source
+        .lines()
+        .filter_map(|l| l.strip_prefix("pub const ")?.split_once(": Key<").map(|(name, _)| name))
+        .collect();
+    assert!(declared.len() > 20, "{declared:?}");
+    for name in declared {
+        assert!(listed.contains(&format!("&{name},")), "{name} isn't in keys::ALL");
+    }
+}

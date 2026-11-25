@@ -452,6 +452,8 @@ enum Msg {
     Clipboard(Option<String>, Reply<String>),
     /// The system is about to sleep; answered once the panel is idle.
     Suspend(Sender<()>),
+    /// The screen's locked with the system running on, or in use again.
+    Lock(bool),
     /// The app in front has something new to show, even if the system is asleep;
     /// answered once it's on the panel.
     ShowAsleep(Reply<()>),
@@ -785,6 +787,20 @@ struct Host {
     apps: Vec<Slot>,
     front: usize,
     sleep_screen: (LayerId, SharedSurface),
+    /// Under the sleep screen, so that a sleep from a lock covers it.
+    lock_screen: (LayerId, SharedSurface),
+    /// The screen's locked: it takes no touches, and shows the lock screen, or the app in
+    /// front's own picture for while it's away.
+    locked: bool,
+    /// The lock shows the app in front's own picture, as an app with [`Asleep::Repaint`] paints
+    /// for a sleep.
+    lock_shows_app: bool,
+    /// The app in front is painting its picture for the lock: held once it has, or by this
+    /// time.
+    locking: Option<Duration>,
+    /// The system is asleep, or quietly awake: the panel shows what it showed as it went to
+    /// sleep until the wake.
+    asleep: bool,
     keyboard: Keyboard,
     sheet: Overlay,
     power: Overlay,
@@ -801,7 +817,7 @@ struct Host {
     /// A quiet wake's refresh, once the app in front has painted for it, or by this
     /// time: who to tell when it's on the panel.
     showing_asleep: Option<(Reply<()>, Duration)>,
-    /// A layer of the system's is open over the app in front.
+    /// A layer of the system's is open over the app in front, or the screen's locked.
     covered: bool,
     /// The text last copied, by any tree or the shell. It's gone at reboot.
     clipboard: String,
@@ -846,9 +862,10 @@ pub fn run(shell: Shell, runtime: tokio::runtime::Handle) -> io::Result<()> {
     let power = Overlay::start(&mut c, &runtime, Who::Power, shell.power, &tx);
     let screen = c.screen();
     let sleep_screen = c.add_layer(screen, 100);
+    let lock_screen = c.add_layer(screen, 99);
     let edge = TopEdge::default();
     let apps = shell.apps.into_iter().map(|app| Slot { app, layer: None, stopped: false, used: 0 }).collect();
-    let mut host = Host { c, runtime, tx, apps, front: 0, sleep_screen, keyboard, sheet, power, edge, stopped: shell.stopped, chooser: shell.choosing, choosing: None, back: Vec::new(), going_down: None, showing_asleep: None, covered: false, clipboard: String::new(), fingers: Vec::new(), down: Vec::new(), kiosk: None };
+    let mut host = Host { c, runtime, tx, apps, front: 0, sleep_screen, lock_screen, locked: false, lock_shows_app: false, locking: None, asleep: false, keyboard, sheet, power, edge, stopped: shell.stopped, chooser: shell.choosing, choosing: None, back: Vec::new(), going_down: None, showing_asleep: None, covered: false, clipboard: String::new(), fingers: Vec::new(), down: Vec::new(), kiosk: None };
     if !host.apps.is_empty() {
         host.bring_to_front(0, clock::since_boot());
     }
@@ -866,6 +883,9 @@ impl Host {
             if self.showing_asleep.as_ref().is_some_and(|(_, by)| now >= *by) {
                 self.shown_asleep(now);
             }
+            if self.locking.is_some_and(|by| now >= by) {
+                self.locked_painted(now);
+            }
             if self.kiosk.as_ref().and_then(|k| k.restart_at).is_some_and(|at| now >= at) {
                 self.restart_kiosk(now);
             }
@@ -876,7 +896,7 @@ impl Host {
             }
             let next = self.c.tick(now);
             let restart = self.kiosk.as_ref().and_then(|k| k.restart_at);
-            let next = [next, self.going_down.as_ref().map(|(_, by)| *by), self.showing_asleep.as_ref().map(|(_, by)| *by), restart, self.edge.deadline()].into_iter().flatten().min();
+            let next = [next, self.going_down.as_ref().map(|(_, by)| *by), self.showing_asleep.as_ref().map(|(_, by)| *by), self.locking, restart, self.edge.deadline()].into_iter().flatten().min();
             let msg = match next {
                 Some(at) => match rx.recv_timeout(at.saturating_sub(now)) {
                     Ok(m) => m,
@@ -900,11 +920,15 @@ impl Host {
 
     fn handle(&mut self, msg: Msg, now: Duration) {
         match msg {
+            // Nobody's using a locked screen: a finger on it is in a pocket.
+            Msg::Touch(_) if self.locked => {}
             Msg::Touch(touches) => {
                 for t in touches {
                     self.touch(t, now);
                 }
             }
+            Msg::Lock(true) => self.lock(now),
+            Msg::Lock(false) => self.unlock(now),
             Msg::Present { who, damage, purpose } => {
                 let id = match who {
                     Who::App(id) => id,
@@ -926,6 +950,9 @@ impl Host {
                     }
                     if self.showing_asleep.is_some() {
                         self.shown_asleep(now);
+                    }
+                    if self.locking.is_some() {
+                        self.locked_painted(now);
                     }
                 }
             }
@@ -1002,14 +1029,22 @@ impl Host {
             Msg::Suspend(done) => {
                 self.close_sheet();
                 self.going_down = Some((done, now));
-                if self.front_asleep() == Some(Asleep::Repaint) {
+                if self.locked {
+                    // The lock's picture stays: the app's own, finished first if it isn't yet,
+                    // or the lock screen, which the sleep screen goes over.
+                    if self.lock_shows_app {
+                        self.locked_painted(now);
+                    } else {
+                        self.tell_front(Input::Phase(Phase::Sleeping));
+                    }
+                    self.ready_for_sleep(now);
+                } else if self.front_asleep() == Some(Asleep::Repaint) {
                     // It stays on the panel, without a keyboard over it.
                     self.tell_front(Input::Blur);
-                }
-                self.tell_front(Input::Phase(Phase::Sleeping));
-                if self.front_asleep() == Some(Asleep::Repaint) {
+                    self.tell_front(Input::Phase(Phase::Sleeping));
                     self.going_down = self.going_down.take().map(|(done, _)| (done, now + SLEEP_PAINT));
                 } else {
+                    self.tell_front(Input::Phase(Phase::Sleeping));
                     self.ready_for_sleep(now);
                 }
             }
@@ -1038,7 +1073,8 @@ impl Host {
                 let _ = reply.send(Ok(self.clipboard.clone()));
             }
             Msg::ShowAsleep(reply) => {
-                if self.c.is_held() {
+                // Over the sleep screen or the lock screen, the app's picture wouldn't show.
+                if self.c.is_held() && !self.c.is_visible(self.sleep_screen.0) && !self.c.is_visible(self.lock_screen.0) {
                     self.showing_asleep = Some((reply, now + SLEEP_PAINT));
                 } else {
                     let _ = reply.send(Ok(()));
@@ -1052,15 +1088,24 @@ impl Host {
                 if let Some((reply, _)) = self.showing_asleep.take() {
                     let _ = reply.send(Ok(()));
                 }
+                self.asleep = false;
                 // A finger that was down as it went to sleep may never be seen lifting.
                 self.down.clear();
                 self.c.touching(false, now);
                 self.c.set_visible(self.sleep_screen.0, false, Kind::Content);
-                self.tell_front(Input::Phase(Phase::Waking));
-                if let Some(id) = self.front_id() {
-                    self.c.wait_for(&[id], now);
+                if self.locked {
+                    // Back to the lock, as it was before the sleep, and held again.
+                    self.c.release(now);
+                    self.c.flush(now);
+                    self.c.panel().wait_idle();
+                    self.c.hold();
+                } else {
+                    self.tell_front(Input::Phase(Phase::Waking));
+                    if let Some(id) = self.front_id() {
+                        self.c.wait_for(&[id], now);
+                    }
+                    self.c.release(now);
                 }
-                self.c.release(now);
             }
             Msg::OpenFile { from, name, file, reply } => self.open_file(from, name, file, reply, now),
             Msg::Ended { layer: id, why, started } => {
@@ -1231,7 +1276,7 @@ impl Host {
     /// Tells the app in front if a layer of the system's has just opened over it, or
     /// the last has closed.
     fn tell_if_covered(&mut self) {
-        let covered = self.c.is_visible(self.sheet.id) || self.c.is_visible(self.power.id);
+        let covered = self.locked || self.c.is_visible(self.sheet.id) || self.c.is_visible(self.power.id);
         if covered != std::mem::replace(&mut self.covered, covered) {
             self.tell_front(Input::Phase(if covered { Phase::Covered } else { Phase::Uncovered }));
         }
@@ -1289,6 +1334,12 @@ impl Host {
             }
             Request::PowerMenu => self.open_power(now),
             Request::CancelPower => self.close_power(),
+            // Locked here at once, the menu going with it in the one refresh; the controller
+            // says so a moment later, which finds it done.
+            Request::Lock => {
+                self.lock(now);
+                power::lock();
+            }
             Request::Reboot => self.leave(Exit::Reboot, true, "reboot from the system sheet"),
             Request::PowerOff => self.leave(Exit::PowerOff, true, "power off from the system sheet"),
             Request::Recovery => self.leave(Exit::Reboot, false, "recovery from the system sheet"),
@@ -1326,6 +1377,10 @@ impl Host {
             _ => paint_message(&mut surface.lock().unwrap(), exit.message()),
         }
         self.c.set_visible(id, true, Kind::Full);
+        if self.c.is_held() {
+            // Locked or asleep: it goes over the lock screen or the sleep screen.
+            self.c.release(now);
+        }
         self.c.flush(now);
         self.c.panel().wait_idle();
         self.c.hold();
@@ -1490,6 +1545,7 @@ impl Host {
 
     fn bring_to_front(&mut self, i: usize, now: Duration) {
         self.front = i;
+        power::set_front(Some(self.apps[i].app.name));
         let screen = self.c.screen();
         let slot = &mut self.apps[i];
         slot.used = clock::now();
@@ -1595,16 +1651,99 @@ impl Host {
     /// wake, which shows everything again with a flash.
     fn ready_for_sleep(&mut self, now: Duration) {
         let Some((done, _)) = self.going_down.take() else { return };
-        if self.front_asleep() == Some(Asleep::Screen) {
+        let screen = if self.locked { !self.lock_shows_app } else { self.front_asleep() == Some(Asleep::Screen) };
+        if screen {
             let (id, surface) = self.sleep_screen.clone();
             paint_sleep_screen(&mut surface.lock().unwrap(), &crate::net::hostname());
             self.c.set_visible(id, true, Kind::Full);
+            if self.c.is_held() {
+                // Locked: the sleep screen goes over the lock screen in the one refresh.
+                self.c.release(now);
+            }
+        }
+        // Held already by a lock that shows the app's own picture: that stays as it is.
+        if !self.c.is_held() {
+            self.c.flush(now);
+            self.c.panel().wait_idle();
+            // Every frame apps paint from here on waits for the wake.
+            self.c.hold();
+        }
+        self.asleep = true;
+        let _ = done.send(());
+    }
+
+    /// Locks the screen as a sleep would leave it: an app with [`Asleep::Repaint`] in front
+    /// is told [`Phase::Sleeping`] and its own picture goes on the panel, as it does for a
+    /// sleep; otherwise the lock screen does. Either is left alone until the screen's
+    /// unlocked, and a sleep from the lock keeps the app's. Asleep, it's what the wake shows.
+    fn lock(&mut self, now: Duration) {
+        if std::mem::replace(&mut self.locked, true) {
+            return;
+        }
+        self.close_sheet();
+        self.down.clear();
+        self.c.touching(false, now);
+        self.tell_if_covered();
+        self.lock_shows_app = self.front_asleep() == Some(Asleep::Repaint);
+        if self.lock_shows_app {
+            // It stays on the panel, without a keyboard over it.
+            self.tell_front(Input::Blur);
+            if !self.asleep {
+                // The menu's going and the app's picture coming in the one refresh.
+                if let Some(id) = self.front_id() {
+                    self.c.wait_for(&[id], now);
+                }
+                self.tell_front(Input::Phase(Phase::Sleeping));
+                self.locking = Some(now + SLEEP_PAINT);
+            }
+            return;
+        }
+        let (id, surface) = self.lock_screen.clone();
+        paint_lock_screen(&mut surface.lock().unwrap(), &crate::net::hostname());
+        self.c.set_visible(id, true, Kind::Full);
+        if !self.asleep {
+            self.c.flush(now);
+            self.c.panel().wait_idle();
+            // Every frame apps paint from here on waits for the unlocking.
+            self.c.hold();
+        }
+    }
+
+    /// The app in front has painted its picture for the lock, or had its time: on to the
+    /// panel, and held.
+    fn locked_painted(&mut self, now: Duration) {
+        if self.locking.take().is_none() {
+            return;
         }
         self.c.flush(now);
         self.c.panel().wait_idle();
-        // Every frame apps paint from here on waits for the wake.
+        // Every frame apps paint from here on waits for the unlocking.
         self.c.hold();
-        let _ = done.send(());
+    }
+
+    /// Back to the app in front, in one refresh, once it's painted. Asleep, the wake does
+    /// that.
+    fn unlock(&mut self, now: Duration) {
+        if !std::mem::replace(&mut self.locked, false) {
+            return;
+        }
+        let shown = std::mem::take(&mut self.lock_shows_app);
+        self.locking = None;
+        self.c.set_visible(self.lock_screen.0, false, Kind::Full);
+        self.down.clear();
+        self.c.touching(false, now);
+        self.tell_if_covered();
+        if !self.asleep {
+            if shown {
+                self.tell_front(Input::Phase(Phase::Waking));
+            }
+            if let Some(id) = self.front_id() {
+                self.c.wait_for(&[id], now);
+            }
+            if self.c.is_held() {
+                self.c.release(now);
+            }
+        }
     }
 
     /// The app in front has painted its picture for a quiet wake: on to
@@ -1652,15 +1791,26 @@ fn paint_empty_battery(s: &mut Surface) {
     p.fill_rect(Rect::new(at.x + width, at.y + (height - nub) / 2, line * 2, nub), dwindle_ui::theme::INK);
 }
 
+/// The panel's picture while the screen's locked, with the system running on: as the sleep
+/// screen, but for the lock, and nothing that could go out of date either.
+fn paint_lock_screen(s: &mut Surface, name: &str) {
+    paint_away(s, Icon::Lock, name, "Press the power button to unlock");
+}
+
 /// The panel's picture while the system sleeps: nothing that could go out of date.
 fn paint_sleep_screen(s: &mut Surface, name: &str) {
+    paint_away(s, Icon::Moon, name, "Press the power button to wake");
+}
+
+/// `icon` over the Dwindle's `name` and `how` to get back, in the middle of the screen.
+fn paint_away(s: &mut Surface, icon: Icon, name: &str, how: &str) {
     let mut fonts = Fonts::new();
     let (width, height) = scale().logical_size(s.width, s.height);
     let middle = Point::new(width / 2, height / 2);
     let mut p = s.painter_scaled(scale());
     p.fill(dwindle_ui::theme::PAPER);
-    Icon::Moon.draw(&mut fonts, &mut p, Point::new(middle.x, middle.y - 200), 240.0, dwindle_ui::theme::INK);
-    let lines = [(name, dwindle_ui::theme::title(), 0), ("Press the power button to wake", dwindle_ui::theme::small(), 100)];
+    icon.draw(&mut fonts, &mut p, Point::new(middle.x, middle.y - 200), 240.0, dwindle_ui::theme::INK);
+    let lines = [(name, dwindle_ui::theme::title(), 0), (how, dwindle_ui::theme::small(), 100)];
     for (line, style, y) in lines {
         let text = fonts.layout(&[Span::new(line, style)], None, Some(1));
         fonts.draw(&mut p, &text, Point::new(middle.x - text.width() / 2, middle.y + y));
@@ -1813,6 +1963,11 @@ pub async fn clipboard(text: Option<String>) -> io::Result<String> {
 /// until this returns.
 pub async fn show_asleep() -> io::Result<()> {
     request(Msg::ShowAsleep).await
+}
+
+/// Shows the lock screen, or takes it away: the power controller says.
+pub fn set_locked(locked: bool) {
+    let _ = send(Msg::Lock(locked));
 }
 
 /// Shows that the system is going down, and that it's on the panel before it does.

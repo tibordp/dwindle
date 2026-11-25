@@ -50,8 +50,10 @@ Other Kindles, the 3G models' modem, and other firmware versions aren't supporte
 - **Bluetooth:** on the Kindle basic 10th generation and the Paperwhite 4, pairing and sound
   to headphones or a speaker (A2DP, with an SBC encoder of dwindle's own), for one app at a
   time.
-- **Power:** one controller decides when to dim, when to sleep and when Wi-Fi saves power,
-  from the needs services and apps declare. Timers can wake the system from suspend.
+- **Power:** one controller decides when to dim, when to lock the screen, when to sleep and
+  when Wi-Fi saves power, from the needs services and apps declare. The power button locks the
+  screen and sleeps, or only locks it, as set; music keeps playing behind the lock screen.
+  Timers can wake the system from suspend.
 - **Settings:** kept in one file, checked against a schema.
 - **Files:** the Kindle's user store, used by apps and offered to a computer as a USB drive.
 - **Chroots:** other Linux userlands in ext3 or squashfs images, with shells over SSH or in

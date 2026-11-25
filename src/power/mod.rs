@@ -1,21 +1,24 @@
-//! Power management. One controller decides when the system sleeps, how
-//! bright the frontlight is and whether Wi-Fi saves power; everything else
+//! Power management. One controller decides when the screen locks and the system sleeps,
+//! how bright the frontlight is and whether Wi-Fi saves power; everything else
 //! only declares its needs:
 //!
-//! - [`hold`]s keep the system awake, the light on or latency low while
-//!   they live, and are released when dropped.
+//! - [`hold`]s keep the system awake, the screen unlocked, the light on, the system
+//!   running through the power button, or latency low while they live, and are released when
+//!   dropped. An app's are taken through the API, for it ([`Handle::hold_for`]): what it
+//!   needs of the screen counts only while it's in front ([`set_front`]).
 //! - [`Timer`]s fire after a time that counts suspended time too. Waking
 //!   ones set the RTC alarm (the controller shares one wake between timers
 //!   that allow some slack), and hand their owner a [`Wake`] that holds the
 //!   system up until it is dropped, or for [`WAKE_LIMIT`] unless the timer
 //!   says otherwise. Lazy ones fire on the next wake. In a quiet wake, one
 //!   for timers with the screen still asleep, only those wakes keep the
-//!   system up, and critical holds: any other hold waits for a full wake.
+//!   system up, and holds that keep it running: any other hold waits for a full wake.
 //! - [`Step`]s run once before the user-visible sleep and once at the wake
 //!   after it: the sleep banner, USB. Quiet wakes for timers skip them.
-//! - Touches and the button count as someone being here ([`activity`],
-//!   [`button`]): idle, the light dims and then the system sleeps, as
-//!   [`Policy`] says.
+//! - Touches count as someone being here ([`activity`]): idle, the light dims, then the
+//!   screen locks and the system sleeps, as [`Policy`] says. The power button ([`button`])
+//!   locks the screen, and sleeps the system too unless the policy says only to lock; pressed
+//!   again, it brings everything back.
 //!
 //! Apps and services use the async API; system services on their own
 //! threads may too, or just hold.
@@ -38,7 +41,7 @@ use tokio::sync::oneshot;
 use crate::settings::{self, keys};
 
 pub use self::controller::{Handle, Report};
-pub use self::core::{Needs, Policy, WAKE_LIMIT};
+pub use self::core::{ButtonPress, Needs, Policy, WAKE_LIMIT};
 pub use self::hw::*;
 use self::controller::{Controller, Msg, System};
 
@@ -96,10 +99,25 @@ pub fn hold(name: impl Into<String>) -> Hold {
     global().hold(name)
 }
 
+/// The same, for the app `app`: see [`Handle::hold_for`].
+pub fn hold_for(app: &str, name: impl Into<String>) -> Hold {
+    global().hold_for(app, name)
+}
+
 impl Handle {
     pub fn hold(&self, name: impl Into<String>) -> Hold {
+        self.hold_of(None, name.into())
+    }
+
+    /// A hold for the app `app`, whose `awake`, `screen` and `light` count only while it's in
+    /// front.
+    pub fn hold_for(&self, app: &str, name: impl Into<String>) -> Hold {
+        self.hold_of(Some(app.to_owned()), name.into())
+    }
+
+    fn hold_of(&self, owner: Option<String>, name: String) -> Hold {
         let id = self.id();
-        self.send(Msg::Hold { id, name: name.into(), needs: Needs::NOTHING });
+        self.send(Msg::Hold { id, name, needs: Needs::NOTHING, owner });
         Hold { id, needs: Needs::NOTHING, handle: self.clone() }
     }
 
@@ -141,12 +159,18 @@ impl Hold {
         self
     }
 
-    /// No sleeping when idle.
+    /// No sleeping when idle. The screen still locks.
     pub fn awake(self) -> Hold {
         self.with(Needs::AWAKE)
     }
 
-    /// No dimming the light when idle.
+    /// No locking the screen when idle, nor sleeping: for someone using the screen from
+    /// elsewhere.
+    pub fn screen(self) -> Hold {
+        self.with(Needs::SCREEN)
+    }
+
+    /// No dimming the light when idle, locking the screen, nor sleeping.
     pub fn light(self) -> Hold {
         self.with(Needs::LIGHT)
     }
@@ -161,10 +185,11 @@ impl Hold {
         self.with(Needs::FAST_CPU)
     }
 
-    /// No sleeping, even when the user asks: for work that must not be
-    /// cut short, like writing a disk image.
-    pub fn critical(self) -> Hold {
-        self.with(Needs::CRITICAL)
+    /// No sleeping, even for the power button, which locks the screen instead, nor in a
+    /// quiet wake: for work the user wants to go on while nobody's looking at the screen,
+    /// like writing a disk image, and only while it does.
+    pub fn keep_running(self) -> Hold {
+        self.with(Needs::KEEP_RUNNING)
     }
 
     /// Released after `limit` from now even if still alive: a backstop for holds
@@ -357,12 +382,22 @@ pub fn supply_changed() {
     global().send(Msg::Supply);
 }
 
-/// The power button was pressed: sleep, or wake fully from a quiet wake.
+/// The power button was pressed: lock the screen and sleep, or bring the screen back.
 pub fn button() {
     global().send(Msg::Button);
 }
 
-/// Sleeps now even if held awake (not if held critically), until the
+/// Locks the screen, with the system running on, as the power button does when set to.
+pub fn lock() {
+    global().send(Msg::Lock);
+}
+
+/// The app now in front, whose holds count in full.
+pub fn set_front(app: Option<&str>) {
+    global().send(Msg::Front(app.map(str::to_owned)));
+}
+
+/// Locks the screen and sleeps now even if held awake (not if kept running), until the
 /// button or, with `wake_after`, until then. Says why not, if not.
 pub async fn sleep(wake_after: Option<Duration>) -> Result<(), String> {
     global().sleep(wake_after).await
@@ -374,7 +409,7 @@ pub async fn may_sleep() -> Result<(), String> {
     global().may_sleep().await
 }
 
-/// Turns a quiet wake into a full one, as the button does.
+/// Brings the screen back from a lock or a quiet wake, as the button does.
 pub fn wake_up() {
     global().send(Msg::WakeUp);
 }
@@ -401,6 +436,7 @@ pub fn set_policy(policy: Policy) {
         tx.set(&keys::DIM, policy.dim_after);
         tx.set(&keys::SLEEP, policy.sleep_after);
         tx.set(&keys::USB_SLEEP, policy.sleep_after_on_usb);
+        tx.set(&keys::BUTTON, policy.button);
     });
     if let Err(e) = written {
         crate::log!("power: {e}");

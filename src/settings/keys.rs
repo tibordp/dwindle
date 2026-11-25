@@ -21,6 +21,9 @@ pub const DIM: Key<Option<Duration>> = Key::new("/power/dim", Some(Duration::fro
 pub const SLEEP: Key<Option<Duration>> =
     Key::new("/power/sleep", Some(Duration::from_secs(10 * 60)), "idle seconds before sleeping on battery, or never");
 
+pub const BUTTON: Key<crate::power::ButtonPress> =
+    Key::new("/power/button", crate::power::ButtonPress::Sleep, "what the power button does with the screen in use: sleep, or lock the screen with the system running on");
+
 pub const USB_SLEEP: Key<Option<Duration>> = Key::new(
     "/power/usb-sleep",
     None,
@@ -167,6 +170,7 @@ pub(super) static ALL: &[&dyn Entry] = &[
     &DIM,
     &SLEEP,
     &USB_SLEEP,
+    &BUTTON,
     &USB_MODE,
     &WIFI_ENABLED,
     &WIFI_PMK,

@@ -41,6 +41,8 @@ pub enum Icon {
     Pencil,
     Sun,
     Moon,
+    /// A padlock: the screen's locked.
+    Lock,
     Clock,
     World,
     Server,
@@ -147,6 +149,7 @@ impl Icon {
             Icon::Pencil => glyphs::PENCIL,
             Icon::Sun => glyphs::SUN,
             Icon::Moon => glyphs::MOON,
+            Icon::Lock => glyphs::LOCK,
             Icon::Clock => glyphs::CLOCK,
             Icon::World => glyphs::WORLD,
             Icon::Server => glyphs::SERVER,

@@ -54,7 +54,7 @@ feature, new or existing. If so, it has to manage without the features left out.
 |---|---|
 | `persistence` | `/var/local` isn't mounted. Settings live in memory, at their defaults. The log is memory and the kernel's. No entropy seed, no `authorized_keys` or SSH password of its own, and no `clean`. |
 | `apps` | Only its home page, the status page, settings and Wi-Fi, all in PID 1. No launcher or other apps, no processes or system API, no `dwindle_buffer` module, no user store, printing, VNC or HTTPS. |
-| `sleep` | It never suspends. |
+| `sleep` | It never suspends, and the screen locks only from the power menu: the power button does nothing. |
 | `timezones` | Everything's UTC, and the tz database isn't in the binary. |
 | `kexec` | No `kexec` in the shell. |
 | `kernel` | No kernel of ours built in, nor modules: recovery stays on Amazon's kernel, with IPv4 only, and its modules come from the root, as stock left them. `scripts/kindle.sh build` fails if the recovery binary mentions `3.0.35-dwindle` or `4.1.15-dwindle`. |

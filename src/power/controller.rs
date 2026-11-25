@@ -1,6 +1,12 @@
 //! The controller thread: feeds the rest of the system's messages (holds,
 //! timers, activity, the button) into [`Core`], and carries out its plans
 //! on a [`Backend`]: the hardware, or a fake one in tests.
+//!
+//! The screen is told it's locked when the system stays up locked, and not when a lock is
+//! only the way into a sleep that happens at once: then the sleep's own steps paint the sleep
+//! screen, and the panel changes once. It's told it's unlocked once the screen is in use
+//! again, before the wake steps, so that a wake from a sleep that followed a lock refreshes
+//! the panel once too.
 
 use std::collections::HashMap;
 use std::io;
@@ -21,7 +27,8 @@ use crate::settings::{self, keys};
 const STEP_LIMIT: Duration = Duration::from_secs(10);
 
 pub(crate) enum Msg {
-    Hold { id: u64, name: String, needs: Needs },
+    /// A hold, with the app it's for, if any.
+    Hold { id: u64, name: String, needs: Needs, owner: Option<String> },
     Needs(u64, Needs),
     /// Released at this time if still held, or with `None` only when let go.
     Limit(u64, Option<Duration>),
@@ -32,6 +39,10 @@ pub(crate) enum Msg {
     /// The battery or charger changed; USB power may have come or gone.
     Supply,
     Button,
+    /// Lock the screen, with the system running on.
+    Lock,
+    /// The app now in front.
+    Front(Option<String>),
     /// Sleep now, and with a time, wake fully after it. Answered with whether it will.
     Sleep(Option<Duration>, Option<oneshot::Sender<Result<(), String>>>),
     /// Whether a sleep asked for now would be taken up.
@@ -63,6 +74,9 @@ pub(crate) trait Backend: Send + 'static {
     /// The battery's status, as the kernel words it.
     fn battery_status(&self) -> String;
     fn set_led(&mut self, led: Led);
+    /// Shows the lock screen, or takes it away. While the sleep steps are down, only what's
+    /// shown at the wake changes.
+    fn set_locked(&mut self, locked: bool);
     /// The level the user chose, at startup.
     fn light_preference(&self) -> u32;
 }
@@ -163,6 +177,8 @@ pub(crate) struct Controller<B: Backend> {
     /// The power light may show the wrong state: the supply changed, or
     /// a sleep may have reset it.
     led_stale: bool,
+    /// Whether the screen was last told it's locked.
+    locked: bool,
 }
 
 impl<B: Backend> Controller<B> {
@@ -184,6 +200,7 @@ impl<B: Backend> Controller<B> {
             light: None,
             steps_down: false,
             led_stale: true,
+            locked: false,
         };
         (controller, handle)
     }
@@ -196,9 +213,23 @@ impl<B: Backend> Controller<B> {
                 return;
             }
             let plan = self.plan();
-            // Awake for good, and nothing waiting to sleep: the sleep steps are undone,
-            // whether the sleep happened or not.
-            if plan.sleep.is_none() && !plan.again && self.steps_down && self.core.awake() == Awake::Full {
+            let staying_up = plan.sleep.is_none() && !plan.again;
+            // Locked for a while, or in use again: the screen's told first, so that undoing
+            // the sleep steps then shows what it should.
+            let locked = match self.core.awake() {
+                Awake::Locked if staying_up => Some(true),
+                Awake::Full => Some(false),
+                _ => None,
+            };
+            if let Some(locked) = locked
+                && locked != self.locked
+            {
+                self.backend.set_locked(locked);
+                self.locked = locked;
+            }
+            // Up for good, and nothing waiting to sleep: the sleep steps are undone, whether
+            // the sleep happened or not.
+            if staying_up && self.steps_down && self.core.awake() != Awake::Dark {
                 self.wake_steps();
             }
             self.set_light(if self.steps_down { Light::Off } else { plan.light });
@@ -252,11 +283,11 @@ impl<B: Backend> Controller<B> {
     fn handle(&mut self, msg: Msg) -> bool {
         let now = self.backend.now();
         match msg {
-            Msg::Hold { id, name, needs } => self.core.add_hold(id, HoldEntry { name, needs, since: now, until: None, wake: false }),
-            Msg::Needs(id, needs) => self.core.set_needs(id, needs),
+            Msg::Hold { id, name, needs, owner } => self.core.add_hold(id, HoldEntry { name, needs, owner, since: now, until: None, wake: false }),
+            Msg::Needs(id, needs) => self.core.set_needs(id, needs, now),
             Msg::Limit(id, until) => self.core.limit(id, until),
             Msg::Release(id) => {
-                self.core.release(id);
+                self.core.release(id, now);
             }
             Msg::Timer { id, entry, fire } => {
                 self.core.add_timer(id, entry);
@@ -271,11 +302,18 @@ impl<B: Backend> Controller<B> {
             Msg::Supply => self.led_stale = true,
             Msg::Button => match self.core.button(now) {
                 Button::Ignored => {}
-                Button::Sleep(Ok(())) => log!("power: button: going to sleep"),
-                Button::Sleep(Err(e)) => log!("power: button: {e}"),
-                Button::Cancelled => log!("power: button: staying awake"),
+                Button::Sleep(running) if running.is_empty() => log!("power: button: going to sleep"),
+                Button::Sleep(running) => log!("power: button: locked; sleeping once {} lets go", running.join(", ")),
+                Button::Locked => log!("power: button: locked"),
+                Button::Unlocked => log!("power: button: unlocked"),
                 Button::Woke => log!("power: button: waking up"),
             },
+            Msg::Lock => {
+                if self.core.lock(now) {
+                    log!("power: locked");
+                }
+            }
+            Msg::Front(app) => self.core.set_front(app),
             Msg::Sleep(wake_after, reply) => {
                 let asked = self.core.request_sleep(now, wake_after);
                 if let Err(e) = &asked {
@@ -290,7 +328,7 @@ impl<B: Backend> Controller<B> {
             }
             Msg::WakeUp => {
                 if self.core.wake_fully(now) {
-                    log!("power: waking up");
+                    log!("power: in use again");
                 }
             }
             Msg::Light(level) => {
@@ -315,7 +353,7 @@ impl<B: Backend> Controller<B> {
             // For a minute unless the timer said otherwise: a wake is one nobody's looking
             // at, and an owner that's stuck mustn't keep it up for good.
             let until = timer.limit.map(|limit| now + limit);
-            self.core.add_hold(id, HoldEntry { name: format!("timer {}", timer.name), needs: Needs::AWAKE, since: now, until, wake: true });
+            self.core.add_hold(id, HoldEntry { name: format!("timer {}", timer.name), needs: Needs::AWAKE, owner: None, since: now, until, wake: true });
             Hold::from_parts(id, Needs::AWAKE, self.handle.clone())
         });
         // If the owner went away meanwhile, the hold is dropped and released.
@@ -377,6 +415,7 @@ impl<B: Backend> Controller<B> {
                         Awake::Full if by_alarm => "the alarm, as asked",
                         Awake::Full => "not the alarm",
                         Awake::Dark => "the alarm, quietly",
+                        Awake::Locked => "locked",
                     }
                 );
             }
@@ -398,6 +437,7 @@ impl<B: Backend> Controller<B> {
     fn publish(&self, now: Duration, light: Light) {
         let state = match (self.core.awake(), light) {
             (Awake::Dark, _) => "awake quietly (for a timer)",
+            (Awake::Locked, _) => "locked",
             (Awake::Full, Light::Dim) => "awake, dimmed",
             (Awake::Full, _) => "awake",
         };
@@ -441,6 +481,7 @@ impl System {
             dim_after: settings::get(&keys::DIM),
             sleep_after: settings::get(&keys::SLEEP),
             sleep_after_on_usb: settings::get(&keys::USB_SLEEP),
+            button: settings::get(&keys::BUTTON),
         }
     }
 }
@@ -495,5 +536,9 @@ impl Backend for System {
         if let Err(e) = super::hw::set_led(led) {
             log!("power: led: {e}");
         }
+    }
+
+    fn set_locked(&mut self, locked: bool) {
+        crate::ui::set_locked(locked);
     }
 }
