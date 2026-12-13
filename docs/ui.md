@@ -370,11 +370,15 @@ pub enum Key {
 }
 ```
 
-- Every source produces this one type. Key events go to the focused layer
-  (the app, unless the sheet is open), there to the focused widget first,
-  then up through its ancestors (Escape closes a dialog, apps have
-  shortcuts). A widget can consume everything, so Tab and Escape never
-  escape it.
+- Every source produces this one type. Key events go to the layer on top (the power menu
+  or the sheet if one is open, otherwise the app), there to the focused widget first, then
+  up through its ancestors, until one takes the key (apps have shortcuts). A widget returns
+  `Ignored` for a key it has no use for, and a wrapper for a key aimed at it on the way up,
+  so that the runtime gets what none of them took: see Focus.
+- **On a Dwindle without a touchscreen, buttons are keys** (`src/ui/buttons.rs`), with the
+  board saying which key code is which button. The 5-way's arrows are the arrow keys and
+  its middle is Enter, the page buttons are PageDown and PageUp, and Back is Escape. Home
+  goes home and Menu opens or closes the sheet; the Keyboard button does nothing yet.
 - **The keyboard is coupled to fields only by a purpose hint**: text,
   number, email, URL, password, PIN, terminal or IPv4 address. It chooses the layout and
   never sees the text. A terminal's has a row more, in the same height: Esc, Tab, the
@@ -391,6 +395,20 @@ pub enum Key {
   would hide the keyboard and shift the app back. Tapping empty space blurs
   the field and hides the keyboard.
 - Tab and Shift-Tab move in tree order.
+- **The arrows move by direction** (`runtime/navigate.rs`), to the nearest focusable widget
+  that way: one level with the focused widget, overlapping it across the way of travel,
+  before one diagonally closer. With nothing focused, an arrow focuses the first widget on
+  the screen, in reading order; with the ring hidden by a touch, an arrow shows the ring
+  where focus is. A widget scrolled out of sight counts only in the scroll container that
+  has focus, so going down a list goes on through the list.
+- **The page keys turn a page** of the scroll container around the focus, or the first on
+  the screen, by the step a swipe turns. Focus that goes out of sight moves to the first
+  widget on the new page, in that container.
+- **Escape that nothing takes goes back.** An open tray puts itself away; an open dialog
+  takes the key and does nothing, as the dialog's own buttons close the dialog. Otherwise a back arrow that
+  does something (`Widget::back`: an icon button with `Icon::Back`) is pressed. With none,
+  the key goes to the host as the system's Back, which for the sheet or the power menu
+  closes that layer.
 - The focus ring shows only when focus moved by keyboard, like CSS's
   `:focus-visible`, and goes at the next touch, or when the tree goes out of sight, while
   the focused widget keeps focus; with touch, a text field shows only its cursor.
@@ -713,6 +731,11 @@ Screenshots and VNC show the panel's pixels.
   thick bar.
 - **Borders** 2 px (hairlines, separators), 3 px (controls), 6 px (focus
   ring). **Corners** gently rounded, one radius everywhere.
+- **Focus inside the border:** a control that has a border at rest, where focus only
+  thickens the border, also gets a 3 px ink ring 4 px inside the thick border, since a
+  600-pixel panel scales the two widths to a pixel or two apart. A control filled with ink
+  gets a paper ring just inside instead, as an ink border doesn't show on it. A control with
+  no border at rest gets neither: the border appearing is enough.
 - No dark mode.
 
 Widgets:

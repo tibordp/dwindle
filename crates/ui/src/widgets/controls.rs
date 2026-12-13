@@ -309,6 +309,25 @@ pub(super) fn colours(pressed: bool, filled: bool) -> (Grey, Grey) {
     }
 }
 
+/// A ring inside a focused control's thick border, where the thick border alone doesn't show
+/// focus plainly. A control filled with ink hides a border of ink altogether, and gets a ring
+/// of paper just inside. A control with a border at rest (`bordered`) shows focus only as that
+/// border thickening, which a small panel scales to a pixel or two of difference, so a control
+/// with a border, filled with paper, gets a ring of ink a little further in. A control with no
+/// border at rest needs no ring: the border appearing is plain enough. The corners of `r` are
+/// `radius`.
+pub(super) fn focus_inside(p: &mut Painter, r: Rect, radius: i32, fill: Grey, bordered: bool) {
+    let (inset, ring) = match (fill == theme::INK, bordered) {
+        (true, _) => (theme::FOCUS, theme::PAPER),
+        (false, true) => (theme::FOCUS + FOCUS_GAP, theme::INK),
+        (false, false) => return,
+    };
+    p.stroke_rounded(r.inset(inset), (radius - inset).max(0), theme::BORDER, ring);
+}
+
+/// The paper between a focused control's border and the ring inside it.
+const FOCUS_GAP: i32 = 4;
+
 pub struct Button<M> {
     label: String,
     on_press: Option<M>,
@@ -394,6 +413,9 @@ impl<M: Clone + Send + 'static> Widget<M> for Button<M> {
         p.fill_rounded(r, theme::RADIUS, fill);
         let border = if cx.shows_focus(tree.id) { theme::FOCUS } else { theme::BORDER };
         p.stroke_rounded(r, theme::RADIUS, border, if self.live() { theme::INK } else { theme::MID });
+        if cx.shows_focus(tree.id) {
+            focus_inside(p, r, theme::RADIUS, fill, true);
+        }
         if let Some((_, label)) = &s.label {
             let at = Point::new((r.w - label.width()) / 2, (r.h - label.height()) / 2);
             cx.fonts.draw(p, label, at);
@@ -559,6 +581,9 @@ impl<M: 'static> Widget<M> for Checkbox<M> {
         p.fill_rounded(r, theme::RADIUS / 2, fill);
         let border = if cx.shows_focus(tree.id) { theme::FOCUS } else { theme::BORDER };
         p.stroke_rounded(r, theme::RADIUS / 2, border, if self.on_toggle.is_some() { theme::INK } else { theme::MID });
+        if cx.shows_focus(tree.id) {
+            focus_inside(p, r, theme::RADIUS / 2, fill, true);
+        }
         if self.checked != s.press.shown {
             p.line(Point::new(r.x + 13, r.y + 29), Point::new(r.x + 24, r.y + 40), 7, mark);
             p.line(Point::new(r.x + 24, r.y + 40), Point::new(r.x + 43, r.y + 16), 7, mark);
@@ -678,6 +703,8 @@ impl<M: Clone + Send + 'static> Widget<M> for ListItem<M> {
         }
         if cx.shows_focus(tree.id) {
             p.stroke_rect(r, theme::FOCUS, theme::INK);
+            // A list item has a rule under it at rest, not a border.
+            focus_inside(p, r, 0, fill, false);
         }
         if let Some((_, title, detail)) = &s.texts {
             let total = title.height() + detail.as_ref().map_or(0, |d| d.height());

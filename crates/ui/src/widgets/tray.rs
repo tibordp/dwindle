@@ -6,7 +6,7 @@
 //! root of a view, and the app's state says whether there's one up.
 
 use crate::geom::{Point, Rect};
-use crate::input::TouchPhase;
+use crate::input::{Key, KeyState, TouchPhase};
 use crate::surface::Painter;
 use crate::theme;
 use crate::widget::{Constraints, Element, Event, EventCx, LayoutCx, PaintCx, Size, Status, Tree, Widget, event_child, forward, layout_child, paint_child};
@@ -64,6 +64,11 @@ impl<M: Clone + Send + 'static> Widget<M> for Tray<M> {
                 _ => Status::Handled,
             },
             (Some(t), Event::Key(_)) if tree.children[0].contains(t) => Status::Ignored,
+            // Back, with nothing in the tray taking it, puts the tray away.
+            (Some(t), Event::Key(k)) if t == tree.id && k.key == Key::Escape && k.state == KeyState::Pressed && self.on_dismiss.is_some() => {
+                cx.publish(self.on_dismiss.clone().unwrap());
+                Status::Handled
+            }
             (Some(_), _) => forward(&self.children, tree, cx, event),
             (None, Event::Touch(touch)) => {
                 if tree.children[1].bounds().contains(touch.at) {

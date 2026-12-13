@@ -28,6 +28,7 @@
 //! looks like any other tree. If it ends by itself, its place is taken by what
 //! [`Shell::stopped`] says to show.
 
+pub mod buttons;
 #[cfg(feature = "apps")]
 pub mod child;
 pub mod display;
@@ -44,7 +45,7 @@ use std::time::Duration;
 use dwindle_ui::compositor::{Compositor, Kind, LayerId, Panel, PanelUpdate, SharedSurface, Waveform, merge, merge_at_most};
 use dwindle_ui::geom::{Point, Rect};
 use dwindle_ui::gesture::{TopEdge, Verdict};
-use dwindle_ui::input::{KeyEvent, Purpose, Touch, TouchPhase};
+use dwindle_ui::input::{Key, KeyEvent, KeyState, Purpose, Touch, TouchPhase};
 use dwindle_ui::keyboard::{self, Typed};
 use dwindle_ui::runtime::Ui;
 use dwindle_ui::surface::Surface;
@@ -441,6 +442,13 @@ enum Msg {
     /// A frame, and the purpose its focused widget wants a keyboard for.
     Present { who: Who, damage: Vec<(Rect, Kind)>, purpose: Option<Purpose> },
     Typed(Typed),
+    /// A key from elsewhere, for whatever's on top: the power menu, the sheet or the app.
+    Key(KeyEvent),
+    /// A button of the board's.
+    Button(buttons::Action),
+    /// A tree had no use for a Back key: the system's Back, for an app; for the sheet or the
+    /// power menu, closing that layer.
+    Back(Who),
     System(Request),
     ToggleSheet(Reply<()>),
     Switch(String, Reply<()>),
@@ -546,6 +554,9 @@ trait Link<O>: Send {
     fn output(&mut self, out: O) -> bool;
 
     fn clipboard(&mut self, op: ClipboardOp) -> bool;
+
+    /// The tree had no use for a Back key, which is the host's.
+    fn back(&mut self) -> bool;
 }
 
 /// A tree in this process.
@@ -577,6 +588,10 @@ impl<O: Send + 'static> Link<O> for Here<O> {
             ClipboardOp::Paste(node) => Msg::Paste(self.who, node),
         };
         self.tx.send(msg).is_ok()
+    }
+
+    fn back(&mut self) -> bool {
+        self.tx.send(Msg::Back(self.who)).is_ok()
     }
 }
 
@@ -663,7 +678,11 @@ fn take<O: 'static>(ui: &mut Ui<O>, link: &mut impl Link<O>, input: Input<O>, sh
     match input {
         Input::Taken => link.taken(),
         Input::Touch(t) => ui.touch(t, now),
-        Input::Key(k) => ui.key(k, now),
+        Input::Key(k) => {
+            if !ui.key(k, now) && k.key == Key::Escape && k.state == KeyState::Pressed {
+                link.back();
+            }
+        }
         Input::Blur => ui.blur(now),
         Input::Pasted(node, text) => ui.pasted(node, text, now),
         Input::Insets(covered) => {
@@ -855,6 +874,7 @@ pub fn run(shell: Shell, runtime: tokio::runtime::Handle) -> io::Result<()> {
         Some(touch) => spawn_touch(touch, w as u32, h as u32, tx.clone()),
         None => log!("ui: no touchscreen"),
     }
+    buttons::spawn(board.buttons, tx.clone());
     let _ = TX.set(tx.clone());
 
     let outbox = SharedOutbox::default();
@@ -930,6 +950,23 @@ impl Host {
         match msg {
             // Nobody's using a locked screen: a finger on it is in a pocket.
             Msg::Touch(_) if self.locked => {}
+            // Nor a button, but the power button, which isn't one of these.
+            Msg::Key(_) | Msg::Button(_) if self.locked => {}
+            Msg::Key(k) => self.tell_top(k),
+            Msg::Button(buttons::Action::Key(k)) => self.tell_top(k),
+            Msg::Button(buttons::Action::Home) => self.system(Request::Home, now),
+            Msg::Button(buttons::Action::Menu) if self.kiosk.is_some() => {}
+            Msg::Button(buttons::Action::Menu) => {
+                if self.c.is_visible(self.sheet.id) {
+                    self.close_sheet();
+                } else {
+                    self.open_sheet(now);
+                }
+            }
+            Msg::Back(Who::App(id)) if self.front_id() == Some(id) => self.system(Request::Back, now),
+            Msg::Back(Who::Sheet) => self.close_sheet(),
+            Msg::Back(Who::Power) => self.close_power(),
+            Msg::Back(_) => {}
             Msg::Touch(touches) => {
                 for t in touches {
                     self.touch(t, now);
@@ -1207,6 +1244,19 @@ impl Host {
     fn tell_front(&self, input: Input<Request>) {
         if let Some(layer) = self.apps.get(self.front).and_then(|s| s.layer.as_ref()) {
             let _ = layer.input.send(input);
+        }
+    }
+
+    /// A key for the power menu if the menu is open, or else the sheet if the sheet is, or else
+    /// the app in front.
+    fn tell_top(&self, key: KeyEvent) {
+        let input = Input::Key(key);
+        if self.c.is_visible(self.power.id) {
+            let _ = self.power.input.send(input);
+        } else if self.c.is_visible(self.sheet.id) {
+            let _ = self.sheet.input.send(input);
+        } else {
+            self.tell_front(input);
         }
     }
 
@@ -1948,10 +1998,10 @@ pub fn remote_touch(phase: touch::Phase, x: i32, y: i32) {
     }
 }
 
-/// A key from elsewhere, for the app in front.
+/// A key from elsewhere, for whatever's on top.
 pub fn remote_key(key: KeyEvent) {
     power::activity();
-    if let Err(e) = send(Msg::Typed(Typed::Key(key))) {
+    if let Err(e) = send(Msg::Key(key)) {
         log!("ui: remote key: {e}");
     }
 }

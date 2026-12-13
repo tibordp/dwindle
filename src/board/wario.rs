@@ -29,6 +29,7 @@ pub static MUSCAT: Board = Board {
         protocol: crate::ui::touch::Protocol::B,
         grip_suppression: Some("/sys/devices/platform/imx-i2c.1/i2c-1/1-0024/main_ttsp_core.cyttsp4_i2c_adapter/enable_grip_suppression"),
     }),
+    buttons: &[],
     power_button: PowerButton::Input("/dev/input/event0"),
     power: Power {
         battery: "/sys/class/power_supply/max77696-battery",

@@ -4,7 +4,7 @@
 use std::any::Any;
 
 use crate::geom::{Point, Rect};
-use crate::input::{Touch, TouchPhase};
+use crate::input::{Key, KeyState, Touch, TouchPhase};
 use crate::surface::{Grey, Painter};
 use crate::theme;
 use crate::widget::{
@@ -487,6 +487,16 @@ impl<M: 'static> Scroll<M> {
     fn max_offset(tree: &Tree) -> i32 {
         (tree.children[0].size.h - tree.size.h).max(0)
     }
+
+    /// How far a page turns: a screenful, less a little to read on from.
+    fn step(tree: &Tree) -> i32 {
+        (tree.size.h - theme::SPACE_L).max(1)
+    }
+}
+
+/// Whether `tree` is a scroll container's, whose view clips what's inside.
+pub fn is_scroll(tree: &Tree) -> bool {
+    tree.state.is::<ScrollState>()
 }
 
 impl<M: 'static> Widget<M> for Scroll<M> {
@@ -570,7 +580,7 @@ impl<M: 'static> Widget<M> for Scroll<M> {
                 Status::Handled
             }
             Event::Touch(t @ Touch { phase: TouchPhase::Up, .. }) => {
-                let (view_h, max) = (tree.size.h, Self::max_offset(tree));
+                let (view_h, max, step) = (tree.size.h, Self::max_offset(tree), Self::step(tree));
                 let s: &mut ScrollState = tree.state_mut();
                 let claimed = s.drag.as_ref().filter(|d| d.finger == t.finger && d.claimed).map(|d| d.start.y - t.at.y);
                 s.drag = None;
@@ -578,7 +588,6 @@ impl<M: 'static> Widget<M> for Scroll<M> {
                     return if ours { Status::Handled } else { forward(&self.child, tree, cx, event) };
                 };
                 // A deliberate drag turns the page; a nudge doesn't.
-                let step = (view_h - theme::SPACE_L).max(1);
                 s.offset = if moved > view_h / 6 {
                     (s.page + step).min(max)
                 } else if moved < -view_h / 6 {
@@ -597,6 +606,24 @@ impl<M: 'static> Widget<M> for Scroll<M> {
             }
             Event::Cancel(_) if ours => {
                 tree.state_mut::<ScrollState>().drag = None;
+                Status::Handled
+            }
+            // A page key nothing inside took. At either end the key is left for a container
+            // around this one.
+            Event::Key(k) if ours && k.state == KeyState::Pressed && matches!(k.key, Key::PageDown | Key::PageUp) => {
+                let (step, max) = (Self::step(tree), Self::max_offset(tree));
+                let s: &mut ScrollState = tree.state_mut();
+                let to = if k.key == Key::PageDown { (s.offset + step).min(max) } else { (s.offset - step).max(0) };
+                if to == s.offset || s.drag.is_some() {
+                    return Status::Ignored;
+                }
+                s.offset = to;
+                s.page = to;
+                tree.children[0].offset = Point::new(0, -to);
+                cx.invalidate();
+                if let Some(f) = self.on_turn {
+                    cx.publish(f(to));
+                }
                 Status::Handled
             }
             _ => forward(&self.child, tree, cx, event),

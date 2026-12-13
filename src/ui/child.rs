@@ -267,6 +267,10 @@ impl Link<Request> for ToHost {
         };
         self.outgoing.send(encode(&message)).is_ok()
     }
+
+    fn back(&mut self) -> bool {
+        self.output(Request::Back)
+    }
 }
 
 /// Runs `root` until the far end of `socket` closes.

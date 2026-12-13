@@ -1,7 +1,7 @@
 //! Showing and setting an amount: a meter, a slider in steps, and a slim progress bar.
 
 use crate::geom::Rect;
-use crate::input::{Touch, TouchPhase};
+use crate::input::{Key, KeyState, Touch, TouchPhase};
 use crate::surface::Painter;
 use crate::theme;
 use crate::widget::{Constraints, Event, EventCx, LayoutCx, PaintCx, Size, Status, Tree, Widget, for_me};
@@ -52,11 +52,16 @@ impl<M: 'static> Slider<M> {
 const GAP: i32 = theme::SPACE_XS;
 
 impl<M: Send + 'static> Widget<M> for Slider<M> {
+    fn focusable(&self) -> bool {
+        self.on_change.is_some()
+    }
+
     fn layout(&self, _: &mut Tree, _: &mut LayoutCx, c: Constraints) -> Size {
         c.constrain(Size::new(c.bounded_width().unwrap_or(600), theme::TOUCH))
     }
 
-    fn paint(&self, tree: &Tree, _: &mut PaintCx, p: &mut Painter) {
+    fn paint(&self, tree: &Tree, cx: &mut PaintCx, p: &mut Painter) {
+
         let n = self.steps as i32;
         for i in 0..n {
             let (x0, x1) = (tree.size.w * i / n, tree.size.w * (i + 1) / n - GAP);
@@ -67,6 +72,10 @@ impl<M: Send + 'static> Widget<M> for Slider<M> {
                 p.stroke_rect(r, theme::BORDER, theme::INK);
             }
         }
+        // Focus, as a control's border thickens: around all the steps, in place.
+        if cx.shows_focus(tree.id) {
+            p.stroke_rect(Rect::new(0, 0, tree.size.w - GAP, tree.size.h), theme::FOCUS, theme::INK);
+        }
     }
 
     fn event(&self, tree: &mut Tree, cx: &mut EventCx<M>, event: &Event) -> Status {
@@ -74,6 +83,21 @@ impl<M: Send + 'static> Widget<M> for Slider<M> {
             return Status::Ignored;
         }
         let Some(f) = self.on_change else { return Status::Ignored };
+        // A step at a time from the keys, as arrows on a 5-way.
+        if let Event::Key(k) = event
+            && k.state == KeyState::Pressed
+        {
+            let value = match k.key {
+                Key::Left => self.value.saturating_sub(1),
+                Key::Right => (self.value + 1).min(self.steps),
+                _ => return Status::Ignored,
+            };
+            if value != self.value {
+                cx.feedback(Rect::new(0, 0, tree.size.w, tree.size.h));
+                cx.publish(f(value));
+            }
+            return Status::Handled;
+        }
         let Event::Touch(Touch { finger, at, phase }) = *event else { return Status::Ignored };
         if phase == TouchPhase::Down {
             cx.capture(finger);

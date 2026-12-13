@@ -76,6 +76,8 @@ pub struct Board {
     pub panel: Panel,
     /// The touchscreen, on a board that has one.
     pub touch: Option<Touch>,
+    /// Buttons that drive the interface, on a board without a touchscreen.
+    pub buttons: &'static [crate::ui::buttons::Buttons],
     pub power_button: PowerButton,
     pub power: Power,
     pub usb: Usb,

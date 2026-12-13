@@ -1729,3 +1729,330 @@ fn tab_shows_the_ring_on_the_only_thing_that_takes_focus() {
     ui.key(KeyEvent::press(Key::F(5)), ms(30));
     assert!(!ui.dirty());
 }
+
+/// Buttons in rows for the arrows to move among, a back arrow, and a dialog or a tray
+/// that can be up.
+#[derive(Default)]
+struct Pad {
+    dialog: bool,
+    tray: bool,
+}
+
+#[derive(Default)]
+struct PadState {
+    pressed: Vec<&'static str>,
+    /// The tray was put away.
+    dismissed: bool,
+}
+
+#[derive(Clone)]
+enum PadMsg {
+    Press(&'static str),
+    Dismiss,
+}
+
+impl Component for Pad {
+    type State = PadState;
+    type Msg = PadMsg;
+    type Out = ();
+
+    fn update(&self, s: &mut PadState, msg: PadMsg) -> Update<PadMsg, ()> {
+        match msg {
+            PadMsg::Press(name) => s.pressed.push(name),
+            PadMsg::Dismiss => s.dismissed = true,
+        }
+        Update::none()
+    }
+
+    fn view(&self, s: &PadState) -> Element<PadMsg> {
+        use crate::widgets::{Icon, icon_button, row, tray};
+        let content = column([
+            icon_button(Icon::Back).on_press(PadMsg::Press("back")).into(),
+            row([button("A").on_press(PadMsg::Press("A")).into(), button("B").on_press(PadMsg::Press("B")).into()]).spacing(100).into(),
+            button("Wide one").on_press(PadMsg::Press("wide")).into(),
+        ])
+        .spacing(40)
+        .padding(20);
+        let dialog = self.dialog.then(|| dialog("Sure?").button("Yes", PadMsg::Press("yes")));
+        let inner = modal(content, dialog);
+        let up = (self.tray && !s.dismissed).then(|| Element::from(button("In the tray").on_press(PadMsg::Press("tray"))));
+        let mut t = tray(inner, up);
+        t = t.on_dismiss(PadMsg::Dismiss);
+        t.into()
+    }
+}
+
+fn pressed(ui: &Ui) -> Vec<&'static str> {
+    live::<Pad>(&ui.tree).unwrap().pressed.clone()
+}
+
+/// The label of the focused widget's message, by pressing it with Enter.
+fn press_focused(ui: &mut Ui, now: Duration) -> &'static str {
+    assert!(ui.key(KeyEvent::press(Key::Enter), now));
+    *pressed(ui).last().unwrap()
+}
+
+#[test]
+fn arrows_move_focus_by_direction_starting_from_the_top() {
+    let (mut ui, _) = start(component(Pad::default()));
+    assert!(ui.key(KeyEvent::press(Key::Down), ms(0)));
+    assert!(ui.focus_visible);
+    assert_eq!(press_focused(&mut ui, ms(1)), "back", "nothing focused: the first on the screen");
+    ui.key(KeyEvent::press(Key::Down), ms(10));
+    assert_eq!(press_focused(&mut ui, ms(11)), "A");
+    ui.key(KeyEvent::press(Key::Right), ms(20));
+    assert_eq!(press_focused(&mut ui, ms(21)), "B");
+    ui.key(KeyEvent::press(Key::Down), ms(30));
+    assert_eq!(press_focused(&mut ui, ms(31)), "wide");
+    ui.key(KeyEvent::press(Key::Up), ms(40));
+    assert_eq!(press_focused(&mut ui, ms(41)), "A", "the nearer of the two above");
+    // At an edge, focus stays where it is, and the key counts as taken.
+    assert!(ui.key(KeyEvent::press(Key::Left), ms(50)));
+    assert_eq!(press_focused(&mut ui, ms(51)), "A");
+}
+
+#[test]
+fn after_a_touch_an_arrow_shows_the_ring_before_it_moves() {
+    let (mut ui, _) = start(component(Pad::default()));
+    ui.key(KeyEvent::press(Key::Down), ms(0));
+    ui.key(KeyEvent::press(Key::Down), ms(10));
+    tap(&mut ui, Point::new(W - 5, H - 5), ms(20));
+    assert!(!ui.focus_visible);
+    ui.key(KeyEvent::press(Key::Right), ms(30));
+    assert!(ui.focus_visible);
+    assert_eq!(press_focused(&mut ui, ms(31)), "A", "shown where it was, not moved");
+}
+
+#[test]
+fn escape_presses_the_screens_back_arrow_and_is_otherwise_the_systems() {
+    let (mut ui, _) = start(component(Pad::default()));
+    assert!(ui.key(KeyEvent::press(Key::Escape), ms(0)));
+    assert_eq!(pressed(&ui), ["back"]);
+    // Without a back arrow, the key isn't taken: an app's tree hands Escape to the system as Back.
+    let (mut bare, _) = start(component(Form));
+    assert!(!bare.key(KeyEvent::press(Key::Escape), ms(0)));
+    assert!(!bare.key(KeyEvent { state: KeyState::Released, ..KeyEvent::press(Key::Escape) }, ms(1)), "nor its release");
+}
+
+#[test]
+fn escape_puts_a_tray_away_but_leaves_a_dialog_to_its_buttons() {
+    let (mut ui, mut s) = start(component(Pad { tray: true, dialog: false }));
+    assert!(ui.key(KeyEvent::press(Key::Escape), ms(0)));
+    render(&mut ui, &mut s);
+    assert!(live::<Pad>(&ui.tree).unwrap().dismissed, "the tray is put away");
+    assert!(pressed(&ui).is_empty(), "and the back arrow behind it isn't pressed");
+
+    ui.set_root(component(Pad { tray: false, dialog: true }));
+    render(&mut ui, &mut s);
+    assert!(ui.key(KeyEvent::press(Key::Escape), ms(10)), "taken");
+    assert!(pressed(&ui).is_empty(), "but nothing pressed");
+    ui.key(KeyEvent::press(Key::Down), ms(20));
+    assert_eq!(press_focused(&mut ui, ms(21)), "yes", "the arrows reach only the dialog's buttons");
+}
+
+/// A long column of buttons, in a scroll container.
+struct Long;
+
+impl Component for Long {
+    type State = PadState;
+    type Msg = PadMsg;
+    type Out = ();
+
+    fn update(&self, s: &mut PadState, msg: PadMsg) -> Update<PadMsg, ()> {
+        if let PadMsg::Press(name) = msg {
+            s.pressed.push(name);
+        }
+        Update::none()
+    }
+
+    fn view(&self, _: &PadState) -> Element<PadMsg> {
+        const NAMES: [&str; 30] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29"];
+        scroll(column(NAMES.iter().map(|n| button(*n).on_press(PadMsg::Press(n)).into())).spacing(20)).into()
+    }
+}
+
+fn long_pressed(ui: &Ui) -> Vec<&'static str> {
+    live::<Long>(&ui.tree).unwrap().pressed.clone()
+}
+
+#[test]
+fn page_keys_turn_the_page_and_focus_goes_with_it() {
+    let (mut ui, mut s) = start(component(Long));
+    // Nothing focused: the page turns all the same.
+    assert!(ui.key(KeyEvent::press(Key::PageDown), ms(0)));
+    let turned = render(&mut ui, &mut s);
+    assert!(!turned.is_empty());
+    assert_eq!(ui.focused(), None);
+    ui.key(KeyEvent::press(Key::Down), ms(10));
+    ui.key(KeyEvent::press(Key::Enter), ms(11));
+    let first_on_page2: usize = long_pressed(&ui)[0].parse().unwrap();
+    assert!(first_on_page2 > 3, "the first button on the second page, not the first of all: {first_on_page2}");
+    // Focused, the page turns and focus goes to the first on the new page.
+    ui.key(KeyEvent::press(Key::PageDown), ms(20));
+    ui.key(KeyEvent::press(Key::Enter), ms(21));
+    let first_on_page3: usize = long_pressed(&ui)[1].parse().unwrap();
+    assert!(first_on_page3 > first_on_page2 + 3, "{first_on_page3} after {first_on_page2}");
+    ui.key(KeyEvent::press(Key::PageUp), ms(30));
+    ui.key(KeyEvent::press(Key::Enter), ms(31));
+    assert_eq!(long_pressed(&ui)[2].parse::<usize>().unwrap(), first_on_page2, "back a page");
+}
+
+#[test]
+fn arrows_past_the_page_scroll_the_focus_into_view() {
+    let (mut ui, mut s) = start(component(Long));
+    for i in 0..12 {
+        ui.key(KeyEvent::press(Key::Down), ms(i * 10));
+        render(&mut ui, &mut s);
+    }
+    let f = ui.focused().unwrap();
+    let shows = ui.shows(f).unwrap();
+    assert_eq!(Some(shows), ui.rect_of(f), "all of it on the screen");
+}
+
+/// A button above a long list that scrolls.
+struct Headed;
+
+impl Component for Headed {
+    type State = PadState;
+    type Msg = PadMsg;
+    type Out = ();
+
+    fn update(&self, s: &mut PadState, msg: PadMsg) -> Update<PadMsg, ()> {
+        if let PadMsg::Press(name) = msg {
+            s.pressed.push(name);
+        }
+        Update::none()
+    }
+
+    fn view(&self, _: &PadState) -> Element<PadMsg> {
+        use crate::widgets::expand;
+        const NAMES: [&str; 30] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29"];
+        let list = scroll(column(NAMES.iter().map(|n| button(*n).on_press(PadMsg::Press(n)).into())).spacing(20));
+        column([button("Top").on_press(PadMsg::Press("top")).into(), expand(list).into()]).spacing(20).into()
+    }
+}
+
+fn headed_last(ui: &mut Ui, now: Duration) -> &'static str {
+    ui.key(KeyEvent::press(Key::Enter), now);
+    *live::<Headed>(&ui.tree).unwrap().pressed.last().unwrap()
+}
+
+#[test]
+fn a_page_turned_in_a_list_keeps_focus_in_the_list_and_whats_hidden_is_skipped() {
+    let (mut ui, mut s) = start(component(Headed));
+    ui.key(KeyEvent::press(Key::Down), ms(0));
+    ui.key(KeyEvent::press(Key::Down), ms(10));
+    render(&mut ui, &mut s);
+    assert_eq!(headed_last(&mut ui, ms(11)), "0");
+    ui.key(KeyEvent::press(Key::PageDown), ms(20));
+    render(&mut ui, &mut s);
+    let first: usize = headed_last(&mut ui, ms(21)).parse().expect("still in the list, not the button above it");
+    assert!(first > 3, "on the new page: {first}");
+    // Up to the button and down again: the first item that shows, not one scrolled away above.
+    for i in 0..30 {
+        if headed_last(&mut ui, ms(30 + i)) == "top" {
+            break;
+        }
+        ui.key(KeyEvent::press(Key::Up), ms(30 + i));
+        render(&mut ui, &mut s);
+    }
+    ui.key(KeyEvent::press(Key::Down), ms(100));
+    render(&mut ui, &mut s);
+    let below: usize = headed_last(&mut ui, ms(101)).parse().unwrap();
+    let f = ui.focused().unwrap();
+    assert_eq!(ui.shows(f), ui.rect_of(f), "item {below} shows whole");
+}
+
+#[test]
+fn focus_passing_through_a_field_leaves_nothing_behind() {
+    let (mut ui, mut s) = start(component(Form));
+    // As the host does: the keyboard comes up for the field, and goes.
+    for (i, key) in [Key::Down, Key::Down].into_iter().enumerate() {
+        ui.key(KeyEvent::press(key), ms(i as u64 * 10));
+        ui.set_insets(if ui.purpose().is_some() { 400 } else { 0 });
+        render(&mut ui, &mut s);
+    }
+    assert!(s.pixels == ui.frame().pixels, "what was presented is the frame");
+}
+
+/// A button and an app tile with no box, for the arrows to focus.
+struct Rings;
+
+impl Component for Rings {
+    type State = PadState;
+    type Msg = PadMsg;
+    type Out = ();
+
+    fn update(&self, _: &mut PadState, _: PadMsg) -> Update<PadMsg, ()> {
+        Update::none()
+    }
+
+    fn view(&self, _: &PadState) -> Element<PadMsg> {
+        use crate::widgets::{Icon, app_tile};
+        column([button("Bordered").on_press(PadMsg::Press("button")).into(), app_tile(Icon::Back, "Bare").on_press(PadMsg::Press("tile")).into()])
+            .spacing(40)
+            .padding(20)
+            .into()
+    }
+}
+
+#[test]
+fn a_ring_inside_the_border_marks_focus_only_where_a_border_was_there_already() {
+    let (mut ui, mut s) = start(component(Rings));
+    // Where the ring goes: inside the thick border, past the gap, at the middle of the top.
+    let ring = |ui: &Ui| {
+        let r = ui.rect_of(ui.focused().unwrap()).unwrap();
+        ui.frame().get(r.x + r.w / 2, r.y + theme::FOCUS + 5)
+    };
+    ui.key(KeyEvent::press(Key::Down), ms(0));
+    render(&mut ui, &mut s);
+    assert_eq!(ring(&ui), theme::INK, "a button's border only thickens: a ring shows focus");
+    ui.key(KeyEvent::press(Key::Down), ms(10));
+    render(&mut ui, &mut s);
+    assert_eq!(ring(&ui), theme::PAPER, "a tile with no box gets a border, which is enough");
+}
+
+/// Three buttons in a row, the middle one with something to do when held.
+struct Held;
+
+impl Component for Held {
+    type State = PadState;
+    type Msg = PadMsg;
+    type Out = ();
+
+    fn update(&self, s: &mut PadState, msg: PadMsg) -> Update<PadMsg, ()> {
+        if let PadMsg::Press(name) = msg {
+            s.pressed.push(name);
+        }
+        Update::none()
+    }
+
+    fn view(&self, _: &PadState) -> Element<PadMsg> {
+        use crate::widgets::{on_long_press, row};
+        row([
+            button("A").on_press(PadMsg::Press("A")).into(),
+            on_long_press(button("B").on_press(PadMsg::Press("B")), PadMsg::Press("held")).into(),
+            button("C").on_press(PadMsg::Press("C")).into(),
+        ])
+        .spacing(40)
+        .padding(20)
+        .into()
+    }
+}
+
+#[test]
+fn arrows_pass_through_a_widget_with_a_long_press() {
+    let (mut ui, _) = start(component(Held));
+    let last = |ui: &mut Ui, now| {
+        ui.key(KeyEvent::press(Key::Enter), now);
+        *live::<Held>(&ui.tree).unwrap().pressed.last().unwrap()
+    };
+    ui.key(KeyEvent::press(Key::Right), ms(0));
+    ui.key(KeyEvent::press(Key::Right), ms(10));
+    assert_eq!(last(&mut ui, ms(11)), "B");
+    ui.key(KeyEvent::press(Key::Right), ms(20));
+    assert_eq!(last(&mut ui, ms(21)), "C", "on past the button that's held for more");
+    ui.key(KeyEvent::press(Key::Left), ms(30));
+    ui.key(KeyEvent::press(Key::Tab), ms(40));
+    assert_eq!(last(&mut ui, ms(41)), "C", "and Tab too");
+}

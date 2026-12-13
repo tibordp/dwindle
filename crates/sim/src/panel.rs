@@ -91,7 +91,14 @@ impl Panel for SimPanel {
         let r = update.rect;
         let mut pixels = Surface::new(r.w, r.h, 255);
         pixels.copy_rect(&self.fb, r, dwindle_ui::geom::Point::new(0, 0));
-        self.pending.push(Pending { update, pixels, started: self.now, flashed: false });
+        // As the EPDC does, an update over pixels another is still changing waits for that one
+        // to finish: otherwise a slow update that started first would finish last, and put
+        // back the picture the slow update was showing.
+        let started = (self.pending.iter())
+            .filter(|p| p.update.rect.intersects(&r))
+            .map(|p| p.started + latency(p.update.waveform))
+            .fold(self.now, Duration::max);
+        self.pending.push(Pending { update, pixels, started, flashed: false });
         self.recent.push(Shown { update, at: self.now });
     }
 }

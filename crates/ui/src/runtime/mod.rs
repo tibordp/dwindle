@@ -78,6 +78,9 @@ pub struct Ui<O: 'static = ()> {
 }
 
 mod menu;
+mod navigate;
+
+use navigate::Direction;
 
 impl<O: 'static> Ui<O> {
     /// `root` is usually `component(app)`.
@@ -386,30 +389,167 @@ impl<O: 'static> Ui<O> {
         }
     }
 
-    pub fn key(&mut self, key: KeyEvent, now: Duration) {
+    /// A key, to the focused widget and then up through the widget's ancestors. A key none of
+    /// them takes moves focus (Tab, the arrows), turns a page (the page keys) or goes back
+    /// (Escape). Returns whether anything took the key: an Escape nothing took is the
+    /// system's, as Back.
+    pub fn key(&mut self, key: KeyEvent, now: Duration) -> bool {
         self.close_menu();
+        let pages = matches!(key.key, Key::PageUp | Key::PageDown);
         if let Some(path) = self.focus.and_then(|f| self.tree.path(f)) {
             for node in path.into_iter().rev() {
                 if self.dispatch(Some(node), &Event::Key(key), now) == Status::Handled {
-                    return;
+                    if pages {
+                        self.keep_focus_on_page(self.scroll_around(node), now);
+                    }
+                    return true;
                 }
             }
         }
-        if key.key == Key::Tab && key.state == KeyState::Pressed {
-            let mut order = Vec::new();
-            self.tree.focusables(&mut order);
-            if order.is_empty() {
-                return;
-            }
-            let at = self.focus.and_then(|f| order.iter().position(|&n| n == f));
-            let next = match (at, key.modifiers.shift) {
-                (None, false) => 0,
-                (None, true) => order.len() - 1,
-                (Some(i), false) => (i + 1) % order.len(),
-                (Some(i), true) => (i + order.len() - 1) % order.len(),
-            };
-            self.set_focus(Some(order[next]), true, now);
+        if key.state != KeyState::Pressed {
+            return false;
         }
+        match key.key {
+            Key::Tab => {
+                let mut order = Vec::new();
+                self.tree.focusables(&mut order);
+                if order.is_empty() {
+                    return false;
+                }
+                let at = self.focus.and_then(|f| order.iter().position(|&n| n == f));
+                let next = match (at, key.modifiers.shift) {
+                    (None, false) => 0,
+                    (None, true) => order.len() - 1,
+                    (Some(i), false) => (i + 1) % order.len(),
+                    (Some(i), true) => (i + order.len() - 1) % order.len(),
+                };
+                self.set_focus(Some(order[next]), true, now);
+                true
+            }
+            Key::Up => self.move_focus(Direction::Up, now),
+            Key::Down => self.move_focus(Direction::Down, now),
+            Key::Left => self.move_focus(Direction::Left, now),
+            Key::Right => self.move_focus(Direction::Right, now),
+            Key::PageUp | Key::PageDown => {
+                // With nothing focused inside a scroll container, the first one on the screen.
+                let Some(scroll) = self.first_scroll() else { return false };
+                let turned = self.dispatch(Some(scroll), &Event::Key(key), now) == Status::Handled;
+                if turned {
+                    self.keep_focus_on_page(Some(scroll), now);
+                }
+                turned
+            }
+            Key::Escape => self.go_back(now),
+            _ => false,
+        }
+    }
+
+    /// Where `id` is, in the tree's coordinates.
+    fn rect_of(&self, id: NodeId) -> Option<Rect> {
+        let at = self.tree.position(id)?;
+        let size = self.tree.find(id)?.size;
+        Some(Rect::new(at.x, at.y, size.w, size.h))
+    }
+
+    /// The part of the screen `id` shows in: the screen, less what scroll containers around
+    /// `id` clip, less what's covered. `None` if `id` doesn't show at all.
+    fn shows(&self, id: NodeId) -> Option<Rect> {
+        fn go(tree: &Tree, id: NodeId, origin: Point, clip: Rect) -> Option<Rect> {
+            let here = Rect::new(origin.x, origin.y, tree.size.w, tree.size.h);
+            let clip = if crate::widgets::is_scroll(tree) { clip.intersect(&here) } else { clip };
+            if tree.id == id {
+                return Some(here.intersect(&clip));
+            }
+            tree.children.iter().find(|c| c.contains(id)).and_then(|c| go(c, id, Point::new(origin.x + c.offset.x, origin.y + c.offset.y), clip))
+        }
+        let screen = Rect::new(0, self.shift, self.size.w, self.size.h - self.covered);
+        go(&self.tree, id, Point::default(), screen).filter(|r| !r.is_empty())
+    }
+
+    /// Every focusable widget not behind a dialog, and where each one is.
+    fn focusable_rects(&self) -> Vec<(NodeId, Rect)> {
+        let mut order = Vec::new();
+        self.tree.focusables(&mut order);
+        order.into_iter().filter_map(|n| Some((n, self.rect_of(n)?))).collect()
+    }
+
+    /// The scroll container `id` is in, or is, if any: the innermost.
+    fn scroll_around(&self, id: NodeId) -> Option<NodeId> {
+        let path = self.tree.path(id)?;
+        path.into_iter().rev().find(|&n| self.tree.find(n).is_some_and(crate::widgets::is_scroll))
+    }
+
+    /// Moves focus to the nearest widget `dir` of the focused one, or with none focused, to
+    /// the first on the screen. Returns whether there's anything to focus. A focused widget
+    /// whose ring a touch hid only gets its ring back.
+    fn move_focus(&mut self, dir: Direction, now: Duration) -> bool {
+        let candidates = self.focusable_rects();
+        if candidates.is_empty() {
+            return false;
+        }
+        let focus = self.focus.filter(|f| candidates.iter().any(|(n, _)| n == f));
+        // A widget scrolled out of sight counts only in the scroll container that has focus, so
+        // that going down a list goes on through the list. Anywhere else, a hidden widget isn't
+        // where its position says.
+        let scroll = focus.and_then(|f| self.scroll_around(f));
+        let candidates: Vec<(NodeId, Rect)> =
+            candidates.into_iter().filter(|&(n, _)| self.shows(n).is_some() || (scroll.is_some() && self.scroll_around(n) == scroll)).collect();
+        let from = focus.and_then(|f| self.rect_of(f));
+        let next = match from {
+            Some(_) if !self.focus_visible => self.focus,
+            Some(from) => navigate::nearest(from, dir, &candidates).or(self.focus),
+            None => navigate::first(&candidates, Rect::new(0, self.shift, self.size.w, self.size.h - self.covered)),
+        };
+        self.set_focus(next, true, now);
+        true
+    }
+
+    /// After `scroll` turned a page: focus that's gone out of sight goes to the first widget on
+    /// the new page.
+    fn keep_focus_on_page(&mut self, scroll: Option<NodeId>, now: Duration) {
+        let Some(f) = self.focus else { return };
+        let shown = self.shows(f).zip(self.rect_of(f)).is_some_and(|(shows, at)| shows == at);
+        if shown {
+            return;
+        }
+        let inside = |n: NodeId| scroll.is_none_or(|s| self.tree.find(s).is_some_and(|t| t.contains(n)));
+        let on_page: Vec<(NodeId, Rect)> = self.focusable_rects().into_iter().filter(|&(n, r)| inside(n) && self.shows(n) == Some(r)).collect();
+        let next = on_page.iter().min_by_key(|(_, r)| (r.y, r.x)).map(|(n, _)| *n);
+        let visible = self.focus_visible;
+        self.set_focus(next, visible, now);
+        // Moving focus isn't to move the page back.
+        self.reveal = false;
+    }
+
+    /// The first scroll container not behind a dialog, depth first.
+    fn first_scroll(&self) -> Option<NodeId> {
+        fn go(tree: &Tree) -> Option<NodeId> {
+            if crate::widgets::is_scroll(tree) {
+                return Some(tree.id);
+            }
+            let children = match tree.children.split_last() {
+                Some((last, _)) if tree.modal => std::slice::from_ref(last),
+                _ => &tree.children[..],
+            };
+            children.iter().find_map(go)
+        }
+        go(&self.tree)
+    }
+
+    /// Escape that nothing took: presses the screen's way back, if the screen has one. An open
+    /// dialog or tray is offered the key first: a tray puts itself away, and a dialog takes the
+    /// key and does nothing, as the dialog's own buttons close it. Returns whether the key was
+    /// taken.
+    fn go_back(&mut self, now: Duration) -> bool {
+        if let Some(modal) = self.tree.modal_node() {
+            self.dispatch(Some(modal), &Event::Key(KeyEvent::press(Key::Escape)), now);
+            return true;
+        }
+        if let Some(back) = self.tree.way_back() {
+            self.dispatch(Some(back), &Event::Key(KeyEvent::press(Key::Enter)), now);
+            return true;
+        }
+        false
     }
 
     /// Fires due timers and polls tasks. Returns when the next timer is due.

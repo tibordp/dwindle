@@ -406,6 +406,7 @@ impl<M: Clone + Send + 'static> Widget<M> for AppTile<M> {
         }
         if cx.shows_focus(tree.id) {
             p.stroke_rounded(r, theme::RADIUS, theme::FOCUS, theme::INK);
+            super::controls::focus_inside(p, r, theme::RADIUS, fill, self.boxed);
         }
         let (size, icon) = self.icon_size();
         self.icon.draw(cx.fonts, p, Point::new(r.w / 2, theme::SPACE_S + icon / 2), size, ink);
@@ -520,6 +521,11 @@ impl<M: Clone + Send + 'static> Widget<M> for IconButton<M> {
         self.live()
     }
 
+    /// A back arrow that does something is the screen's way back.
+    fn back(&self) -> bool {
+        self.icon == Icon::Back && self.live()
+    }
+
     fn layout(&self, _: &mut Tree, _: &mut LayoutCx, c: Constraints) -> Size {
         let side = if self.small { theme::TOUCH } else { theme::ROW };
         c.constrain(Size::new(self.width.unwrap_or(side), self.height.unwrap_or(side)))
@@ -537,6 +543,9 @@ impl<M: Clone + Send + 'static> Widget<M> for IconButton<M> {
         p.fill_rounded(r, theme::RADIUS, fill);
         if !self.bare || cx.shows_focus(tree.id) {
             p.stroke_rounded(r, theme::RADIUS, if cx.shows_focus(tree.id) { theme::FOCUS } else { theme::BORDER }, border);
+        }
+        if cx.shows_focus(tree.id) {
+            super::controls::focus_inside(p, r, theme::RADIUS, fill, !self.bare);
         }
         self.icon.draw(cx.fonts, p, Point::new(r.w / 2, r.h / 2), BUTTON_SIZE, ink);
     }

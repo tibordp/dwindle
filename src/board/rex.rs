@@ -41,6 +41,7 @@ pub static JAEGER: Board = Board {
         grip_suppression: Some("/sys/bus/i2c/devices/1-0024/enable_grip_suppression"),
     }),
     // The PMIC's, which the button is wired to; the SoC's own, event0, never fires.
+    buttons: &[],
     power_button: PowerButton::Input("/dev/input/event1"),
     power: Power {
         battery: "/sys/class/power_supply/bd71827_bat",
@@ -137,6 +138,7 @@ pub static MOONSHINE: Board = Board {
         protocol: crate::ui::touch::Protocol::B,
         grip_suppression: None,
     }),
+    buttons: &[],
     power_button: PowerButton::Input("/dev/input/event1"),
     power: Power {
         battery: "/sys/class/power_supply/bd71827_bat",

@@ -127,6 +127,8 @@ impl<M: Clone + Send + 'static> Widget<M> for ContextMenu<M> {
             _ => {}
         }
         let status = forward(&self.child, tree, cx, event);
-        if ours { Status::Handled } else { status }
+        // A finger this wrapper captured is its own. Nothing else aimed at the wrapper is, such
+        // as a key on its way up from the focused widget inside, which goes on to the ancestors.
+        if ours && matches!(event, Event::Touch(_) | Event::Cancel(_)) { Status::Handled } else { status }
     }
 }

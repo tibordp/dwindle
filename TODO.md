@@ -285,10 +285,12 @@ dwindle boots on a Kindle 4 (non-touch, yoshi, firmware 4.1.4) since 2026-12-13,
 - **The panel's updates.** Areas are sent with `FBIO_EINK_UPDATE_DISPLAY_AREA`, partial or
   full. The driver has a fast effect too, whose number isn't known, as Lab126's `einkfb.h`
   isn't in their GPL release.
-- **Driving the interface with buttons.** Focus moved with the 5-way and taken with its
-  centre; Back goes back, Home goes home, Menu opens the system sheet, Keyboard brings up the
-  on-screen keyboard, the page buttons scroll. Apps that need touch, such as Sketch and
-  Trackpad, left off this board. Tried in the simulator first.
+- **Typing with buttons.** The Keyboard button brings up the on-screen keyboard, and the
+  5-way moves over its keys. Focusing a field with the 5-way brings the keyboard up already,
+  with no way to type on it.
+- **More widgets focusable**: progress bars, links in text, and the games' boards. A text
+  area keeps all four arrows, so only Back leaves it.
+- **Apps that need touch**, such as Sketch and Trackpad, left off this board.
 - **Power.** The power button's `online` uevents reach `power::button` already. Still: the
   battery from `yoshi_battery` sysfs, suspend through `/sys/power/state`, waking by the RTC
   alarm (by ioctl: there's no `wakealarm`), and whether `/proc/uptime` counts the time asleep,

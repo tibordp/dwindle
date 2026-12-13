@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::sys::modules;
+use crate::ui::buttons::{Button, Buttons};
 
 /// The Kindle 4 (2011), Lab126's "Tequila", on Amazon's firmware 4.1.4.
 pub static TEQUILA: Board = Board {
@@ -37,6 +38,26 @@ pub static TEQUILA: Board = Board {
         ],
     },
     touch: None,
+    buttons: &[
+        Buttons {
+            device: "/dev/input/event0",
+            keys: &[
+                (102, Button::Home),
+                (158, Button::Back),
+                (139, Button::Menu),
+                (29, Button::Keyboard),
+                // A pair down each side: the left's forward and back, then the right's.
+                (104, Button::PageForward),
+                (193, Button::PageBack),
+                (191, Button::PageForward),
+                (109, Button::PageBack),
+            ],
+        },
+        Buttons {
+            device: "/dev/input/event1",
+            keys: &[(103, Button::Up), (108, Button::Down), (105, Button::Left), (106, Button::Right), (194, Button::Select)],
+        },
+    ],
     // A device that says online for each press, but no input device.
     power_button: PowerButton::Uevent("yoshibutton"),
     power: Power {

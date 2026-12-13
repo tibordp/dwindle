@@ -176,6 +176,12 @@ pub trait Widget<M: 'static>: Send + 'static {
         false
     }
 
+    /// Whether the widget is the screen's way back, such as a back button in the screen's
+    /// header: a Back key that nothing else takes presses the widget, as Enter would.
+    fn back(&self) -> bool {
+        false
+    }
+
     /// Its purpose, for a keyboard, if it takes text.
     fn purpose(&self) -> Option<Purpose> {
         None
@@ -248,6 +254,8 @@ pub struct Tree {
     pub offset: Point,
     pub size: Size,
     pub focusable: bool,
+    /// The node is the screen's way back: see [`Widget::back`].
+    pub back: bool,
     pub purpose: Option<Purpose>,
     pub modal: bool,
     pub page_id: Option<u64>,
@@ -266,6 +274,7 @@ impl Tree {
             offset: Point::default(),
             size: Size::default(),
             focusable: e.widget.focusable(),
+            back: e.widget.back(),
             purpose: e.widget.purpose(),
             modal: e.widget.modal(),
             page_id: e.widget.page_id(),
@@ -283,6 +292,7 @@ impl Tree {
             return;
         }
         self.focusable = e.widget.focusable();
+        self.back = e.widget.back();
         self.purpose = e.widget.purpose();
         self.modal = e.widget.modal();
         self.page_id = e.widget.page_id();
@@ -358,6 +368,11 @@ impl Tree {
     }
 
     /// Where an open dialog is, in this node's coordinates.
+    /// The innermost node with an open dialog or tray, if there is one.
+    pub fn modal_node(&self) -> Option<NodeId> {
+        self.children.iter().find_map(Tree::modal_node).or(self.modal.then_some(self.id))
+    }
+
     pub fn dialog(&self) -> Option<Rect> {
         if self.modal {
             return self.children.last().map(Tree::bounds);
@@ -412,6 +427,14 @@ impl Tree {
         for c in self.live_children() {
             c.focusables(out);
         }
+    }
+
+    /// The first way back not behind an open dialog: see [`Widget::back`].
+    pub fn way_back(&self) -> Option<NodeId> {
+        if self.back {
+            return Some(self.id);
+        }
+        self.live_children().iter().find_map(Tree::way_back)
     }
 
     pub fn find(&self, id: NodeId) -> Option<&Tree> {

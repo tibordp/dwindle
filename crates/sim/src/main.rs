@@ -1,6 +1,6 @@
 //! A window on the Mac that behaves like the Kindle's panel, at half size,
 //! running a demo app. The mouse is a finger, and the Mac's keyboard types
-//! too. Ctrl-K says whether a hardware keyboard is attached: while it is,
+//! too; the arrows, page keys and Return work as a 5-way and page buttons do. Ctrl-K says whether a hardware keyboard is attached: while it is,
 //! the on-screen one stays away. Ctrl-D toggles outlines of each update,
 //! coloured by waveform (DU red, A2 orange, GL16 green, GC16 blue).
 //!
@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use dwindle_ui::compositor::{Compositor, Kind, LayerId, SharedSurface};
 use dwindle_ui::geom::{Point, Rect, Scale};
-use dwindle_ui::input::{Key as UiKey, KeyEvent, Modifiers, Purpose, Touch, TouchPhase};
+use dwindle_ui::input::{Key as UiKey, KeyEvent, KeyState, Modifiers, Purpose, Touch, TouchPhase};
 use dwindle_ui::keyboard::{self, Typed};
 use dwindle_ui::runtime::Ui;
 use minifb::{InputCallback, Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
@@ -128,7 +128,9 @@ impl Screen {
         self.keyboard.ui.tick(now);
         for typed in self.keyboard.ui.output() {
             match typed {
-                Typed::Key(k) => self.app.ui.key(k, now),
+                Typed::Key(k) => {
+                    self.app.ui.key(k, now);
+                }
                 Typed::Hide => self.app.ui.blur(now),
             }
         }
@@ -185,6 +187,8 @@ fn special(key: Key) -> Option<UiKey> {
         Key::Down => UiKey::Down,
         Key::Home => UiKey::Home,
         Key::End => UiKey::End,
+        Key::PageUp => UiKey::PageUp,
+        Key::PageDown => UiKey::PageDown,
         _ => return None,
     })
 }
@@ -274,6 +278,8 @@ enum Input {
     Type(&'static str),
     /// Whether a hardware keyboard is attached.
     Hardware(bool),
+    /// A key pressed and let go, as from a 5-way.
+    Key(UiKey),
 }
 
 /// Input on a fake clock, saving the panel at moments worth seeing.
@@ -311,6 +317,16 @@ fn script(dir: &str) {
         (6100, Input::Touch(TouchPhase::Up, reset)),
         (7000, Input::Touch(TouchPhase::Down, confirm)),
         (7000, Input::Touch(TouchPhase::Up, confirm)),
+        // Keys alone, as on a Dwindle with a 5-way: down to the first button, the checkbox
+        // ticked, then down into the list and a page on.
+        (8000, Input::Key(UiKey::Down)),
+        (8800, Input::Key(UiKey::Down)),
+        (8900, Input::Key(UiKey::Enter)),
+        (9700, Input::Key(UiKey::Down)),
+        (9750, Input::Key(UiKey::Down)),
+        (9800, Input::Key(UiKey::Down)),
+        (9850, Input::Key(UiKey::Down)),
+        (10600, Input::Key(UiKey::PageDown)),
     ];
     let saves = [
         (490, "1-start"),
@@ -325,15 +341,26 @@ fn script(dir: &str) {
         (6000, "10-hidden"),
         (6900, "11-dialog"),
         (7900, "12-answered"),
+        (8700, "13-focused"),
+        (9600, "14-ticked"),
+        (10500, "15-in-the-list"),
+        (11400, "16-paged"),
+        (13000, "17-settled"),
     ];
     let mut events = events.into_iter().peekable();
-    for t in (0..=7900).step_by(10) {
+    for t in (0..=13000).step_by(10) {
         let now = ms(t);
         while let Some((_, e)) = events.next_if(|(at, _)| *at <= t) {
             match e {
                 Input::Touch(phase, at) => screen.touch(phase, at, now),
-                Input::Type(s) => s.chars().for_each(|c| screen.app.ui.key(KeyEvent::char(c), now)),
+                Input::Type(s) => s.chars().for_each(|c| {
+                    screen.app.ui.key(KeyEvent::char(c), now);
+                }),
                 Input::Hardware(attached) => screen.hardware = attached,
+                Input::Key(k) => {
+                    screen.app.ui.key(KeyEvent::press(k), now);
+                    screen.app.ui.key(KeyEvent { state: KeyState::Released, ..KeyEvent::press(k) }, now);
+                }
             }
         }
         // Let the scan's thread finish before the list is dragged.
