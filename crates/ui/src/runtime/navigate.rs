@@ -5,7 +5,7 @@ use crate::geom::Rect;
 use crate::widget::NodeId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Direction {
+pub(crate) enum Direction {
     Up,
     Down,
     Left,
@@ -48,8 +48,9 @@ fn distance(from: Rect, to: Rect, dir: Direction) -> Option<(bool, i64)> {
     Some((across == 0, gap + 2 * across))
 }
 
-/// The nearest of `candidates` going `dir` from `from`, if any is that way.
-pub fn nearest(from: Rect, dir: Direction, candidates: &[(NodeId, Rect)]) -> Option<NodeId> {
+/// The nearest of `candidates` going `dir` from `from`, if any is that way: widgets, or
+/// anything else with a place on the screen, such as the keyboard's keys.
+pub(crate) fn nearest<T: Copy>(from: Rect, dir: Direction, candidates: &[(T, Rect)]) -> Option<T> {
     candidates
         .iter()
         .filter_map(|&(id, r)| distance(from, r, dir).map(|(level, d)| (!level, d, id)))
@@ -59,7 +60,7 @@ pub fn nearest(from: Rect, dir: Direction, candidates: &[(NodeId, Rect)]) -> Opt
 
 /// The first of `candidates` in reading order, top to bottom and then left to right, of those
 /// that are within `shows`; the first of all if none is.
-pub fn first(candidates: &[(NodeId, Rect)], shows: Rect) -> Option<NodeId> {
+pub(crate) fn first(candidates: &[(NodeId, Rect)], shows: Rect) -> Option<NodeId> {
     let reading = |&(_, r): &(NodeId, Rect)| (r.y, r.x);
     candidates
         .iter()

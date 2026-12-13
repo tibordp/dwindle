@@ -27,7 +27,7 @@ pub enum Button {
     Home,
     /// Opens the system sheet, or closes the sheet.
     Menu,
-    /// Brings up the on-screen keyboard. Not used yet.
+    /// Brings up the on-screen keyboard for the focused field, or puts the keyboard away.
     Keyboard,
 }
 
@@ -43,10 +43,11 @@ pub(super) enum Action {
     Key(KeyEvent),
     Home,
     Menu,
+    Keyboard,
 }
 
 /// The action for `button` going down (`value` 1), repeating while held (2) or coming up (0).
-/// Home and Menu act once, as they go down.
+/// Home, Menu and Keyboard act once, as they go down.
 fn action(button: Button, value: i32) -> Option<Action> {
     let key = match button {
         Button::Up => Key::Up,
@@ -59,7 +60,7 @@ fn action(button: Button, value: i32) -> Option<Action> {
         Button::Back => Key::Escape,
         Button::Home => return (value == 1).then_some(Action::Home),
         Button::Menu => return (value == 1).then_some(Action::Menu),
-        Button::Keyboard => return None,
+        Button::Keyboard => return (value == 1).then_some(Action::Keyboard),
     };
     let mut event = KeyEvent::press(key);
     match value {
@@ -117,12 +118,13 @@ mod tests {
     }
 
     #[test]
-    fn home_and_menu_act_once_as_they_go_down() {
+    fn home_menu_and_keyboard_act_once_as_they_go_down() {
         assert_eq!(action(Button::Home, 1), Some(Action::Home));
         assert_eq!(action(Button::Home, 2), None);
         assert_eq!(action(Button::Home, 0), None);
         assert_eq!(action(Button::Menu, 1), Some(Action::Menu));
         assert_eq!(action(Button::Menu, 0), None);
-        assert_eq!(action(Button::Keyboard, 1), None);
+        assert_eq!(action(Button::Keyboard, 1), Some(Action::Keyboard));
+        assert_eq!(action(Button::Keyboard, 0), None);
     }
 }

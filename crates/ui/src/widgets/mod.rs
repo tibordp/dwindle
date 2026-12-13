@@ -3,6 +3,7 @@
 mod chart;
 mod context_menu;
 mod controls;
+pub(crate) use self::controls::focus_inside;
 mod dialog;
 mod facts;
 mod icon;

@@ -378,7 +378,8 @@ pub enum Key {
 - **On a Dwindle without a touchscreen, buttons are keys** (`src/ui/buttons.rs`), with the
   board saying which key code is which button. The 5-way's arrows are the arrow keys and
   its middle is Enter, the page buttons are PageDown and PageUp, and Back is Escape. Home
-  goes home and Menu opens or closes the sheet; the Keyboard button does nothing yet.
+  goes home and Menu opens or closes the sheet; the Keyboard button brings up the on-screen
+  keyboard for the focused field: see The on-screen keyboard.
 - **The keyboard is coupled to fields only by a purpose hint**: text,
   number, email, URL, password, PIN, terminal or IPv4 address. It chooses the layout and
   never sees the text. A terminal's has a row more, in the same height: Esc, Tab, the
@@ -771,8 +772,18 @@ Widgets:
   key's rectangle and nothing else, and the keyboard tracks each finger.
   It runs in a `Ui` whose root publishes the typed text, and gets a new
   root when the purpose changes.
-- It appears when a widget with a purpose hint gets focus. Only the simulator
-  can say that a hardware keyboard is attached, which keeps it away.
+- It appears when a widget with a purpose hint gets focus by a tap, by Tab or by
+  `.autofocus()`. A field the arrows or a page key move focus to waits for Enter, so that
+  passing over the field brings up nothing; meanwhile the arrows and Escape pass the field by, and
+  Enter or a typed character starts typing. Only the simulator can say that a hardware
+  keyboard is attached, which keeps the on-screen one away.
+- **With buttons**, the board's keys go to the keyboard while the keyboard is up (keys typed over VNC
+  still go to the app). The arrows highlight a key, from the middle of the keyboard at the
+  first press, and Enter presses the key highlighted, as a tap does; Enter held repeats the key.
+  PageUp is Backspace and PageDown the space bar. The highlight is drawn as focus is, and
+  goes at a touch. Back puts the keyboard away and leaves focus on the field, with the ring
+  showing; so does the Keyboard button, which with a field focused brings the keyboard up,
+  and otherwise does nothing.
 - Typed characters show in the field with a Feedback update, like every
   change the field marks, and are cleaned up once typing pauses.
 - Landscape apps get no on-screen keyboard.

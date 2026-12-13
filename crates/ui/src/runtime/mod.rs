@@ -44,6 +44,10 @@ pub struct Ui<O: 'static = ()> {
     captures: Vec<(Finger, NodeId)>,
     focus: Option<NodeId>,
     focus_visible: bool,
+    /// The focused field is being typed into, and wants a keyboard: the field was tapped,
+    /// reached with Tab, or given Enter. A field the arrows moved focus to waits for Enter, so
+    /// that passing over the field doesn't bring up the keyboard.
+    typing: bool,
     /// Had focus when a dialog opened over it, and gets it back.
     behind: Option<NodeId>,
     /// Where the open dialog is on screen, as last rendered.
@@ -78,7 +82,7 @@ pub struct Ui<O: 'static = ()> {
 }
 
 mod menu;
-mod navigate;
+pub(crate) mod navigate;
 
 use navigate::Direction;
 
@@ -95,6 +99,7 @@ impl<O: 'static> Ui<O> {
             captures: Vec::new(),
             focus: None,
             focus_visible: false,
+            typing: false,
             behind: None,
             dialog: None,
             menu: None,
@@ -207,9 +212,30 @@ impl<O: 'static> Ui<O> {
         self.waker = waker;
     }
 
-    /// The focused widget's purpose, for a keyboard, if it takes text.
+    /// The focused widget's purpose, for a keyboard, if it takes text and is being typed into.
     pub fn purpose(&self) -> Option<Purpose> {
+        self.focused_purpose().filter(|_| self.typing)
+    }
+
+    /// The focused widget's purpose, if it takes text, whether or not it's being typed into.
+    fn focused_purpose(&self) -> Option<Purpose> {
         self.focus.and_then(|f| self.tree.find(f)).and_then(|t| t.purpose)
+    }
+
+    /// Starts typing into the focused field, which brings up the keyboard, or stops, which
+    /// puts the keyboard away and leaves focus on the field, with the ring showing. With no
+    /// field focused, starting does nothing.
+    pub fn set_typing(&mut self, typing: bool, now: Duration) {
+        if typing {
+            if self.focused_purpose().is_some() && !self.typing {
+                self.typing = true;
+                self.dirty = true;
+            }
+        } else if self.focus.is_some() {
+            self.set_focus(self.focus, true, now);
+            self.typing = false;
+            self.dirty = true;
+        }
     }
 
     pub fn focused(&self) -> Option<NodeId> {
@@ -268,6 +294,8 @@ impl<O: 'static> Ui<O> {
     }
 
     fn set_focus(&mut self, node: Option<NodeId>, visible: bool, now: Duration) {
+        // Moved by the arrows, focus stops typing after this: see `move_focus`.
+        self.typing = true;
         // The ring coming or going shows, even where focus stays: Tab with one thing to go to.
         if std::mem::replace(&mut self.focus_visible, visible) != visible {
             self.dirty = true;
@@ -375,7 +403,7 @@ impl<O: 'static> Ui<O> {
                         self.dispatch(Some(owner), &Event::Deselect, now);
                     }
                 }
-                if self.focus == before && before.is_some() && self.purpose().is_some() && held != before {
+                if self.focus == before && before.is_some() && self.focused_purpose().is_some() && held != before {
                     self.set_focus(None, false, now);
                 }
             }
@@ -396,8 +424,21 @@ impl<O: 'static> Ui<O> {
     pub fn key(&mut self, key: KeyEvent, now: Duration) -> bool {
         self.close_menu();
         let pages = matches!(key.key, Key::PageUp | Key::PageDown);
+        // A field focused but not typed into: Enter starts typing, and so does a character,
+        // which goes on to the field. Other keys pass the field by, so that the arrows move on
+        // from the field and Back goes back, rather than moving the field's cursor or leaving
+        // the field.
+        let waiting = !self.typing && self.focused_purpose().is_some();
+        if waiting && key.state == KeyState::Pressed && (key.key == Key::Enter || key.text.is_some()) {
+            self.typing = true;
+            self.dirty = true;
+            if key.key == Key::Enter {
+                return true;
+            }
+        }
+        let passed = waiting && !self.typing;
         if let Some(path) = self.focus.and_then(|f| self.tree.path(f)) {
-            for node in path.into_iter().rev() {
+            for node in path.into_iter().rev().skip(usize::from(passed)) {
                 if self.dispatch(Some(node), &Event::Key(key), now) == Status::Handled {
                     if pages {
                         self.keep_focus_on_page(self.scroll_around(node), now);
@@ -500,7 +541,10 @@ impl<O: 'static> Ui<O> {
             Some(from) => navigate::nearest(from, dir, &candidates).or(self.focus),
             None => navigate::first(&candidates, Rect::new(0, self.shift, self.size.w, self.size.h - self.covered)),
         };
+        let (before, typing) = (self.focus, self.typing);
         self.set_focus(next, true, now);
+        // A field the arrows reach waits for Enter; one they stay on is as it was.
+        self.typing = next == before && typing;
         true
     }
 
@@ -517,6 +561,8 @@ impl<O: 'static> Ui<O> {
         let next = on_page.iter().min_by_key(|(_, r)| (r.y, r.x)).map(|(n, _)| *n);
         let visible = self.focus_visible;
         self.set_focus(next, visible, now);
+        // A field the page brings focus to waits for Enter, as one the arrows do.
+        self.typing = false;
         // Moving focus isn't to move the page back.
         self.reveal = false;
     }

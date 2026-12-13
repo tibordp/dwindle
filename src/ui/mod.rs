@@ -525,6 +525,9 @@ enum Input<O: 'static> {
     Key(KeyEvent),
     /// Drop focus: the keyboard was put away.
     Blur,
+    /// Start typing into the focused field, or stop and keep focus there: see
+    /// [`Ui::set_typing`].
+    Typing(bool),
     /// How much of the bottom of the screen is covered.
     Insets(i32),
     /// New props for the root: the keyboard for another purpose.
@@ -684,6 +687,7 @@ fn take<O: 'static>(ui: &mut Ui<O>, link: &mut impl Link<O>, input: Input<O>, sh
             }
         }
         Input::Blur => ui.blur(now),
+        Input::Typing(typing) => ui.set_typing(typing, now),
         Input::Pasted(node, text) => ui.pasted(node, text, now),
         Input::Insets(covered) => {
             ui.set_insets(covered);
@@ -952,8 +956,12 @@ impl Host {
             Msg::Touch(_) if self.locked => {}
             // Nor a button, but the power button, which isn't one of these.
             Msg::Key(_) | Msg::Button(_) if self.locked => {}
-            Msg::Key(k) => self.tell_top(k),
-            Msg::Button(buttons::Action::Key(k)) => self.tell_top(k),
+            Msg::Key(k) => self.tell_top(k, false),
+            Msg::Button(buttons::Action::Key(k)) => self.tell_top(k, true),
+            // The sheet and the power menu have no fields, and the app under them isn't to
+            // change.
+            Msg::Button(buttons::Action::Keyboard) if self.c.is_visible(self.sheet.id) || self.c.is_visible(self.power.id) => {}
+            Msg::Button(buttons::Action::Keyboard) => self.tell_front(Input::Typing(self.keyboard.purpose.is_none())),
             Msg::Button(buttons::Action::Home) => self.system(Request::Home, now),
             Msg::Button(buttons::Action::Menu) if self.kiosk.is_some() => {}
             Msg::Button(buttons::Action::Menu) => {
@@ -966,6 +974,8 @@ impl Host {
             Msg::Back(Who::App(id)) if self.front_id() == Some(id) => self.system(Request::Back, now),
             Msg::Back(Who::Sheet) => self.close_sheet(),
             Msg::Back(Who::Power) => self.close_power(),
+            // The keyboard goes, and the field keeps focus.
+            Msg::Back(Who::Keyboard) => self.tell_front(Input::Typing(false)),
             Msg::Back(_) => {}
             Msg::Touch(touches) => {
                 for t in touches {
@@ -1248,13 +1258,16 @@ impl Host {
     }
 
     /// A key for the power menu if the menu is open, or else the sheet if the sheet is, or else
-    /// the app in front.
-    fn tell_top(&self, key: KeyEvent) {
+    /// the app in front. A button's key goes to the on-screen keyboard while that's up, to
+    /// move over its keys; a key typed elsewhere, as over VNC, still goes to the app.
+    fn tell_top(&self, key: KeyEvent, button: bool) {
         let input = Input::Key(key);
         if self.c.is_visible(self.power.id) {
             let _ = self.power.input.send(input);
         } else if self.c.is_visible(self.sheet.id) {
             let _ = self.sheet.input.send(input);
+        } else if button && self.c.is_visible(self.keyboard.id) {
+            let _ = self.keyboard.input.send(Input::Key(key));
         } else {
             self.tell_front(input);
         }

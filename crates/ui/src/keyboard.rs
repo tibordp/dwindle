@@ -6,12 +6,17 @@
 //! Backspace repeats while held. Shift capitalizes the next letter, and a
 //! double tap locks it. For a terminal there's a row more, with Esc, Tab,
 //! the arrows, and Ctrl and Alt, which go with the next key as Shift does.
+//!
+//! Without touch, as with a 5-way, the arrows highlight a key and Enter presses the key
+//! highlighted, as a tap would; PageUp is Backspace and PageDown is the space bar. The
+//! highlight shows from the first arrow and goes at a touch.
 
 use std::any::Any;
 use std::time::Duration;
 
 use crate::geom::{Point, Rect};
-use crate::input::{Finger, Key, KeyEvent, Purpose, Touch, TouchPhase};
+use crate::input::{Finger, Key, KeyEvent, KeyState, Purpose, Touch, TouchPhase};
+use crate::runtime::navigate::{self, Direction};
 use crate::surface::Painter;
 use crate::text::{Span, TextStyle};
 use crate::theme;
@@ -68,9 +73,10 @@ enum Shift {
     Locked,
 }
 
-/// The keyboard for fields of `purpose`.
+/// The keyboard for fields of `purpose`. The keyboard takes focus in its own tree, for the
+/// keys that move the keyboard's highlight.
 pub fn keyboard(purpose: Purpose) -> Element<Typed> {
-    Element::new(Keyboard { purpose })
+    Element::new(Keyboard { purpose }).autofocus()
 }
 
 pub struct Keyboard {
@@ -92,6 +98,8 @@ struct State {
     held: Vec<(Finger, usize)>,
     /// Backspace held: when it next repeats, and whether it has yet.
     repeat: Option<(Finger, Duration, bool)>,
+    /// The key the arrows have highlighted, for Enter to press.
+    highlight: Option<usize>,
 }
 
 /// A row of keys, each with its width in key widths; every row is ten wide.
@@ -219,9 +227,42 @@ impl State {
     fn shifted(&self) -> bool {
         self.shift != Shift::Off
     }
+
+    /// The keys that do something, and where each is.
+    fn real_keys(&self) -> Vec<(usize, Rect)> {
+        self.keys.iter().enumerate().filter(|(_, (_, a))| *a != Action::Gap).map(|(i, (r, _))| (i, *r)).collect()
+    }
+
+    /// The key nearest `p`.
+    fn nearest_to(&self, p: Point) -> Option<usize> {
+        let distance = |r: Rect| {
+            let (dx, dy) = ((r.x + r.w / 2 - p.x) as i64, (r.y + r.h / 2 - p.y) as i64);
+            dx * dx + dy * dy
+        };
+        self.real_keys().into_iter().min_by_key(|&(_, r)| distance(r)).map(|(i, _)| i)
+    }
+
+    /// Moves the highlight `dir`, or with none, puts the highlight in the middle of the keyboard, the
+    /// fewest presses from any key. Returns the rectangles to repaint.
+    fn move_highlight(&mut self, dir: Direction, bounds: Rect) -> Vec<Rect> {
+        let to = match self.highlight {
+            Some(i) => navigate::nearest(self.keys[i].0, dir, &self.real_keys()).unwrap_or(i),
+            None => match self.nearest_to(Point::new(bounds.w / 2, bounds.h / 2)) {
+                Some(i) => i,
+                None => return Vec::new(),
+            },
+        };
+        let changed = self.highlight.into_iter().chain([to]).map(|i| self.keys[i].0).collect();
+        self.highlight = Some(to);
+        changed
+    }
 }
 
 impl Widget<Typed> for Keyboard {
+    fn focusable(&self) -> bool {
+        true
+    }
+
     fn state(&self) -> Box<dyn Any + Send> {
         Box::new(State {
             purpose: self.purpose,
@@ -233,6 +274,7 @@ impl Widget<Typed> for Keyboard {
             keys: Vec::new(),
             held: Vec::new(),
             repeat: None,
+            highlight: None,
         })
     }
 
@@ -248,8 +290,12 @@ impl Widget<Typed> for Keyboard {
             s.alt = (Shift::Off, None);
             s.held.clear();
             s.repeat = None;
+            s.highlight = None;
         }
+        // Another page of keys: the highlight stays where it was on the keyboard.
+        let was = s.highlight.and_then(|i| s.keys.get(i)).map(|(r, _)| Point::new(r.x + r.w / 2, r.y + r.h / 2));
         s.keys = place(&rows(s.purpose, s.layer), size);
+        s.highlight = was.and_then(|p| s.nearest_to(p));
         size
     }
 
@@ -268,6 +314,10 @@ impl Widget<Typed> for Keyboard {
             let (fill, ink) = if pressed != lit { (theme::INK, theme::PAPER) } else { (theme::PAPER, theme::INK) };
             p.fill_rounded(r, theme::RADIUS, fill);
             p.stroke_rounded(r, theme::RADIUS, theme::BORDER, theme::INK);
+            if s.highlight == Some(i) {
+                p.stroke_rounded(r, theme::RADIUS, theme::FOCUS, theme::INK);
+                crate::widgets::focus_inside(p, r, theme::RADIUS, fill, true);
+            }
             let mid = Point::new(r.x + r.w / 2, r.y + r.h / 2);
             let label = |s: &str, style: TextStyle| Span::new(s, TextStyle { grey: ink, ..style });
             let text = match action {
@@ -320,7 +370,43 @@ impl Widget<Typed> for Keyboard {
         let bounds = Rect::new(0, 0, tree.size.w, tree.size.h);
         let s: &mut State = tree.state_mut();
         match *event {
+            Event::Key(k) if k.state == KeyState::Pressed => {
+                let dir = match k.key {
+                    Key::Up => Direction::Up,
+                    Key::Down => Direction::Down,
+                    Key::Left => Direction::Left,
+                    Key::Right => Direction::Right,
+                    Key::Enter => {
+                        match s.highlight {
+                            Some(i) => {
+                                let action = s.keys[i].1;
+                                cx.feedback(s.keys[i].0);
+                                act(s, action, bounds, cx);
+                            }
+                            // Nothing highlighted yet: Enter shows where the highlight starts.
+                            None => s.move_highlight(Direction::Down, bounds).into_iter().for_each(|r| cx.feedback(r)),
+                        }
+                        return Status::Handled;
+                    }
+                    Key::PageUp => {
+                        act(s, Action::Backspace, bounds, cx);
+                        return Status::Handled;
+                    }
+                    Key::PageDown => {
+                        act(s, Action::Char(' '), bounds, cx);
+                        return Status::Handled;
+                    }
+                    _ => return Status::Ignored,
+                };
+                for r in s.move_highlight(dir, bounds) {
+                    cx.feedback(r);
+                }
+            }
             Event::Touch(Touch { finger, at, phase: TouchPhase::Down }) => {
+                // A touch puts the highlight away, as a touch does the focus ring.
+                if let Some(i) = s.highlight.take() {
+                    cx.feedback(s.keys[i].0);
+                }
                 cx.capture(finger);
                 let Some(k) = s.key_at(at) else { return Status::Handled };
                 s.held.retain(|&(f, _)| f != finger);
@@ -518,6 +604,51 @@ mod tests {
                 Typed::Hide => "<hide>".into(),
             })
             .collect()
+    }
+
+    /// What the key nearest the middle of the keyboard types, and the key left of that.
+    fn middle_and_left(purpose: Purpose) -> (Action, Action) {
+        let keys = place(&rows(purpose, Page::Letters), Size::new(W, HEIGHT));
+        let real: Vec<(usize, Rect)> = keys.iter().enumerate().filter(|(_, (_, a))| *a != Action::Gap).map(|(i, (r, _))| (i, *r)).collect();
+        let d = |r: Rect| ((r.x + r.w / 2 - W / 2) as i64).pow(2) + ((r.y + r.h / 2 - HEIGHT / 2) as i64).pow(2);
+        let middle = real.iter().min_by_key(|(_, r)| d(*r)).unwrap().0;
+        let left = navigate::nearest(keys[middle].0, Direction::Left, &real).unwrap();
+        (keys[middle].1, keys[left].1)
+    }
+
+    #[test]
+    fn arrows_highlight_a_key_in_the_middle_and_enter_presses_it() {
+        let mut ui = kb(Purpose::Text);
+        let (Action::Char(middle), Action::Char(left)) = middle_and_left(Purpose::Text) else { panic!("letters in the middle") };
+        assert!(ui.key(KeyEvent::press(Key::Down), ms(0)), "the first arrow shows the highlight");
+        ui.render();
+        assert!(ui.key(KeyEvent::press(Key::Enter), ms(10)));
+        assert_eq!(typed(&mut ui), middle.to_string());
+        ui.key(KeyEvent::press(Key::Left), ms(20));
+        ui.key(KeyEvent::press(Key::Enter), ms(30));
+        assert_eq!(typed(&mut ui), left.to_string());
+        // Held, the 5-way's middle repeats the key.
+        ui.key(KeyEvent { repeat: true, ..KeyEvent::press(Key::Enter) }, ms(40));
+        assert_eq!(typed(&mut ui), left.to_string());
+    }
+
+    #[test]
+    fn page_keys_are_backspace_and_space_and_back_is_the_hosts() {
+        let mut ui = kb(Purpose::Text);
+        ui.key(KeyEvent::press(Key::PageUp), ms(0));
+        ui.key(KeyEvent::press(Key::PageDown), ms(10));
+        assert_eq!(typed(&mut ui), "<Backspace> ");
+        assert!(!ui.key(KeyEvent::press(Key::Escape), ms(20)), "the host puts the keyboard away");
+    }
+
+    #[test]
+    fn a_touch_puts_the_highlight_away() {
+        let mut ui = kb(Purpose::Text);
+        ui.key(KeyEvent::press(Key::Down), ms(0));
+        tap(&mut ui, at(Purpose::Text, Page::Letters, Action::Char('q')), ms(10));
+        assert_eq!(typed(&mut ui), "q");
+        ui.key(KeyEvent::press(Key::Enter), ms(20));
+        assert_eq!(typed(&mut ui), "", "Enter only shows the highlight again");
     }
 
     #[test]

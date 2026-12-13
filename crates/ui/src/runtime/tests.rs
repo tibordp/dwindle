@@ -2056,3 +2056,55 @@ fn arrows_pass_through_a_widget_with_a_long_press() {
     ui.key(KeyEvent::press(Key::Tab), ms(40));
     assert_eq!(last(&mut ui, ms(41)), "C", "and Tab too");
 }
+
+#[test]
+fn a_field_the_arrows_reach_waits_for_enter_before_the_keyboard() {
+    let (mut ui, mut s) = start(component(Form));
+    ui.key(KeyEvent::press(Key::Down), ms(0));
+    render(&mut ui, &mut s);
+    let field = ui.focused();
+    assert!(field.is_some());
+    assert_eq!(ui.purpose(), None, "passing over a field brings up no keyboard");
+    // Back and the arrows pass the field by, rather than leaving the field or moving its cursor.
+    assert!(!ui.key(KeyEvent::press(Key::Escape), ms(10)));
+    assert_eq!(ui.focused(), field);
+    assert!(ui.key(KeyEvent::press(Key::Down), ms(20)));
+    assert_ne!(ui.focused(), field);
+    ui.key(KeyEvent::press(Key::Up), ms(30));
+    assert_eq!(ui.focused(), field);
+    // Enter starts typing, and doesn't submit.
+    assert!(ui.key(KeyEvent::press(Key::Enter), ms(40)));
+    assert_eq!(ui.purpose(), Some(Purpose::Text));
+    assert!(!live::<Form>(&ui.tree).unwrap().submitted);
+    // Stopping keeps focus on the field, with the ring showing.
+    ui.set_typing(false, ms(50));
+    assert_eq!((ui.purpose(), ui.focused(), ui.focus_visible), (None, field, true));
+    // A character starts typing too, and goes in.
+    ui.key(KeyEvent::char('a'), ms(60));
+    assert_eq!(ui.purpose(), Some(Purpose::Text));
+    assert_eq!(live::<Form>(&ui.tree).unwrap().name, "a");
+}
+
+#[test]
+fn a_tap_on_a_field_waiting_for_enter_types_into_it() {
+    let (mut ui, mut s) = start(component(Form));
+    ui.key(KeyEvent::press(Key::Down), ms(0));
+    render(&mut ui, &mut s);
+    assert_eq!(ui.purpose(), None);
+    let field = centre(&ui, 0);
+    tap(&mut ui, field, ms(10));
+    assert_eq!(ui.purpose(), Some(Purpose::Text));
+    // And a tap elsewhere leaves a field that's waiting, as one being typed into.
+    ui.set_typing(false, ms(20));
+    tap(&mut ui, Point::new(W - 5, H - 5), ms(30));
+    assert_eq!(ui.focused(), None);
+}
+
+#[test]
+fn starting_to_type_with_no_field_focused_does_nothing() {
+    let (mut ui, _) = start(component(Pad::default()));
+    ui.key(KeyEvent::press(Key::Down), ms(0));
+    let focused = ui.focused();
+    ui.set_typing(true, ms(10));
+    assert_eq!((ui.purpose(), ui.focused()), (None, focused));
+}

@@ -316,7 +316,7 @@ pub(super) fn colours(pressed: bool, filled: bool) -> (Grey, Grey) {
 /// with a border, filled with paper, gets a ring of ink a little further in. A control with no
 /// border at rest needs no ring: the border appearing is plain enough. The corners of `r` are
 /// `radius`.
-pub(super) fn focus_inside(p: &mut Painter, r: Rect, radius: i32, fill: Grey, bordered: bool) {
+pub(crate) fn focus_inside(p: &mut Painter, r: Rect, radius: i32, fill: Grey, bordered: bool) {
     let (inset, ring) = match (fill == theme::INK, bordered) {
         (true, _) => (theme::FOCUS, theme::PAPER),
         (false, true) => (theme::FOCUS + FOCUS_GAP, theme::INK),
@@ -812,6 +812,12 @@ impl<M: Clone + Send + 'static> Widget<M> for TextArea<M> {
         let focused = cx.has_focus(tree.id);
         p.fill_rounded(r, theme::RADIUS, theme::PAPER);
         p.stroke_rounded(r, theme::RADIUS, if focused { 2 * theme::HAIRLINE } else { theme::HAIRLINE }, theme::INK);
+        // Focus moved by keys or buttons shows as other controls' does; with touch, a field shows
+        // only its cursor.
+        if cx.shows_focus(tree.id) {
+            p.stroke_rounded(r, theme::RADIUS, theme::FOCUS, theme::INK);
+            focus_inside(p, r, theme::RADIUS, theme::PAPER, true);
+        }
         let Some(editor) = &s.editor else { return };
         let rects = editor.selection_rects();
         let mut clip = p.child(Rect::new(theme::SPACE_M, theme::SPACE_S, r.w - 2 * theme::SPACE_M, r.h - 2 * theme::SPACE_S));
@@ -1068,6 +1074,12 @@ impl<M: Clone + Send + 'static> Widget<M> for TextInput<M> {
         let focused = cx.has_focus(tree.id);
         p.fill_rounded(r, theme::RADIUS, theme::PAPER);
         p.stroke_rounded(r, theme::RADIUS, if focused { 2 * theme::HAIRLINE } else { theme::HAIRLINE }, theme::INK);
+        // Focus moved by keys or buttons shows as other controls' does; with touch, a field shows
+        // only its cursor.
+        if cx.shows_focus(tree.id) {
+            p.stroke_rounded(r, theme::RADIUS, theme::FOCUS, theme::INK);
+            focus_inside(p, r, theme::RADIUS, theme::PAPER, true);
+        }
         let Some(editor) = &s.editor else { return };
         let rects = editor.selection_rects();
         let mut clip = p.child(Rect::new(theme::SPACE_M, 0, r.w - 2 * theme::SPACE_M, r.h));
