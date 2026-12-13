@@ -99,11 +99,11 @@ platform_through() {
 }
 
 # The main build for a platform, with our kernel for it built in, except on yoshi, which
-# runs on Amazon's kernel.
+# runs on Amazon's kernel and has no touchscreen, for which Trackpad is left out.
 build() {
     [ -z "${DWINDLE_RELEASE:-}" ] || return 0
     features=
-    [ "$1" = yoshi ] && features="--no-default-features --features full"
+    [ "$1" = yoshi ] && features="--no-default-features --features base"
     # shellcheck disable=SC2086
     DWINDLE_PLATFORM=$1 CARGO_TARGET_DIR=target/$1 cargo zigbuild --release --target "$TARGET" $features
     echo "main for $1 $(wc -c < "$(main_bin "$1")") bytes"

@@ -290,7 +290,6 @@ dwindle boots on a Kindle 4 (non-touch, yoshi, firmware 4.1.4) since 2026-12-13,
 - **The terminal with buttons**: once typing has started, Back and the arrows go to the
   shell, so only Home leaves the grid; scrolling back and zooming are touch only.
 - **Panning a zoomed page in Paper** is a drag only.
-- **Apps that need touch**, such as Sketch and Trackpad, left off this board.
 - **Keeping the time through a battery cut.** The clock is set in `rtc0`, the SoC's, which
   keeps it across restarts. Lab126's RTC driver treats the PMIC's, `rtc1`, as the one that
   survives everything and copies it over at boot; whether `rtc0` survives a power-off or an

@@ -52,7 +52,13 @@ tz-rs = { version = "0.7", optional = true }
 [features]
 default = ["full", "kernel"]
 # Every facility but our kernel: the set that builds, and runs in tests, with no kernel built.
-full = ["apps", "bluetooth", "chroots", "kexec", "persistence", "resolver", "sleep", "timezones"]
+full = ["base", "touch"]
+# Every facility but our kernel and the apps that need a touchscreen: the set for a Dwindle
+# with buttons alone, as the Kindle 4 is.
+base = ["apps", "bluetooth", "chroots", "kexec", "persistence", "resolver", "sleep", "timezones"]
+# The apps that need a touchscreen: Trackpad. Sketch stays without it, as a Dwindle's screen
+# can be drawn on over VNC.
+touch = ["apps"]
 # Everything kept on /var/local: settings, log files, the entropy seed, the SSH
 # host key, authorized_keys and the SSH password.
 persistence = ["dep:argon2", "dep:base64ct"]

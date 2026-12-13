@@ -275,8 +275,9 @@ empty in another process.
 
 `Cargo.toml`'s default features, `full` and `kernel`, make the main build;
 `--no-default-features` makes recovery, and `--no-default-features --features full` the main
-build without our kernel. `scripts/test.sh` tests all three, `scripts/kindle.sh build` builds
-main and recovery, and the build fails if the recovery binary mentions `/var/local`,
+build without our kernel. `full` is `base` and `touch`, and the Kindle 4, which has no
+touchscreen and runs on Amazon's kernel, is built with `base` alone. `scripts/test.sh` tests
+all three, `scripts/kindle.sh build` builds main and recovery, and the build fails if the recovery binary mentions `/var/local`,
 `authorized_keys` or our kernel's release.
 
 | Feature | Brings | Recovery instead |
@@ -290,6 +291,7 @@ main and recovery, and the build fails if the recovery binary mentions `/var/loc
 | `kernel` | our kernel and modules built into the binary, and booted into at boot | Amazon's kernel, with modules from the root |
 | `resolver` | a stub resolver, which asks `.local` names over mDNS | `resolv.conf` names the name servers themselves |
 | `bluetooth` | the shell's `bluetooth`, on a board with a controller | no Bluetooth |
+| `touch` | the apps that need a touchscreen: Trackpad | none |
 
 Release builds are `armv7-unknown-linux-musleabihf`, static, with `panic = "abort"`, fat LTO
 and one codegen unit: the main binary is about 15.6 MB with our kernel and modules in it,

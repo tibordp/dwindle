@@ -13,7 +13,7 @@ mod settings;
 mod sheet;
 mod status;
 mod stopped;
-#[cfg(feature = "apps")]
+#[cfg(feature = "touch")]
 mod trackpad;
 
 #[cfg(feature = "apps")]
@@ -65,7 +65,7 @@ pub fn shell() -> Shell {
         App { name: "music", label: "Music", icon: Icon::Music, root: Box::new(music::root), asleep: Asleep::Screen, hidden: Hidden::Keep, landscape: false, process: true, exports: &[], imports: &[changes::NAME, power::NAME, dwindle_api::sound::NAME, store::NAME] },
         #[cfg(feature = "apps")]
         App { name: crate::print::APP, label: "Paper", icon: Icon::Printer, root: Box::new(paper::root), asleep: Asleep::Repaint, hidden: Hidden::Stop, landscape: false, process: true, exports: &[], imports: &[changes::NAME, clock::NAME, power::NAME, print::NAME, store::NAME, system::NAME] },
-        #[cfg(feature = "apps")]
+        #[cfg(feature = "touch")]
         App { name: "trackpad", label: "Trackpad", icon: Icon::Mouse, root: Box::new(trackpad::root), asleep: Asleep::Screen, hidden: Hidden::Stop, landscape: true, process: false, exports: &[], imports: &[] },
         #[cfg(feature = "apps")]
         App { name: "qr", label: "QR code", icon: Icon::QrCode, root: Box::new(qr::root), asleep: Asleep::Repaint, hidden: Hidden::Stop, landscape: false, process: true, exports: &[], imports: &[system::NAME] },
