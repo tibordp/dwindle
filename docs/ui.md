@@ -424,7 +424,7 @@ pub enum Key {
 - **The page keys turn a page** of the scroll container around the focus, by the step a
   swipe turns, or the screen's own pages: `turns(content, back, forward)` sends one of two
   messages for a page key nothing inside took (Calendar's months, Music's tracks, Paper's
-  pages). With nothing focused, or none that takes the key, they go to the first scroll
+  pages, Status's tabs). With nothing focused, or none that takes the key, they go to the first scroll
   container or `turns` on the screen that does, inner first. Focus that goes out of sight
   moves to the first widget on the new page, in that container.
 - **Escape that nothing takes goes back.** An open tray puts itself away; an open dialog

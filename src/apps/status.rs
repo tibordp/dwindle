@@ -9,7 +9,7 @@ use dwindle_ui::component::{Component, Task, Update, component};
 use dwindle_ui::text::{FontClass, TextStyle};
 use dwindle_ui::theme;
 use dwindle_ui::widget::Element;
-use dwindle_ui::widgets::{chart, column, expand, facts, page, rule, scroll, tabs, tail, text};
+use dwindle_ui::widgets::{chart, column, expand, facts, page, rule, scroll, tabs, tail, text, turns};
 use tokio::sync::broadcast::error::RecvError;
 
 use super::size_text;
@@ -124,6 +124,8 @@ fn next_change() -> impl Future<Output = ()> + Send + 'static {
 enum Msg {
     Look,
     Tab(usize),
+    /// The tab before or after, round from the last to the first.
+    Turn(bool),
     Link(Option<wifi::LinkDetails>),
 }
 
@@ -159,6 +161,11 @@ impl Component for Status {
                 view.read();
                 Update::task(ask_radio(tab))
             }
+            Msg::Turn(forward) => {
+                let n = TABS.len();
+                let tab = if forward { (view.tab + 1) % n } else { (view.tab + n - 1) % n };
+                self.update(view, Msg::Tab(tab))
+            }
             Msg::Link(link) => {
                 if view.link != link {
                     view.link = link;
@@ -170,14 +177,15 @@ impl Component for Status {
     }
 
     fn view(&self, view: &View) -> Element<Msg> {
-        column([
+        let screen = column([
             text(TITLE).style(theme::title()).into(),
             expand(page(view.tab as u64, body(view))).into(),
             tabs(TABS, view.tab).on_select(Msg::Tab).into(),
         ])
         .spacing(theme::SPACE_M)
-        .padding(theme::SPACE_L)
-        .into()
+        .padding(theme::SPACE_L);
+        // The page buttons go from tab to tab, once a tab's list has no further to scroll.
+        turns(screen, Msg::Turn(false), Msg::Turn(true)).into()
     }
 }
 
