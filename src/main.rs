@@ -124,7 +124,7 @@ fn services(runtime: tokio::runtime::Handle) -> Vec<Service> {
         // stuck it is.
         Service::thread("powerbutton", || match board::get().power_button {
             board::PowerButton::Input(path) => control::watch_power_button(path, POWER_HOLD, power::button, ui::power_menu),
-            // The button's presses come with the kernel's events: see sys::uevent.
+            // The button's presses and holds come with the kernel's events: see sys::uevent.
             board::PowerButton::Uevent(_) => Ok(()),
         }),
         // The display is not needed to get a shell, so a failure here only

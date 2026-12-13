@@ -151,8 +151,9 @@ pub struct PixelClock {
 pub enum PowerButton {
     /// As a key on this input device, held or not.
     Input(&'static str),
-    /// As a kernel event, `online`, from the device of this name: one for each press, with no
-    /// telling how long it was held.
+    /// As a kernel event from the device of this name: `online` for a press let go within
+    /// about 2.5 s, or `offline` once the button has been held that long, while it's still
+    /// down (Lab126's `drivers/char/yoshi_button.c`).
     Uevent(&'static str),
 }
 

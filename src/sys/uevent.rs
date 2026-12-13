@@ -138,12 +138,16 @@ fn handle(msg: &[u8]) {
         power::battery_critical();
     }
 
-    // On a board whose power button is a device that says online for each press.
-    if action == "online"
-        && let crate::board::PowerButton::Uevent(name) = crate::board::get().power_button
+    // On a board whose power button is a device that says online for a press, and offline
+    // for one held: the power menu, as a held button opens it on the other boards.
+    if let crate::board::PowerButton::Uevent(name) = crate::board::get().power_button
         && devpath.rsplit('/').next() == Some(name)
     {
-        power::button();
+        match action {
+            "online" => power::button(),
+            "offline" => crate::ui::power_menu(),
+            _ => {}
+        }
     }
 
     if let Some(lid) = env.get("HALLSENSOR") {
