@@ -165,14 +165,20 @@ pub struct Touch {
 
 /// The PMIC's battery, charger, lights and sensors.
 pub struct Power {
-    /// The battery's power supply class.
+    /// The battery's power supply class, or on the Kindle 4, Lab126's battery device.
     pub battery: &'static str,
-    /// The units its driver reports in.
+    /// The units the battery's driver reports in.
     pub units: BatteryUnits,
-    /// The charger's power supply class, for the kind of supply.
-    pub charger: &'static str,
+    /// The charger's power supply class, for the kind of supply, on a board that has one.
+    pub charger: Option<&'static str>,
+    /// The RTC alarm that wakes the system from suspend: an RTC's `wakealarm`.
+    pub wakealarm: &'static str,
     /// A file that's `1` while USB supplies power.
     pub usb_present: &'static str,
+    /// Whether `usb_present` is there only while a cable is, added and taken away with an
+    /// add and a remove uevent for the device holding the file, as the Kindle 4's USB
+    /// controller does.
+    pub usb_present_with_cable: bool,
     pub gauge: Gauge,
     /// The hall sensor for a cover's magnet: `1` when covered.
     pub hall: Option<&'static str>,
@@ -191,12 +197,19 @@ pub enum BatteryUnits {
     /// The kernel's: µV, µA, and degrees Celsius, as the BD71827's are, with its cycles in
     /// `battery_cycle`.
     Bd71827,
+    /// Lab126's `yoshi_battery` device, not a power supply class: `battery_voltage` in mV,
+    /// `battery_current` in mA, `battery_temperature` in degrees Fahrenheit,
+    /// `battery_capacity` with a percent sign, the cycles in hex in `battery_cyct`, and no
+    /// status.
+    Yoshi,
 }
 
 /// The fuel gauge's reading of the charge, and of the charge when full, as it has learned it.
 pub enum Gauge {
     /// Lab126's Wario gauge device: `battery_mAH` and `battery_lmd_mAH`, in mAh.
     Wario(&'static str),
+    /// Lab126's Yoshi battery device: `battery_mAH` and `battery_lmd`, in mAh.
+    Yoshi(&'static str),
     /// The battery's own `charge_now` and `charge_full`, in µAh.
     Battery,
 }
@@ -208,6 +221,9 @@ pub enum Leds {
     Max77696 { device: &'static str },
     /// A green and an amber LED class, each lit at `level`.
     Classes { green: &'static str, amber: &'static str, level: u32 },
+    /// Lit by the kernel's charger driver itself, with nothing for us to set, as on the
+    /// Kindle 4: amber while charging, green once nearly full.
+    Charger,
 }
 
 /// The USB device side.

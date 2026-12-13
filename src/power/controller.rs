@@ -67,6 +67,11 @@ pub(crate) trait Backend: Send + 'static {
     /// Suspends until the power button, or the alarm `after` from now.
     /// Returns whether the alarm woke us.
     fn suspend(&mut self, after: Option<Duration>) -> io::Result<bool>;
+    /// Whether the press that wakes the system is told only after the wake, as a press: see
+    /// [`Core::late_waking_press`].
+    fn late_waking_press(&self) -> bool {
+        false
+    }
     fn usb_power(&self) -> bool;
     fn set_light(&mut self, level: u32);
     /// Keeps the CPU at full speed, or lets the governor choose.
@@ -186,7 +191,8 @@ impl<B: Backend> Controller<B> {
     pub fn new(backend: B, clock: Arc<dyn Fn() -> Duration + Send + Sync>, policy: Policy, can_sleep: bool) -> (Controller<B>, Handle) {
         let (tx, rx) = mpsc::channel();
         let handle = Handle { tx: Some(tx), clock, ids: Arc::default(), shared: Arc::default() };
-        let core = Core::new(backend.now(), policy, can_sleep);
+        let mut core = Core::new(backend.now(), policy, can_sleep);
+        core.late_waking_press = backend.late_waking_press();
         let preference = backend.light_preference();
         let controller = Controller {
             core,
@@ -507,11 +513,19 @@ impl Backend for System {
         super::hw::suspend(after)
     }
 
+    fn late_waking_press(&self) -> bool {
+        matches!(crate::board::get().power_button, crate::board::PowerButton::Uevent(_))
+    }
+
     fn usb_power(&self) -> bool {
         super::hw::usb_power().unwrap_or(true)
     }
 
     fn set_light(&mut self, level: u32) {
+        // Without a frontlight, as on the Kindle 4, there's nothing to set or to tell about.
+        if crate::board::get().power.backlight.is_none() {
+            return;
+        }
         if let Err(e) = crate::power::backlight::set(level) {
             log!("power: light: {e}");
         }

@@ -20,6 +20,10 @@ const MXCFB_SEND_UPDATE_REX: libc::c_ulong = 0x4050_462E;
 const MXCFB_WAIT_FOR_UPDATE_COMPLETE: libc::c_ulong = 0xC008_462F;
 // Lab126's eink framebuffer's, on yoshi: `_IO('F', 0xdd)`, given an `UpdateArea`.
 const FBIO_EINK_UPDATE_DISPLAY_AREA: libc::c_ulong = 0x46dd;
+/// Lab126's eink framebuffer's events device, on yoshi, whose `fsync` waits until the
+/// controller has finished the last update sent: the framebuffer's own doesn't, and the ioctl
+/// behind it has a number of Lab126's that isn't in their GPL release.
+const EINK_EVENTS: &str = "/dev/eink_events";
 /// An update's effects, `fx_type`: only the pixels that change, or every one in the area.
 const FX_UPDATE_PARTIAL: i32 = 0;
 const FX_UPDATE_FULL: i32 = 1;
@@ -39,8 +43,8 @@ pub enum Driver {
     /// own update data and numbers.
     Rex,
     /// Lab126's `eink_fb` over Freescale's EPDC driver, on yoshi, the Kindle 4: updates by area,
-    /// full or partial, each finished before the call returns, and pixels stored the other way
-    /// round, 0 for white.
+    /// full or partial, with no markers, waited for all together, and pixels stored the other
+    /// way round, 0 for white.
     Yoshi,
 }
 
@@ -331,8 +335,13 @@ impl Framebuffer {
     }
 
     pub fn wait(&mut self, marker: u32) -> io::Result<()> {
-        // Yoshi's driver's updates are finished by the time they return.
+        // Yoshi's driver can only wait for the last update sent, which is the nearest the driver has
+        // to waiting for all of them. Once that's done, waiting again returns at once.
         if self.driver == Driver::Yoshi {
+            let events = File::open(EINK_EVENTS)?;
+            if unsafe { libc::fsync(events.as_raw_fd()) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
             return Ok(());
         }
         let mut data = UpdateMarkerData { update_marker: marker, collision_test: 0 };

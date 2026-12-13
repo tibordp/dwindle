@@ -288,9 +288,9 @@ dwindle boots on a Kindle 4 (non-touch, yoshi, firmware 4.1.4) since 2026-12-13,
 - **More widgets focusable**: progress bars, links in text, and the games' boards. A text
   area keeps all four arrows, so only Back leaves it.
 - **Apps that need touch**, such as Sketch and Trackpad, left off this board.
-- **Power.** The power button's `online` uevents reach `power::button` already. Still: the
-  battery from `yoshi_battery` sysfs, suspend through `/sys/power/state`, waking by the RTC
-  alarm (by ioctl: there's no `wakealarm`), and whether `/proc/uptime` counts the time asleep,
-  which the clock without `CLOCK_BOOTTIME` relies on.
+- **Keeping the time through a battery cut.** The clock is set in `rtc0`, the SoC's, which
+  keeps it across restarts. Lab126's RTC driver treats the PMIC's, `rtc1`, as the one that
+  survives everything and copies it over at boot; whether `rtc0` survives a power-off or an
+  empty battery is untested.
 - **Wi-Fi.** AR6003 through Lab126's `ar6003` module, which speaks only wireless extensions.
 - **Our kernel**, by kexec, which Amazon's has: the way to cgroups, IPv6 and memfd.

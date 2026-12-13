@@ -50,15 +50,14 @@ pub fn since_boot() -> Duration {
 }
 
 /// Time since boot on a kernel without `CLOCK_BOOTTIME`, which came in 2.6.39: the monotonic
-/// clock, which stops while suspended, and the time spent suspended, which `/proc/uptime`
-/// counts. That's in hundredths of a second, so the time asleep only ever grows, and only by
-/// more than its grain, which a suspend is many times over: the sum never goes back.
+/// clock, which stops while suspended, and the time spent suspended, from `/proc/uptime`: see
+/// [`asleep`]. The time asleep only ever grows, and only by more than its grain, which a
+/// suspend is many times over: the sum never goes back.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn monotonic_and_asleep() -> Duration {
     static ASLEEP_NS: AtomicU64 = AtomicU64::new(0);
     let monotonic = clock(libc::CLOCK_MONOTONIC);
-    if let Some(uptime) = std::fs::read_to_string("/proc/uptime").ok().and_then(|text| uptime(&text)) {
-        let asleep = asleep(uptime, monotonic);
+    if let Some(asleep) = std::fs::read_to_string("/proc/uptime").ok().and_then(|text| asleep(&text, monotonic)) {
         if asleep > Duration::from_nanos(ASLEEP_NS.load(Ordering::Relaxed)) + ASLEEP_GRAIN {
             ASLEEP_NS.fetch_max(asleep.as_nanos() as u64, Ordering::Relaxed);
         }
@@ -70,16 +69,19 @@ fn monotonic_and_asleep() -> Duration {
 /// time between reading them, rather than a suspend.
 const ASLEEP_GRAIN: Duration = Duration::from_millis(50);
 
-/// The uptime in `/proc/uptime`'s first field, seconds to the hundredth.
-fn uptime(text: &str) -> Option<Duration> {
-    let (secs, hundredths) = text.split_whitespace().next()?.split_once('.')?;
-    Some(Duration::from_secs(secs.parse().ok()?) + Duration::from_millis(hundredths.parse::<u64>().ok()? * 10))
-}
-
-/// The time spent suspended, from the uptime, which counts it, and the monotonic clock, which
-/// doesn't, read just before.
-fn asleep(uptime: Duration, monotonic: Duration) -> Duration {
-    uptime.saturating_sub(monotonic)
+/// The time spent suspended, from `/proc/uptime`'s `text` and the monotonic clock read just
+/// before. Lab126's kernels count the time asleep themselves, in whole seconds, in a fourth field: their
+/// uptime doesn't, as ARM has no clock that runs through a suspend for the kernel's own
+/// count. Otherwise the time asleep is what the uptime, which counts it where the kernel can,
+/// has over the monotonic clock, which never does.
+fn asleep(text: &str, monotonic: Duration) -> Option<Duration> {
+    let mut fields = text.split_whitespace();
+    let (secs, hundredths) = fields.next()?.split_once('.')?;
+    let uptime = Duration::from_secs(secs.parse().ok()?) + Duration::from_millis(hundredths.parse::<u64>().ok()? * 10);
+    match fields.nth(2) {
+        Some(total) => Some(Duration::from_secs(total.parse().ok()?)),
+        None => Some(uptime.saturating_sub(monotonic)),
+    }
 }
 
 /// A calendar date and time in UTC.
@@ -174,11 +176,17 @@ mod tests {
 
     #[test]
     fn the_time_asleep_is_what_the_uptime_has_over_the_monotonic_clock() {
-        assert_eq!(uptime("1234.56 789.01\n"), Some(Duration::from_millis(1_234_560)));
-        assert_eq!(uptime("nonsense"), None);
-        assert_eq!(asleep(Duration::from_secs(1000), Duration::from_secs(400)), Duration::from_secs(600));
+        assert_eq!(asleep("1000.00 789.01\n", Duration::from_secs(400)), Some(Duration::from_secs(600)));
+        assert_eq!(asleep("nonsense", Duration::ZERO), None);
         // The uptime's grain can put it a little behind the monotonic clock: nothing asleep.
-        assert_eq!(asleep(Duration::from_millis(400_000), Duration::from_millis(400_008)), Duration::ZERO);
+        assert_eq!(asleep("400.00 1.00\n", Duration::from_millis(400_008)), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn lab126s_kernels_count_the_time_asleep_in_a_field_of_their_own() {
+        // As the Kindle 4 said after a 20-second suspend: its uptime hadn't counted the suspend.
+        assert_eq!(asleep("6660.62 0.00 20 20\n", Duration::from_millis(6_660_600)), Some(Duration::from_secs(20)));
+        assert_eq!(asleep("6646.86 0.00 0 0\n", Duration::from_millis(6_646_800)), Some(Duration::ZERO));
     }
 
     #[test]

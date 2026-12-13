@@ -35,8 +35,8 @@ is a field of [`board::Board`](../src/board/mod.rs), so the code above it is the
 
 A fourth board, the Kindle 4 (2011, yoshi: an i.MX508 with 256 MiB, a 600×800 panel and
 buttons instead of a touchscreen), boots the main build without our kernel, on Amazon's
-2.6.31, and runs SSH, USB networking and the printer, but none of its buttons drive the
-interface yet: see TODO.md. `scripts/kindle.sh` builds and installs it like the others,
+2.6.31. Its buttons drive the interface, and it reads its battery and sleeps; Wi-Fi is still
+to come: see TODO.md. `scripts/kindle.sh` builds and installs it like the others,
 with stock's init as its recovery.
 
 All three in the table have a frontlight and a USB port, used as a device. Every rex Kindle's device tree
@@ -458,7 +458,8 @@ The `wakeup_count` handshake stops an event arriving just before suspend being s
 through: writing the count back fails, and it tries again in 5 s, with the screen
 left as it is for the sleep unless the button's pressed or a hold taken meanwhile, which
 calls it off. Reading the count waits for as long as a wakeup event is in progress, so
-it's read on a thread of its own and given 2 s.
+it's read on a thread of its own and given 2 s. The Kindle 4's 2.6.31 has no count, which
+came in 2.6.37, so there an event in between is slept through until the next one.
 
 This is how Calendar's date moves at midnight with the screen untouched and no one there.
 It sets a waking timer, wakes quietly, repaints into its buffer, calls `show_asleep`, which

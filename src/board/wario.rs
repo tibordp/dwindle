@@ -34,8 +34,10 @@ pub static MUSCAT: Board = Board {
     power: Power {
         battery: "/sys/class/power_supply/max77696-battery",
         units: BatteryUnits::Max77696,
-        charger: "/sys/class/power_supply/max77696-charger",
+        charger: Some("/sys/class/power_supply/max77696-charger"),
+        wakealarm: "/sys/class/rtc/rtc0/wakealarm",
         usb_present: "/sys/class/power_supply/max77696-uic/present",
+        usb_present_with_cable: false,
         gauge: Gauge::Wario("/sys/devices/system/wario_battery/wario_battery0"),
         hall: Some("/sys/devices/system/wario_hall/wario_hall0/hall_detect"),
         leds: Leds::Max77696 { device: "/sys/devices/platform/imx-i2c.0/i2c-0/0-003c" },

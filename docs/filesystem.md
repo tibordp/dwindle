@@ -175,7 +175,7 @@ Not storage, but the kernel interfaces dwindle writes and reads:
   written 0 once the touchscreen is open, as the controller otherwise reports a moving finger far
   less often.
 - Power: `/sys/power/state`, `/sys/power/wakeup_count`,
-  `/sys/class/rtc/rtc0/wakealarm`,
+  `/sys/class/rtc/rtc0/wakealarm` (`rtc1`, the PMIC's, on the Kindle 4),
   `/sys/class/power_supply/max77696-{battery,charger}`,
   `/sys/class/power_supply/max77696-uic/present`,
   `/sys/devices/system/wario_battery/wario_battery0` (the fuel gauge),
@@ -185,7 +185,10 @@ Not storage, but the kernel interfaces dwindle writes and reads:
   `/sys/class/backlight/max77696-bl`,
   `/sys/class/leds/max77696-leds.{0,1}/brightness` and
   `/sys/devices/platform/imx-i2c.0/i2c-0/0-003c/max77696-leds.{0,1}/manual_mode`
-  (the power light: 0 is green, 1 is amber).
+  (the power light: 0 is green, 1 is amber). On the Kindle 4,
+  `/sys/devices/system/yoshi_battery/yoshi_battery0` (the battery and its gauge) and
+  `/sys/devices/platform/fsl-usb2-udc/connected`, there only while a cable is; its kernel
+  lights the power light itself.
 - Networking: `/sys/class/net/<if>` (`address`, `carrier`,
   `statistics/*`: bytes, packets, errors and drops for the status page), netlink sockets
   (route, generic/nl80211, uevents).

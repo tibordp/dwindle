@@ -46,9 +46,11 @@ pub static JAEGER: Board = Board {
     power: Power {
         battery: "/sys/class/power_supply/bd71827_bat",
         units: BatteryUnits::Bd71827,
-        charger: "/sys/class/power_supply/bd71827_ac",
+        charger: Some("/sys/class/power_supply/bd71827_ac"),
+        wakealarm: "/sys/class/rtc/rtc0/wakealarm",
         // VBUS. `present` is 1 only once the port's been detected as a computer's.
         usb_present: "/sys/class/power_supply/imx_usb_charger/online",
+        usb_present_with_cable: false,
         gauge: Gauge::Battery,
         hall: Some("/sys/bus/platform/devices/rex_hall/hall_detect"),
         leds: Leds::Classes { green: "/sys/class/leds/green", amber: "/sys/class/leds/amber", level: 30 },
@@ -143,9 +145,11 @@ pub static MOONSHINE: Board = Board {
     power: Power {
         battery: "/sys/class/power_supply/bd71827_bat",
         units: BatteryUnits::Bd71827,
-        charger: "/sys/class/power_supply/bd71827_ac",
+        charger: Some("/sys/class/power_supply/bd71827_ac"),
+        wakealarm: "/sys/class/rtc/rtc0/wakealarm",
         // The MAX14656, which detects what's on the port: 1 while the port has power.
         usb_present: "/sys/bus/i2c/devices/2-0035/online",
+        usb_present_with_cable: false,
         gauge: Gauge::Battery,
         hall: Some("/sys/bus/platform/devices/rex_hall/hall_detect"),
         leds: Leds::Classes { green: "/sys/class/leds/green", amber: "/sys/class/leds/amber", level: 30 },

@@ -61,17 +61,21 @@ pub static TEQUILA: Board = Board {
     // A device that says online for each press, but no input device.
     power_button: PowerButton::Uevent("yoshibutton"),
     power: Power {
-        // Lab126's own battery device rather than a power supply class, in the MAX77696's
-        // units: mV, mA and degrees Fahrenheit.
+        // Lab126's own battery device rather than a power supply class, reading a TI gauge.
         battery: "/sys/devices/system/yoshi_battery/yoshi_battery0",
-        units: BatteryUnits::Max77696,
-        charger: "/sys/devices/platform/fsl-usb2-udc",
-        // The USB controller's: 1 while a cable supplies power.
+        units: BatteryUnits::Yoshi,
+        // USB is the only supply, and the USB controller's driver doesn't say what kind.
+        charger: None,
+        // The PMIC's RTC: the SoC's, `rtc0`, has no alarm.
+        wakealarm: "/sys/class/rtc/rtc1/wakealarm",
+        // The USB controller's: 1 while a cable supplies power, and gone without one.
         usb_present: "/sys/devices/platform/fsl-usb2-udc/connected",
-        gauge: Gauge::Wario("/sys/devices/system/yoshi_battery/yoshi_battery0"),
+        usb_present_with_cable: true,
+        gauge: Gauge::Yoshi("/sys/devices/system/yoshi_battery/yoshi_battery0"),
         hall: None,
-        // The PMIC's red and green, which make amber together.
-        leds: Leds::Classes { green: "/sys/class/leds/pmic_ledsg", amber: "/sys/class/leds/pmic_ledsr", level: 30 },
+        // The USB controller's driver lights amber through a GPIO and green through the PMIC's
+        // keypad light; the PMIC's red, green and blue LED classes are other channels.
+        leds: Leds::Charger,
         backlight: None,
         warm_watchdog: None,
     },

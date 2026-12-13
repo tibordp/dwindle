@@ -23,6 +23,10 @@ pub const DARK_GRACE: Duration = Duration::from_secs(1);
 pub const FAST_CPU: Duration = Duration::from_secs(2);
 /// Presses this soon after the power button woke us are the same press.
 pub const BUTTON_COOLDOWN: Duration = Duration::from_millis(1500);
+/// How long after a wake the waking press may still arrive, where the press is told late: the
+/// Kindle 4's driver waits up to 2.5 s for the button to come up before it says, and only
+/// once the system is running again.
+pub const LATE_WAKING_PRESS: Duration = Duration::from_secs(5);
 /// When the kernel refuses to suspend (a wakeup event in progress).
 pub const RETRY: Duration = Duration::from_secs(5);
 /// How long a sleep waits after the last hold that kept the system running is let go: a hold
@@ -198,6 +202,11 @@ pub struct Core {
     /// which the idle sleep after a lock counts from.
     last_activity: Duration,
     ignore_button_until: Duration,
+    /// Whether the press that woke the system arrives after the wake as a press of its own,
+    /// as on the Kindle 4, rather than as the wake alone.
+    pub late_waking_press: bool,
+    /// Until when the next press is the one that woke the system, told late.
+    waking_press_until: Duration,
     /// A sleep was asked for: it happens as soon as nothing keeps the system running.
     sleep_requested: bool,
     /// A requested sleep with a time limit: wake fully at this time.
@@ -222,6 +231,8 @@ impl Core {
             awake_since: now,
             last_activity: now,
             ignore_button_until: Duration::ZERO,
+            late_waking_press: false,
+            waking_press_until: Duration::ZERO,
             sleep_requested: false,
             wake_fully_at: None,
             retry_at: None,
@@ -310,6 +321,9 @@ impl Core {
 
     pub fn button(&mut self, now: Duration) -> Button {
         if now < self.ignore_button_until {
+            return Button::Ignored;
+        }
+        if now < std::mem::take(&mut self.waking_press_until) {
             return Button::Ignored;
         }
         match self.awake {
@@ -545,6 +559,9 @@ impl Core {
             self.last_activity = now;
             if !by_alarm {
                 self.ignore_button_until = now + BUTTON_COOLDOWN;
+                if self.late_waking_press {
+                    self.waking_press_until = now + LATE_WAKING_PRESS;
+                }
             }
         } else {
             self.awake = Awake::Dark;
@@ -629,6 +646,19 @@ mod tests {
         // Sooner than the lock: straight to sleep.
         assert_eq!(core.plan(s(60)).sleep, Some(None));
         assert_eq!(core.awake(), Awake::Full);
+    }
+
+    #[test]
+    fn a_waking_press_told_late_is_the_one_press_ignored() {
+        let mut core = Core::new(s(0), policy(), true);
+        core.late_waking_press = true;
+        core.slept(s(100), false);
+        // As on the Kindle 4: the press that woke the system, 2 s after the wake.
+        assert_eq!(core.button(s(102)), Button::Ignored);
+        assert!(matches!(core.button(s(103)), Button::Sleep(_)), "the next press is a press");
+        // A press held too long to be told at all leaves the next one after the wait a press.
+        core.slept(s(200), false);
+        assert!(matches!(core.button(s(200) + LATE_WAKING_PRESS), Button::Sleep(_)));
     }
 
     #[test]

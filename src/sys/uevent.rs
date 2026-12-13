@@ -126,8 +126,9 @@ fn handle(msg: &[u8]) {
         }
     }
 
-    // The Paperwhite 4's USB detector, the MAX14656, says online and offline on its I2C device.
-    if subsystem == "power_supply" || (subsystem == "i2c" && matches!(action, "online" | "offline")) {
+    // The Paperwhite 4's USB detector, the MAX14656, says online and offline on its I2C device,
+    // and the Kindle 4's USB controller adds and removes its device.
+    if subsystem == "power_supply" || (subsystem == "i2c" && matches!(action, "online" | "offline")) || usb_present_in(action, devpath) {
         power::supply_changed();
         changes::notify(Change::Supply);
     }
@@ -159,6 +160,15 @@ fn handle(msg: &[u8]) {
 /// The firmware to answer a request with, and where it's from. The panel's controller asks for
 /// the waveform, whatever name it gives, and gets the panel's own; anything else is looked for
 /// under `/lib/firmware`.
+/// Whether this uevent adds or removes the device whose file says USB power is there, on a
+/// board where that file comes and goes with the cable.
+fn usb_present_in(action: &str, devpath: &str) -> bool {
+    let power = &crate::board::get().power;
+    power.usb_present_with_cable
+        && matches!(action, "add" | "remove")
+        && std::path::Path::new(power.usb_present).parent() == Some(std::path::Path::new(&format!("/sys{devpath}")))
+}
+
 fn resolve_firmware(devpath: &str, name: &str) -> io::Result<(String, Vec<u8>)> {
     // A board whose driver reads the waveform itself has none to give, and the file's asked for.
     if devpath.contains("epdc") && crate::board::get().waveform.is_some() {
