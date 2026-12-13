@@ -100,7 +100,9 @@ the binary.
   `kernel/drivers/input/touchscreen/cyttsp4_{i2c,core,mt_b}.ko`.
 - Wi-Fi: `kernel/compat-wireless/net/wireless/cfg80211.ko`,
   `kernel/compat-wireless/drivers/net/wireless/ath/ath6kl/ath6kl_sdio.ko`
-  (with `board_data_file=` pointing into `/opt/ar6k`).
+  (with `board_data_file=` pointing into `/opt/ar6k`). On the Kindle 4,
+  `kernel/drivers/net/wireless/ar6003/ar6003.ko`, which asks for its firmware by absolute
+  paths under `/opt/ar6k/target/AR6003/hw2.1.1/bin`.
 - Ours, built into main for either kernel (`modules/README.md`), and not loaded by recovery:
   `extra/dwindle_buffer.ko`, the first time an app in a process of its own starts on the
   Paperwhite 3, without which those apps don't start there, and say why; and `extra/g_hid.ko`,
@@ -191,7 +193,7 @@ Not storage, but the kernel interfaces dwindle writes and reads:
   lights the power light itself.
 - Networking: `/sys/class/net/<if>` (`address`, `carrier`,
   `statistics/*`: bytes, packets, errors and drops for the status page), netlink sockets
-  (route, generic/nl80211, uevents).
+  (route, generic/nl80211, uevents). On the Kindle 4, `/proc/net/wireless` for the signal.
 - USB: `/sys/devices/platform/fsl-usb2-udc/gadget/gadget-lun0/file` (the drive's
   backing file). On the Kindle basic 10th generation, configfs is mounted at
   `/sys/kernel/config`, and the gadget is `usb_gadget/dwindle` there, with the drive's

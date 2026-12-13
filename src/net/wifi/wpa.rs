@@ -281,6 +281,14 @@ fn key_data(data: &[u8]) -> (Option<Rsn>, Option<(u8, Vec<u8>)>) {
 }
 
 impl Handshake {
+    /// Takes `ie` as the RSN element the association request carried, where the driver wrote
+    /// the request's element itself. Whether `ie` differs from the element there was.
+    pub fn use_station_element(&mut self, ie: Vec<u8>) -> bool {
+        let differs = self.our_ie != ie;
+        self.our_ie = ie;
+        differs
+    }
+
     /// A TKIP GTK as delivered is TK, then the authenticator's Tx and Rx
     /// Michael keys; a station installs them the other way round.
     fn group_key(&self, mut key: Vec<u8>) -> Vec<u8> {

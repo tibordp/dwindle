@@ -35,8 +35,9 @@ is a field of [`board::Board`](../src/board/mod.rs), so the code above it is the
 
 A fourth board, the Kindle 4 (2011, yoshi: an i.MX508 with 256 MiB, a 600×800 panel and
 buttons instead of a touchscreen), boots the main build without our kernel, on Amazon's
-2.6.31. Its buttons drive the interface, and it reads its battery and sleeps; Wi-Fi is still
-to come: see TODO.md. `scripts/kindle.sh` builds and installs it like the others,
+2.6.31. Its buttons drive the interface, it reads its battery and sleeps, and it joins
+Wi-Fi through Atheros's own AR6003 driver, over wireless extensions: what's left is in TODO.md.
+`scripts/kindle.sh` builds and installs it like the others,
 with stock's init as its recovery.
 
 All three in the table have a frontlight and a USB port, used as a device. Every rex Kindle's device tree
@@ -416,7 +417,8 @@ into a sleep goes through the lock, if only for a moment.
   table to the first, and wake in reverse. A step can also act right before every suspend
   and right after it (`suspending` and `resumed`), quiet wakes' included: Wi-Fi does, on a
   board whose driver doesn't keep the chip through a suspend (the Kindle basic 10th
-  generation's `bcmdhd`) and with Wi-Fi on. It leaves the network and unloads the driver
+  generation's `bcmdhd`, and the Kindle 4's `ar6003`, which cuts the chip's power) and with
+  Wi-Fi on. It leaves the network and unloads the driver
   before each suspend, and the radio starts afresh after, so quiet wakes reconnect as they
   do on the Paperwhite 3, whose driver keeps its interface and reconnects by itself.
 - **The policy**: by default the light dims to a quarter after 5 minutes idle, and the screen
@@ -1038,9 +1040,15 @@ small, because it talks directly to netlink and ioctls.
   has exactly one client and offers no router or DNS, so a computer never routes anything but
   this subnet through the Kindle.
 - **Wi-Fi** is one thread owning the radio. It loads the board's driver (`cfg80211` and
-  `ath6kl_sdio` on the Paperwhite 3, `bcmdhd` on the Kindle basic 10th generation), then keeps
-  one of the remembered networks joined: scan, connect over nl80211 (a FullMAC chip does the
-  rest), the WPA2 4-way handshake itself in `wifi/wpa.rs`, then DHCP. Only the derived PMK is
+  `ath6kl_sdio` on the Paperwhite 3, `bcmdhd` on the Kindle basic 10th generation, `ar6003` on
+  the Kindle 4), then keeps one of the remembered networks joined: scan, connect over nl80211
+  (a FullMAC chip does the rest), the WPA2 4-way handshake itself in `wifi/wpa.rs`, then DHCP.
+  A kernel without cfg80211, the Kindle 4's 2.6.31, gets wireless extensions instead
+  (`wifi/wext.rs`): ioctls, and events in route netlink link messages. Which one is decided by
+  the interface, `phy80211` or `wireless` in `/sys/class/net/wlan0`. The AR6003's firmware
+  writes the association request's RSN element itself, so the handshake takes that one from
+  the driver's `IWEVASSOCREQIE`. The firmware also retries by itself after a lost link, so
+  `wext.rs` stops it, and keeps from the radio the disconnects its own commands cause. Only the derived PMK is
   kept, in `/wifi/networks/<ssid>/pmk`, never the passphrase. An open network, with
   `/wifi/networks/<ssid>/open` in place of a PMK, is up as soon as it's associated. Power saving goes off while anything
   holds `low_latency`. Leases renew on a power timer, so time asleep counts. A network can have

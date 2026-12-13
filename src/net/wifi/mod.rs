@@ -1,5 +1,7 @@
 //! Wi-Fi as a station on WPA2-Personal and open networks. One thread owns the radio:
-//! it loads the board's driver (ath6kl, or bcmdhd), keeps one of the remembered networks joined
+//! it loads the board's driver (ath6kl, bcmdhd, or on the Kindle 4 the AR6003's own), drives the chip
+//! through nl80211 or, on a kernel without cfg80211, wireless extensions, keeps one of the
+//! remembered networks joined
 //! (scan, connect, 4-way handshake, DHCP) and joins one again when the link
 //! drops. The networks are settings, `/wifi/networks/<ssid>/pmk`: the key
 //! derived from the passphrase, which itself is not kept, or for an open
@@ -14,6 +16,7 @@
 //! that's up.
 
 pub mod nl80211;
+pub mod wext;
 pub mod wpa;
 
 use std::fmt;
@@ -30,6 +33,7 @@ use tokio::sync::{oneshot, watch};
 use crate::sys::modules;
 use crate::net::dhcp::client::{self as dhcp, Lease};
 use self::nl80211::{Bss, CIPHER_CCMP, Event, Events, Nl80211, mac};
+use self::wext::Wext;
 use self::wpa::{Handshake, Rsn, Step};
 use crate::changes::{self, Change};
 use crate::settings::{self, keys};
@@ -555,9 +559,116 @@ impl Phase {
     }
 }
 
+/// How the radio is told what to do, and tells what happened: nl80211 where the kernel has
+/// cfg80211, and wireless extensions where it doesn't, as on the Kindle 4's 2.6.31.
+enum Control {
+    Nl80211 { nl: Nl80211, events: Events },
+    Wext(Wext),
+}
+
+impl Control {
+    /// The interface's: a cfg80211 driver gives the interface a `phy80211`, one that speaks
+    /// wireless extensions alone only `wireless`.
+    fn open(ifindex: u32) -> io::Result<Control> {
+        if Path::new(&format!("/sys/class/net/{IFNAME}/phy80211")).exists() {
+            let nl = Nl80211::open()?;
+            let events = nl.events(&["scan", "mlme"])?;
+            return Ok(Control::Nl80211 { nl, events });
+        }
+        if Path::new(&format!("/sys/class/net/{IFNAME}/wireless")).exists() {
+            return Ok(Control::Wext(Wext::open(IFNAME, ifindex)?));
+        }
+        Err(io::Error::other(format!("{IFNAME} is no Wi-Fi interface the kernel knows of")))
+    }
+
+    fn fd(&self) -> libc::c_int {
+        match self {
+            Control::Nl80211 { events, .. } => events.fd(),
+            Control::Wext(w) => w.fd(),
+        }
+    }
+
+    fn next(&mut self, ifindex: u32) -> io::Result<Vec<Event>> {
+        match self {
+            Control::Nl80211 { events, .. } => events.next(ifindex, Duration::ZERO),
+            Control::Wext(w) => w.next(),
+        }
+    }
+
+    /// What the radio can do, for the log and `wifi info`, and how many networks a scan probes
+    /// for by name, the wildcard included.
+    fn describe(&mut self) -> (String, usize) {
+        match self {
+            Control::Nl80211 { nl, .. } => match nl.wiphy() {
+                Ok(w) => (format!("{}; {}", w.name, w.wpa3()), usize::from(w.max_scan_ssids).max(2)),
+                Err(e) => (format!("wiphy: {e}"), 2),
+            },
+            Control::Wext(_) => ("wireless extensions; WPA3: not supported".into(), 2),
+        }
+    }
+
+    fn station(&mut self, ifindex: u32, bssid: &[u8; 6]) -> io::Result<(Option<i32>, Option<u32>)> {
+        match self {
+            Control::Nl80211 { nl, .. } => nl.station(ifindex, bssid),
+            Control::Wext(w) => w.station(),
+        }
+    }
+
+    fn trigger_scan(&mut self, ifindex: u32, ssids: &[&[u8]]) -> io::Result<()> {
+        match self {
+            Control::Nl80211 { nl, .. } => nl.trigger_scan(ifindex, ssids),
+            Control::Wext(w) => w.trigger_scan(ssids),
+        }
+    }
+
+    fn scan_results(&mut self, ifindex: u32) -> io::Result<Vec<Bss>> {
+        match self {
+            Control::Nl80211 { nl, .. } => nl.scan_results(ifindex),
+            Control::Wext(w) => w.scan_results(),
+        }
+    }
+
+    /// Associates with `bss` for WPA2-PSK. Over nl80211, `rsn_ie` goes into the association
+    /// request; over wireless extensions, the firmware writes its own, which comes back with
+    /// [`Event::Connect`].
+    fn connect(&mut self, ifindex: u32, bss: &Bss, pairwise: u32, group: u32, rsn_ie: &[u8]) -> io::Result<()> {
+        match self {
+            Control::Nl80211 { nl, .. } => nl.connect(ifindex, bss, pairwise, group, rsn_ie),
+            Control::Wext(w) => w.connect(bss, pairwise, group),
+        }
+    }
+
+    fn connect_open(&mut self, ifindex: u32, bss: &Bss) -> io::Result<()> {
+        match self {
+            Control::Nl80211 { nl, .. } => nl.connect_open(ifindex, bss),
+            Control::Wext(w) => w.connect_open(bss),
+        }
+    }
+
+    fn disconnect(&mut self, ifindex: u32, reason: u16) -> io::Result<()> {
+        match self {
+            Control::Nl80211 { nl, .. } => nl.disconnect(ifindex, reason),
+            Control::Wext(w) => w.disconnect(reason),
+        }
+    }
+
+    fn new_key(&mut self, ifindex: u32, peer: Option<&[u8; 6]>, idx: u8, cipher: u32, key: &[u8], seq: Option<&[u8]>) -> io::Result<()> {
+        match self {
+            Control::Nl80211 { nl, .. } => nl.new_key(ifindex, peer, idx, cipher, key, seq),
+            Control::Wext(w) => w.new_key(peer, idx, cipher, key, seq),
+        }
+    }
+
+    fn set_power_save(&mut self, ifindex: u32, on: bool) -> io::Result<()> {
+        match self {
+            Control::Nl80211 { nl, .. } => nl.set_power_save(ifindex, on),
+            Control::Wext(w) => w.set_power_save(on),
+        }
+    }
+}
+
 struct Radio {
-    nl: Nl80211,
-    events: Events,
+    ctl: Control,
     eapol: Eapol,
     ifindex: u32,
     mac: [u8; 6],
@@ -612,8 +723,7 @@ impl Radio {
         if ifindex == 0 {
             return Err(io::Error::last_os_error());
         }
-        let mut nl = Nl80211::open()?;
-        let events = nl.events(&["scan", "mlme"])?;
+        let mut ctl = Control::open(ifindex)?;
         let eapol = Eapol::open(ifindex)?;
         // The address reads as zero until the firmware has finished
         // starting and handed over the one from the board's ID data.
@@ -625,18 +735,11 @@ impl Radio {
             std::thread::sleep(Duration::from_millis(100));
             mac = ifmac(IFNAME)?;
         }
-        // At least the wildcard and one network by name: this radio takes that.
-        let mut max_scan_ssids = 2;
-        match nl.wiphy() {
-            Ok(w) => {
-                log!("wifi: {} up as {}; {}", w.name, nl80211::mac(&mac), w.wpa3());
-                max_scan_ssids = max_scan_ssids.max(w.max_scan_ssids.into());
-            }
-            Err(e) => log!("wifi: wiphy: {e}"),
-        }
+        // At least the wildcard and one network by name: every radio takes that.
+        let (caps, max_scan_ssids) = ctl.describe();
+        log!("wifi: up as {}; {caps}", nl80211::mac(&mac));
         Ok(Radio {
-            nl,
-            events,
+            ctl,
             eapol,
             ifindex,
             mac,
@@ -689,14 +792,14 @@ impl Radio {
                 }
             }
             let mut fds = [
-                libc::pollfd { fd: self.events.fd(), events: libc::POLLIN, revents: 0 },
+                libc::pollfd { fd: self.ctl.fd(), events: libc::POLLIN, revents: 0 },
                 libc::pollfd { fd: self.eapol.fd, events: libc::POLLIN, revents: 0 },
             ];
             if unsafe { libc::poll(fds.as_mut_ptr(), 2, 250) } <= 0 {
                 continue;
             }
             if fds[0].revents != 0 {
-                match self.events.next(self.ifindex, Duration::ZERO) {
+                match self.ctl.next(self.ifindex) {
                     Ok(events) => events.into_iter().for_each(|e| self.event(e)),
                     Err(e) => log!("wifi: events: {e}"),
                 }
@@ -750,7 +853,7 @@ impl Radio {
             Request::Link(tx) => {
                 let link = match &self.phase {
                     Phase::Up { bss, lease, .. } => {
-                        let (signal_dbm, bitrate_kbps) = self.nl.station(self.ifindex, &bss.bssid).unwrap_or((None, None));
+                        let (signal_dbm, bitrate_kbps) = self.ctl.station(self.ifindex, &bss.bssid).unwrap_or((None, None));
                         Some(LinkDetails {
                             mac: mac(&self.mac),
                             freq_mhz: bss.freq,
@@ -765,7 +868,7 @@ impl Radio {
                 let _ = tx.send(link);
             }
             Request::Info(tx) => {
-                let caps = self.nl.wiphy().map(|w| w.wpa3()).unwrap_or_else(|e| format!("wiphy: {e}"));
+                let (caps, _) = self.ctl.describe();
                 let mut text = format!("{IFNAME} {}: {}\n{caps}\n", mac(&self.mac), status());
                 if let Some(why) = last_failure() {
                     text += &format!("{why}\n");
@@ -782,7 +885,7 @@ impl Radio {
                         lease.dns.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(" "),
                         if lease.fixed { "fixed address".to_owned() } else { format!("lease {}s", lease.duration.as_secs()) }
                     );
-                    text += &match self.nl.station(self.ifindex, &bss.bssid) {
+                    text += &match self.ctl.station(self.ifindex, &bss.bssid) {
                         Ok((signal, rate)) => format!(
                             "signal now {} dBm, sending at {}\n",
                             nl80211::signal(signal),
@@ -797,7 +900,7 @@ impl Radio {
     }
 
     fn trigger(&mut self, ssids: &[&[u8]]) -> io::Result<()> {
-        self.nl.trigger_scan(self.ifindex, ssids)?;
+        self.ctl.trigger_scan(self.ifindex, ssids)?;
         self.scanning = true;
         Ok(())
     }
@@ -929,7 +1032,7 @@ impl Radio {
     /// Leaves the current network, if any, and forgets its address.
     fn drop_link(&mut self) {
         if matches!(self.phase, Phase::Associating { .. } | Phase::Up { .. }) {
-            let _ = self.nl.disconnect(self.ifindex, 3); // deauth: leaving
+            let _ = self.ctl.disconnect(self.ifindex, 3); // deauth: leaving
             self.link_down();
         }
     }
@@ -968,7 +1071,7 @@ impl Radio {
         // answers quickly.
         let save = !power::low_latency();
         if matches!(self.phase, Phase::Up { .. }) && self.power_save.unwrap_or(true) != save {
-            match self.nl.set_power_save(self.ifindex, save) {
+            match self.ctl.set_power_save(self.ifindex, save) {
                 Ok(()) => log!("wifi: power saving {}", if save { "on" } else { "off" }),
                 Err(e) => log!("wifi: power saving: {e}"),
             }
@@ -982,7 +1085,7 @@ impl Radio {
             Event::ScanDone | Event::ScanAborted => {
                 self.scanning = false;
                 let results = match event {
-                    Event::ScanDone => self.nl.scan_results(self.ifindex),
+                    Event::ScanDone => self.ctl.scan_results(self.ifindex),
                     _ => Err(io::Error::other("scan aborted")),
                 };
                 for tx in self.scan_waiters.drain(..) {
@@ -998,9 +1101,15 @@ impl Radio {
                     }
                 }
             }
-            Event::Connect { status, bssid, timed_out } => {
+            Event::Connect { status, bssid, timed_out, request_rsn } => {
                 if status == 0 {
                     log!("wifi: associated with {}", bssid.as_ref().map(mac).unwrap_or_default());
+                    // Message 2 has to carry the element the request did.
+                    if let (Some(rsn), Phase::Associating { hs: Some(hs), .. }) = (request_rsn, &mut self.phase)
+                        && hs.use_station_element(rsn.clone())
+                    {
+                        log!("wifi: the association request's RSN element was the driver's: {}", rsn.iter().map(|b| format!("{b:02x}")).collect::<String>());
+                    }
                     if matches!(self.phase, Phase::Associating { hs: None, .. }) {
                         self.secured("associated with an open network");
                     }
@@ -1071,7 +1180,7 @@ impl Radio {
         let Some(pmk) = network.pmk else {
             log!("wifi: connecting to {}, open ({}, {} MHz, {} dBm)", network.name(), mac(&bss.bssid), bss.freq, nl80211::signal(bss.signal_dbm));
             set_status(Status::Connecting(network.name()));
-            match self.nl.connect_open(self.ifindex, &bss) {
+            match self.ctl.connect_open(self.ifindex, &bss) {
                 Ok(()) => self.phase = Phase::Associating { bss, hs: None, since: Instant::now() },
                 Err(e) => {
                     log!("wifi: connect: {e}");
@@ -1092,7 +1201,7 @@ impl Radio {
         let hs = Handshake::new(pmk, bss.bssid, self.mac, our_ie.clone(), ap_rsn, snonce);
         log!("wifi: connecting to {} ({}, {} MHz, {} dBm)", network.name(), mac(&bss.bssid), bss.freq, nl80211::signal(bss.signal_dbm));
         set_status(Status::Connecting(network.name()));
-        match self.nl.connect(self.ifindex, &bss, CIPHER_CCMP, group, &our_ie) {
+        match self.ctl.connect(self.ifindex, &bss, CIPHER_CCMP, group, &our_ie) {
             Ok(()) => self.phase = Phase::Associating { bss, hs: Some(hs), since: Instant::now() },
             Err(e) => {
                 log!("wifi: connect: {e}");
@@ -1121,9 +1230,9 @@ impl Radio {
                     log!("wifi: eapol send: {e}");
                 }
                 let installed = self
-                    .nl
+                    .ctl
                     .new_key(self.ifindex, Some(&src), 0, CIPHER_CCMP, &tk, None)
-                    .and_then(|()| self.nl.new_key(self.ifindex, None, gtk.idx, group, &gtk.key, Some(&gtk.rsc)));
+                    .and_then(|()| self.ctl.new_key(self.ifindex, None, gtk.idx, group, &gtk.key, Some(&gtk.rsc)));
                 if let Err(e) = installed {
                     log!("wifi: installing keys: {e}");
                     self.drop_link();
@@ -1136,7 +1245,7 @@ impl Radio {
                 if let Err(e) = self.eapol.send(&src, &reply) {
                     log!("wifi: eapol send: {e}");
                 }
-                match self.nl.new_key(self.ifindex, None, gtk.idx, group, &gtk.key, Some(&gtk.rsc)) {
+                match self.ctl.new_key(self.ifindex, None, gtk.idx, group, &gtk.key, Some(&gtk.rsc)) {
                     Ok(()) => log!("wifi: group key {} renewed", gtk.idx),
                     Err(e) => log!("wifi: group key: {e}"),
                 }

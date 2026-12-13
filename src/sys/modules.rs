@@ -193,6 +193,8 @@ pub const EINK_FB_SHIM: Module = stock!("eink_fb_shim", "kernel/drivers/video/ei
 pub const TEQUILA_KEYPAD: Module = stock!("tequila_keypad", "kernel/drivers/input/keyboard/tequila_keypad.ko");
 pub const MXC_KEYB: Module = stock!("mxc_keyb", "kernel/drivers/input/keyboard/mxc_keyb.ko");
 pub const FIVEWAY: Module = stock!("fiveway", "kernel/drivers/input/fiveway.ko");
+/// The Kindle 4's Wi-Fi: Atheros's own AR6003 driver, which speaks wireless extensions alone.
+pub const AR6003: Module = stock!("ar6003", "kernel/drivers/net/wireless/ar6003/ar6003.ko");
 
 // Ours.
 /// Memory for an app and PID 1 to share: `modules/README.md`.

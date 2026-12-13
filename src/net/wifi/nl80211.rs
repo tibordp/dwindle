@@ -171,8 +171,10 @@ pub fn mac(m: &[u8; 6]) -> String {
 pub enum Event {
     ScanDone,
     ScanAborted,
-    /// The result of a connect: an 802.11 status code, 0 for success.
-    Connect { status: u16, bssid: Option<[u8; 6]>, timed_out: bool },
+    /// The result of a connect: an 802.11 status code, 0 for success. `request_rsn` is the RSN
+    /// element the association request carried, where the driver wrote the element rather than
+    /// taking dwindle's, as the AR6003's firmware does: see [`super::wext`].
+    Connect { status: u16, bssid: Option<[u8; 6]>, timed_out: bool, request_rsn: Option<Vec<u8>> },
     Disconnect { reason: u16, by_ap: bool },
     Other(u8),
 }
@@ -375,6 +377,7 @@ impl Events {
                         status: a.u16(ATTR_STATUS_CODE).unwrap_or(1),
                         bssid: bssid_of(&a, ATTR_MAC),
                         timed_out: a.has(ATTR_TIMED_OUT),
+                        request_rsn: None,
                     },
                     CMD_DISCONNECT => Event::Disconnect {
                         reason: a.u16(ATTR_REASON_CODE).unwrap_or(0),

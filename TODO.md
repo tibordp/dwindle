@@ -292,5 +292,4 @@ dwindle boots on a Kindle 4 (non-touch, yoshi, firmware 4.1.4) since 2026-12-13,
   keeps it across restarts. Lab126's RTC driver treats the PMIC's, `rtc1`, as the one that
   survives everything and copies it over at boot; whether `rtc0` survives a power-off or an
   empty battery is untested.
-- **Wi-Fi.** AR6003 through Lab126's `ar6003` module, which speaks only wireless extensions.
 - **Our kernel**, by kexec, which Amazon's has: the way to cgroups, IPv6 and memfd.

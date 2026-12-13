@@ -92,6 +92,11 @@ pub static TEQUILA: Board = Board {
         }),
     },
     // An AR6003, whose driver here speaks only the wireless extensions, which dwindle doesn't.
-    wifi: None,
+    wifi: Some(Wifi {
+        // As stock loads the driver. The firmware is asked for by its paths under /opt/ar6k.
+        modules: &[(&modules::AR6003, "bmienable=1 wlaninitmode=3 enable_diversity=1")],
+        // The driver cuts the chip's power for each suspend, and the firmware loses its keys.
+        off_asleep: true,
+    }),
     bluetooth: None,
 };
