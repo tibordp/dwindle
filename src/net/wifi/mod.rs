@@ -387,6 +387,11 @@ pub fn run() -> io::Result<()> {
             let _ = send(Request::Reload);
         })
     });
+    // Nothing to retry: the Wi-Fi page says why, once.
+    if crate::board::get().wifi.is_none() {
+        set_status(Status::Failed("this Dwindle's Wi-Fi isn't supported yet".into()));
+        return Ok(());
+    }
     let requests = REQUESTS.1.lock().unwrap_or_else(|e| e.into_inner());
     loop {
         let radio = Radio::start().inspect_err(|e| set_status(Status::Failed(e.to_string())))?;
@@ -412,7 +417,7 @@ impl power::Step for Sleep {
     fn wake(&self) {}
 
     fn suspending(&self) {
-        if !crate::board::get().wifi.off_asleep || !settings::get(&keys::WIFI_ENABLED) {
+        if !off_asleep() || !settings::get(&keys::WIFI_ENABLED) {
             return;
         }
         let (tx, rx) = mpsc::channel();
@@ -437,14 +442,19 @@ impl power::Step for Sleep {
 /// suspend: that kernel's driver starts the chip afresh, which it can't from one left running.
 #[cfg(feature = "kexec")]
 pub fn let_go_for_kexec() {
-    if crate::board::get().wifi.off_asleep {
+    if off_asleep() {
         unload_driver();
     }
 }
 
+/// Whether the board's Wi-Fi driver is unloaded for each suspend.
+fn off_asleep() -> bool {
+    crate::board::get().wifi.as_ref().is_some_and(|wifi| wifi.off_asleep)
+}
+
 /// Unloads the board's Wi-Fi driver, last loaded first.
 fn unload_driver() {
-    for (module, _) in crate::board::get().wifi.modules.iter().rev() {
+    for (module, _) in crate::board::get().wifi.iter().flat_map(|wifi| wifi.modules.iter().rev()) {
         if let Err(e) = modules::unload(module) {
             log!("wifi: unloading {}: {e}", module.name);
         }
@@ -584,7 +594,8 @@ fn ifmac(name: &str) -> io::Result<[u8; 6]> {
 
 impl Radio {
     fn start() -> io::Result<Radio> {
-        for (module, params) in crate::board::get().wifi.modules {
+        let wifi = crate::board::get().wifi.as_ref().ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "this Dwindle's Wi-Fi isn't supported yet"))?;
+        for (module, params) in wifi.modules {
             modules::load(module, params).map_err(|e| io::Error::other(format!("module {e}")))?;
         }
         let dev = format!("/sys/class/net/{IFNAME}");

@@ -183,6 +183,17 @@ pub const USB_F_ACM: Module = amazons_only!("usb_f_acm", "kernel/drivers/usb/gad
 /// Its Wi-Fi, a Broadcom 4343W; cfg80211 is built into both kernels.
 pub const BCMDHD: Module = stock!("bcmdhd", "kernel/drivers/net/wireless/bcmdhd/bcmdhd.ko");
 
+// The Kindle 4's, all Amazon's, on their 2.6.31 kernel. The panel's: Lab126's eink framebuffer
+// over Freescale's EPDC driver (EPDC above), its waveform read from the flash.
+pub const EINK_FB_WAVEFORM: Module = stock!("eink_fb_waveform", "kernel/drivers/video/eink/waveform/eink_fb_waveform.ko");
+pub const EINK_FB_HAL: Module = stock!("eink_fb_hal", "kernel/drivers/video/eink/hal/eink_fb_hal.ko");
+pub const EINK_FB_HAL_FSLEPDC: Module = stock!("eink_fb_hal_fslepdc", "kernel/drivers/video/eink/hal/eink_fb_hal_fslepdc.ko");
+pub const EINK_FB_SHIM: Module = stock!("eink_fb_shim", "kernel/drivers/video/eink/legacy/eink_fb_shim.ko");
+// The Kindle 4's buttons: the keypad (Home, Back, Menu, Keyboard and the page buttons) and the 5-way.
+pub const TEQUILA_KEYPAD: Module = stock!("tequila_keypad", "kernel/drivers/input/keyboard/tequila_keypad.ko");
+pub const MXC_KEYB: Module = stock!("mxc_keyb", "kernel/drivers/input/keyboard/mxc_keyb.ko");
+pub const FIVEWAY: Module = stock!("fiveway", "kernel/drivers/input/fiveway.ko");
+
 // Ours.
 /// Memory for an app and PID 1 to share: `modules/README.md`.
 pub const BUFFER: Module = ours!("dwindle_buffer", "extra/dwindle_buffer.ko");
@@ -278,7 +289,7 @@ mod tests {
     /// A module stock has, and ours has built for the bundle's platform: a Wi-Fi driver.
     #[cfg(feature = "kernel")]
     fn stocks() -> &'static Module {
-        bundle_platform().boards()[0].wifi.modules[0].0
+        bundle_platform().boards()[0].wifi.as_ref().unwrap().modules[0].0
     }
 
     #[cfg(feature = "kernel")]

@@ -276,3 +276,22 @@ dwindle runs on a Kindle Paperwhite 4 (Wi-Fi) since 2026-11-20, on our kernel. S
   installed by hand: main built without our kernel (16 MB), with stock's `/sbin/init` as
   recovery; then the recovery build from the trial slot, made recovery with its tile; then
   `clean --delete`, and main with our kernel.
+
+## The Kindle 4
+
+dwindle boots on a Kindle 4 (non-touch, yoshi, firmware 4.1.4) since 2026-12-13, on Amazon's
+2.6.31 kernel, with stock's sysvinit as recovery. Still to do:
+
+- **The panel's updates.** Areas are sent with `FBIO_EINK_UPDATE_DISPLAY_AREA`, partial or
+  full. The driver has a fast effect too, whose number isn't known, as Lab126's `einkfb.h`
+  isn't in their GPL release.
+- **Driving the interface with buttons.** Focus moved with the 5-way and taken with its
+  centre; Back goes back, Home goes home, Menu opens the system sheet, Keyboard brings up the
+  on-screen keyboard, the page buttons scroll. Apps that need touch, such as Sketch and
+  Trackpad, left off this board. Tried in the simulator first.
+- **Power.** The power button's `online` uevents reach `power::button` already. Still: the
+  battery from `yoshi_battery` sysfs, suspend through `/sys/power/state`, waking by the RTC
+  alarm (by ioctl: there's no `wakealarm`), and whether `/proc/uptime` counts the time asleep,
+  which the clock without `CLOCK_BOOTTIME` relies on.
+- **Wi-Fi.** AR6003 through Lab126's `ar6003` module, which speaks only wireless extensions.
+- **Our kernel**, by kexec, which Amazon's has: the way to cgroups, IPv6 and memfd.

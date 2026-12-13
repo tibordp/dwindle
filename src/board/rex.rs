@@ -19,7 +19,7 @@ pub static JAEGER: Board = Board {
     our_kernel_options: &["nofalcon"],
     disk: Disk { emmc: "/dev/mmcblk1", root: "/dev/mmcblk1p8", data: "/dev/mmcblk1p9", store: "/dev/mmcblk1p10" },
     // A partition of its own, "wfm", of 4 MiB.
-    waveform: WaveformArea { device: "/dev/mmcblk1p2", start: 0, end: 0x40_0000 },
+    waveform: Some(WaveformArea { device: "/dev/mmcblk1p2", start: 0, end: 0x40_0000 }),
     panel: Panel {
         framebuffer: "/dev/fb0",
         amazons_driver: Some(AmazonsPanel {
@@ -31,17 +31,17 @@ pub static JAEGER: Board = Board {
         pixel_clock: None,
         driver: crate::ui::display::Driver::Rex,
         // The panel's driver is loaded already, by Amazon's initramfs.
-        modules: &[&modules::CYTTSP5, &modules::CYTTSP5_I2C],
+        modules: &[(&modules::CYTTSP5, ""), (&modules::CYTTSP5_I2C, "")],
     },
-    touch: Touch {
+    touch: Some(Touch {
         // After the two power keys, which are built in.
         device: "/dev/input/event2",
         // Amazon's kernel has the driver report in protocol A.
         protocol: crate::ui::touch::Protocol::A,
         grip_suppression: Some("/sys/bus/i2c/devices/1-0024/enable_grip_suppression"),
-    },
+    }),
     // The PMIC's, which the button is wired to; the SoC's own, event0, never fires.
-    power_button: "/dev/input/event1",
+    power_button: PowerButton::Input("/dev/input/event1"),
     power: Power {
         battery: "/sys/class/power_supply/bd71827_bat",
         units: BatteryUnits::Bd71827,
@@ -51,7 +51,7 @@ pub static JAEGER: Board = Board {
         gauge: Gauge::Battery,
         hall: Some("/sys/bus/platform/devices/rex_hall/hall_detect"),
         leds: Leds::Classes { green: "/sys/class/leds/green", amber: "/sys/class/leds/amber", level: 30 },
-        backlight: "/sys/class/backlight/bl",
+        backlight: Some("/sys/class/backlight/bl"),
         warm_watchdog: Some("/sys/class/power_supply/bd71827_bat/watchdog_use_warm_reset"),
     },
     usb: Usb {
@@ -69,7 +69,7 @@ pub static JAEGER: Board = Board {
             ],
         }),
     },
-    wifi: Wifi {
+    wifi: Some(Wifi {
         // As stock loads it, with the NVRAM for Wi-Fi-only boards. The driver reads both files
         // itself.
         modules: &[(
@@ -79,7 +79,7 @@ pub static JAEGER: Board = Board {
         // It resets the chip on every wake, as Lab126 changed it, and its last events as it
         // stops wake the system again at once.
         off_asleep: true,
-    },
+    }),
     // A BCM4343W, as is its Wi-Fi, powered through Lab126's driver. Stock gave the controller
     // to Broadcom's own stack rather than the kernel's.
     bluetooth: Some(Bluetooth {
@@ -103,7 +103,7 @@ pub static MOONSHINE: Board = Board {
     // As on the basic 10th generation.
     our_kernel_options: &["nofalcon"],
     disk: Disk { emmc: "/dev/mmcblk1", root: "/dev/mmcblk1p8", data: "/dev/mmcblk1p9", store: "/dev/mmcblk1p10" },
-    waveform: WaveformArea { device: "/dev/mmcblk1p2", start: 0, end: 0x40_0000 },
+    waveform: Some(WaveformArea { device: "/dev/mmcblk1p2", start: 0, end: 0x40_0000 }),
     panel: Panel {
         framebuffer: "/dev/fb0",
         // A build of its own, which needs more of the kernel than the basic 10th generation's:
@@ -128,16 +128,16 @@ pub static MOONSHINE: Board = Board {
         // A Goodix touchscreen. Some Paperwhite 4s have the basic 10th generation's Parade one
         // instead, which stock finds by asking for each at its I2C address; dwindle loads only
         // the Goodix one's driver.
-        modules: &[&modules::GT9XX_TS],
+        modules: &[(&modules::GT9XX_TS, "")],
     },
-    touch: Touch {
+    touch: Some(Touch {
         // After the two power keys, as on the basic 10th generation.
         device: "/dev/input/event2",
         // The driver reports in slots, in both kernels.
         protocol: crate::ui::touch::Protocol::B,
         grip_suppression: None,
-    },
-    power_button: "/dev/input/event1",
+    }),
+    power_button: PowerButton::Input("/dev/input/event1"),
     power: Power {
         battery: "/sys/class/power_supply/bd71827_bat",
         units: BatteryUnits::Bd71827,
@@ -148,7 +148,7 @@ pub static MOONSHINE: Board = Board {
         hall: Some("/sys/bus/platform/devices/rex_hall/hall_detect"),
         leds: Leds::Classes { green: "/sys/class/leds/green", amber: "/sys/class/leds/amber", level: 30 },
         // A TI LM3695.
-        backlight: "/sys/class/backlight/bl",
+        backlight: Some("/sys/class/backlight/bl"),
         warm_watchdog: Some("/sys/class/power_supply/bd71827_bat/watchdog_use_warm_reset"),
     },
     usb: Usb {
@@ -163,13 +163,13 @@ pub static MOONSHINE: Board = Board {
             ],
         }),
     },
-    wifi: Wifi {
+    wifi: Some(Wifi {
         modules: &[(
             &modules::BCMDHD,
             "iface_name=wlan0 firmware_path=/opt/brcm_4343w/wifi/firmware/fw_bcmdhd_sr.bin nvram_path=/opt/brcm_4343w/wifi/nvram/nvram_wfo.txt",
         )],
         off_asleep: true,
-    },
+    }),
     bluetooth: Some(Bluetooth {
         power: "/proc/bluetooth/btenable",
         uart: "/dev/ttymxc2",

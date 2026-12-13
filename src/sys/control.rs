@@ -31,6 +31,7 @@ pub fn kexec(why: &str) -> ! {
 
 fn before_leaving() {
     crate::settings::flush();
+    log!("settings saved");
     // The kernel's last lines, which its log's file may not have yet.
     #[cfg(feature = "persistence")]
     crate::sys::log::flush_kernel_log();

@@ -14,6 +14,10 @@ can't be fixed in place if it's wrong:
   in that file that isn't a plain short word is ignored.
 - With no slot file, or if the slot won't run, it's recovery. If that won't run either,
   PID 1 ending reboots.
+- Run as a command rather than as PID 1, the shim runs stock's init, `/sbin/init.orig`, with
+  the same arguments, or recovery if `clean --delete` has removed stock's, and leaves the
+  slot file alone. Stock's `reboot` and `halt` run `/sbin/init 6` and `/sbin/init 0`, as
+  sysvinit's `telinit`, from recovery's shell on a Kindle whose recovery is still stock.
 
 Recovery is the last resort, with nothing below it. It has much less to go wrong than a
 full system, and it only changes after it's been running in a slot for long enough to be

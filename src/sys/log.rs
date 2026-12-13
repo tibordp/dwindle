@@ -111,9 +111,32 @@ pub fn attach_file(path: &Path) -> io::Result<()> {
 /// watchdog's reset leaves the kernel's last lines on the disk.
 #[cfg(feature = "persistence")]
 struct KernelLog {
-    kmsg: File,
+    /// None on a kernel whose /dev/kmsg can't be read, before 3.5, as the Kindle 4's 2.6.31:
+    /// there the log is read with `klogctl`, as /proc/kmsg reads it.
+    kmsg: Option<File>,
     file: File,
     written: u64,
+}
+
+#[cfg(feature = "persistence")]
+const SYSLOG_ACTION_READ: libc::c_int = 2;
+#[cfg(feature = "persistence")]
+const SYSLOG_ACTION_SIZE_UNREAD: libc::c_int = 9;
+
+/// Takes what the kernel has logged since the last time through `klogctl`, which waits for
+/// something to take only with `wait`. Its lines are as `dmesg` shows them already.
+#[cfg(feature = "persistence")]
+fn syslog_read(wait: bool) -> String {
+    if !wait && unsafe { libc::klogctl(SYSLOG_ACTION_SIZE_UNREAD, std::ptr::null_mut(), 0) } <= 0 {
+        return String::new();
+    }
+    let mut buf = vec![0u8; 16384];
+    let n = unsafe { libc::klogctl(SYSLOG_ACTION_READ, buf.as_mut_ptr().cast(), buf.len() as libc::c_int) };
+    if n <= 0 {
+        return String::new();
+    }
+    buf.truncate(n as usize);
+    String::from_utf8_lossy(&buf).into_owned()
 }
 
 #[cfg(feature = "persistence")]
@@ -129,13 +152,31 @@ const KERNEL_LOG_MAX: u64 = 4 << 20;
 pub fn keep_kernel_log(path: &Path) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
-    let kmsg = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open("/dev/kmsg")?;
+    use std::io::Read;
+    let mut kmsg = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open("/dev/kmsg")?;
     let file = OpenOptions::new().create(true).append(true).open(path)?;
-    // Never closed: the thread below polls it for as long as dwindle runs.
+    // Before 3.5, /dev/kmsg opens but only takes writes, and poll on it never waits.
+    let mut first = [0u8; 8192];
+    let read = kmsg.read(&mut first);
+    let readable = !matches!(&read, Err(e) if e.raw_os_error() == Some(libc::EINVAL));
     let fd = kmsg.as_raw_fd();
-    *KERNEL_LOG.lock().unwrap_or_else(|e| e.into_inner()) = Some(KernelLog { kmsg, file, written: 0 });
+    let mut log = KernelLog { kmsg: readable.then_some(kmsg), file, written: 0 };
+    // The record that read took goes to the file before the rest.
+    if let Ok(n) = read {
+        log.write(kernel_line(&first[..n]));
+    }
+    *KERNEL_LOG.lock().unwrap_or_else(|e| e.into_inner()) = Some(log);
     flush_kernel_log();
+    // Never closed when readable: the thread below polls it for as long as dwindle runs.
     std::thread::Builder::new().name("kernel log".into()).spawn(move || loop {
+        if !readable {
+            // Waits for the kernel without the lock, which only writing takes.
+            let text = syslog_read(true);
+            if let Some(log) = KERNEL_LOG.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                log.write(text);
+            }
+            continue;
+        }
         let mut poll = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
         if unsafe { libc::poll(&mut poll, 1, -1) } > 0 {
             flush_kernel_log();
@@ -151,10 +192,15 @@ pub fn flush_kernel_log() {
     use std::io::Read;
     let mut kernel = KERNEL_LOG.lock().unwrap_or_else(|e| e.into_inner());
     let Some(log) = kernel.as_mut() else { return };
+    let Some(kmsg) = log.kmsg.as_mut() else {
+        let text = syslog_read(false);
+        log.write(text);
+        return;
+    };
     let mut text = String::new();
     let mut record = [0u8; 8192];
     loop {
-        match log.kmsg.read(&mut record) {
+        match kmsg.read(&mut record) {
             Ok(0) => break,
             Ok(n) => text.push_str(&kernel_line(&record[..n])),
             // The kernel overwrote records before they were read; the next read goes on
@@ -165,15 +211,23 @@ pub fn flush_kernel_log() {
             Err(_) => break,
         }
     }
-    if text.is_empty() || log.written >= KERNEL_LOG_MAX {
-        return;
+    log.write(text);
+}
+
+#[cfg(feature = "persistence")]
+impl KernelLog {
+    /// Appends `text` and syncs the file, up to the most one boot keeps.
+    fn write(&mut self, mut text: String) {
+        if text.is_empty() || self.written >= KERNEL_LOG_MAX {
+            return;
+        }
+        self.written += text.len() as u64;
+        if self.written >= KERNEL_LOG_MAX {
+            text.push_str("(the rest of this boot's kernel log isn't kept: the file reached 4 MiB)\n");
+        }
+        let _ = self.file.write_all(text.as_bytes());
+        let _ = self.file.sync_all();
     }
-    log.written += text.len() as u64;
-    if log.written >= KERNEL_LOG_MAX {
-        text.push_str("(the rest of this boot's kernel log isn't kept: the file reached 4 MiB)\n");
-    }
-    let _ = log.file.write_all(text.as_bytes());
-    let _ = log.file.sync_all();
 }
 
 /// A `/dev/kmsg` record as `dmesg` shows it: its priority, its time since boot and its text.

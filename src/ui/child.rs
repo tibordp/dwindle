@@ -126,7 +126,17 @@ impl Buffer {
         let length = (width * height) as usize;
         let fd = match sealed_memfd(length) {
             Ok(fd) => fd,
-            Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => from_module(length)?,
+            Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => match from_module(length) {
+                Ok(fd) => fd,
+                // A kernel with neither memfd nor our module built for it: a file in the tmpfs
+                // at /dev, unlinked. Nothing keeps the app from changing its size, as the other
+                // two do, and an app shrinking it would take pages from under PID 1.
+                Err(e) => {
+                    static SAID: std::sync::Once = std::sync::Once::new();
+                    SAID.call_once(|| log!("app buffers: no memfd, and {e}; in files in /dev instead"));
+                    unlinked_file("/dev", length)?
+                }
+            },
             Err(e) => return Err(e),
         };
         let buffer = Buffer::map(fd.as_raw_fd(), width, height)?;
@@ -136,12 +146,7 @@ impl Buffer {
     /// One that needs no module, for tests.
     #[cfg(test)]
     fn in_file(dir: &str, width: i32, height: i32) -> io::Result<(OwnedFd, Buffer)> {
-        let path = format!("{dir}/dwindle-buffer-{}-{}\0", std::process::id(), sys::clock::since_boot().as_nanos());
-        let flags = libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC;
-        let fd = check(unsafe { libc::open(path.as_ptr().cast(), flags, 0o600 as libc::c_uint) })?;
-        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-        check(unsafe { libc::unlink(path.as_ptr().cast()) })?;
-        check(unsafe { libc::ftruncate(fd.as_raw_fd(), libc::off_t::from(width * height)) })?;
+        let fd = unlinked_file(dir, (width * height) as usize)?;
         let buffer = Buffer::map(fd.as_raw_fd(), width, height)?;
         Ok((fd, buffer))
     }
@@ -316,7 +321,7 @@ pub fn main(args: &[String]) -> ! {
         libc::prctl(libc::PR_SET_NAME, comm.as_ptr());
     }
     // It's the first to go if the kernel has to choose.
-    let _ = std::fs::write("/proc/self/oom_score_adj", "1000");
+    let _ = crate::sys::set_oom_score(1000);
     let api = unsafe { std::os::unix::net::UnixStream::from_raw_fd(api) };
     dwindle_api::client::connect(api).expect("the way to the system");
 
@@ -382,6 +387,18 @@ fn sealed_memfd(length: usize) -> io::Result<OwnedFd> {
     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
     check(unsafe { libc::ftruncate(fd.as_raw_fd(), length as libc::off_t) })?;
     check(unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_ADD_SEALS, libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL) })?;
+    Ok(fd)
+}
+
+/// `length` bytes in a file made in `dir` and unlinked at once: memory, on a tmpfs, that no
+/// other process can open by its name.
+fn unlinked_file(dir: &str, length: usize) -> io::Result<OwnedFd> {
+    let path = format!("{dir}/.dwindle-buffer-{}-{}\0", std::process::id(), sys::clock::since_boot().as_nanos());
+    let flags = libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC;
+    let fd = check(unsafe { libc::open(path.as_ptr().cast(), flags, 0o600 as libc::c_uint) })?;
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    check(unsafe { libc::unlink(path.as_ptr().cast()) })?;
+    check(unsafe { libc::ftruncate(fd.as_raw_fd(), length as libc::off_t) })?;
     Ok(fd)
 }
 

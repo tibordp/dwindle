@@ -33,7 +33,13 @@ is a field of [`board::Board`](../src/board/mod.rs), so the code above it is the
 | Our kernel | `3.0.35-dwindle` | `4.1.15-dwindle` | the same kernel |
 | eMMC | `mmcblk0`, MBR | `mmcblk1`, GPT | the same |
 
-All three have a frontlight and a USB port, used as a device. Every rex Kindle's device tree
+A fourth board, the Kindle 4 (2011, yoshi: an i.MX508 with 256 MiB, a 600×800 panel and
+buttons instead of a touchscreen), boots the main build without our kernel, on Amazon's
+2.6.31, and runs SSH, USB networking and the printer, but none of its buttons drive the
+interface yet: see TODO.md. `scripts/kindle.sh` builds and installs it like the others,
+with stock's init as its recovery.
+
+All three in the table have a frontlight and a USB port, used as a device. Every rex Kindle's device tree
 is compatible with `amzn,imx6sll-rex`, and the Paperwhite 4's is told by a node for its
 frontlight, a TI LM3695. U-Boot boots Amazon's kernel,
 signed on rex, so our kernel only ever comes by kexec. Amazon's 3.0 has

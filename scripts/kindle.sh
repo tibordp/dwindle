@@ -2,13 +2,14 @@
 # Build dwindle and run it on the Kindle over SSH.
 #
 #   scripts/kindle.sh build            cross-compile the builds (needs cargo-zigbuild): the main
-#                                      build for each of Lab126's platforms, wario and rex, or for
-#                                      DWINDLE_PLATFORM alone, with our kernel from
-#                                      kernel/out/<platform>, into target/<platform>; recovery
-#                                      and the shim, the same for every platform
+#                                      build for each of Lab126's platforms, wario, rex and yoshi,
+#                                      or for DWINDLE_PLATFORM alone, with our kernel from
+#                                      kernel/out/<platform> (yoshi's runs on Amazon's), into
+#                                      target/<platform>; recovery and the shim, the same for
+#                                      every platform
 #
-# The commands below find which platform the Kindle is, from its device tree, unless
-# DWINDLE_PLATFORM says.
+# The commands below find which platform the Kindle is, from its device tree or its
+# /proc/cpuinfo, unless DWINDLE_PLATFORM says.
 #
 # Through dwindle, while it is running:
 #   scripts/kindle.sh update           build, install, arm, reboot into it and wait for it
@@ -45,7 +46,7 @@ KINDLE_PORT=${KINDLE_PORT:-2222}
 DWINDLE_PORT=${DWINDLE_PORT:-22}
 RECOVERY_HOST=${RECOVERY_HOST:-192.168.15.244}
 TARGET=armv7-unknown-linux-musleabihf
-PLATFORMS="wario rex"
+PLATFORMS="wario rex yoshi"
 RECOVERY_TARGET=target/recovery
 RECOVERY_BIN=$RECOVERY_TARGET/$TARGET/release/dwindle
 SHIM_BIN=target/$TARGET/release/dwindle-shim
@@ -83,21 +84,28 @@ r() {
 }
 
 # Lab126's platform of the Kindle that the shell given reaches, stock's, dwindle's or
-# recovery's: rex's kernels have a device tree that says so, and wario's have none.
+# recovery's: rex's kernels have a device tree that says so, wario's have none, and yoshi's
+# kernel names the board in /proc/cpuinfo.
 platform_through() {
     if [ -n "${DWINDLE_PLATFORM:-}" ]; then
         echo "$DWINDLE_PLATFORM"
     elif "$1" cat /proc/device-tree/compatible 2>/dev/null | tr '\0' '\n' | grep -qx 'amzn,imx6sll-rex'; then
         echo rex
+    elif "$1" cat /proc/cpuinfo 2>/dev/null | grep -q '^Hardware.*YOSHI'; then
+        echo yoshi
     else
         echo wario
     fi
 }
 
-# The main build for a platform, with our kernel for it built in.
+# The main build for a platform, with our kernel for it built in, except on yoshi, which
+# runs on Amazon's kernel.
 build() {
     [ -z "${DWINDLE_RELEASE:-}" ] || return 0
-    DWINDLE_PLATFORM=$1 CARGO_TARGET_DIR=target/$1 cargo zigbuild --release --target "$TARGET"
+    features=
+    [ "$1" = yoshi ] && features="--no-default-features --features full"
+    # shellcheck disable=SC2086
+    DWINDLE_PLATFORM=$1 CARGO_TARGET_DIR=target/$1 cargo zigbuild --release --target "$TARGET" $features
     echo "main for $1 $(wc -c < "$(main_bin "$1")") bytes"
 }
 
@@ -195,16 +203,26 @@ case "$cmd" in
         k 'set -e
             # First install: refuse unless /sbin/init is still the stock one, of the firmware
             # dwindle knows: 5.16.2.1.1 on the Paperwhite 3, 5.18.1.1.1 on the Kindle basic 10th
-            # generation.
+            # generation, 4.1.4 on the Kindle 4.
             if [ ! -e /sbin/init.orig ]; then
-                md5sum /sbin/init | grep -qE "0a269aebd272b98a02bca338e4c8c688|e74e48e88840db096de5c95382b18494"
+                md5sum /sbin/init | grep -qE "0a269aebd272b98a02bca338e4c8c688|e74e48e88840db096de5c95382b18494|22c6921a87831ae523ada1798a31cf86"
             fi
             mount -o rw,remount /
             trap "sync; mount -o ro,remount /" EXIT
             [ -e /sbin/init.orig ] || cp -p /sbin/init /sbin/init.orig
             cp /tmp/dwindle /sbin/dwindle.new && chmod 755 /sbin/dwindle.new && mv /sbin/dwindle.new /sbin/dwindle.main
-            cp /tmp/dwindle-recovery /sbin/dwindle.new && chmod 755 /sbin/dwindle.new && mv /sbin/dwindle.new /sbin/dwindle.recovery
+            # The Kindle 4 keeps stock as its recovery: dwindle'"'"'s recovery build is untried there.
+            if [ "'"$platform"'" = yoshi ]; then
+                [ -e /sbin/dwindle.recovery ] || cp -p /sbin/init.orig /sbin/dwindle.recovery
+            else
+                cp /tmp/dwindle-recovery /sbin/dwindle.new && chmod 755 /sbin/dwindle.new && mv /sbin/dwindle.new /sbin/dwindle.recovery
+            fi
             cp /tmp/init.dwindle /sbin/init.new && chmod 755 /sbin/init.new && mv /sbin/init.new /sbin/init
+            # Where dwindle mounts its data partition. The Kindle 4 has no /var/local on its
+            # root, only in the /var that stock mounts over it, so it is made on the root itself.
+            mkdir -p /tmp/dwindle-root && mount -o bind / /tmp/dwindle-root
+            mkdir -p /tmp/dwindle-root/var/local
+            umount /tmp/dwindle-root && rmdir /tmp/dwindle-root
             ls -la /sbin/init /sbin/init.orig /sbin/dwindle.main /sbin/dwindle.recovery'
         # SSH access and an initial RNG seed live on /var/local.
         k 'mkdir -p /var/local/dwindle && cat > /var/local/dwindle/authorized_keys' < "${DWINDLE_PUBKEY:-$HOME/.ssh/id_ed25519.pub}"

@@ -3,17 +3,19 @@
 //! a device itself.
 //!
 //! Boards are kept by Lab126's platform, the SoC and the kernel Amazon builds for it, and then by
-//! the Kindle on it, its SKU: [`wario`] and [`rex`]. Our kernel is built for a platform, so one
-//! main build serves every Kindle on it.
+//! the Kindle on it, its SKU: [`wario`], [`rex`] and [`yoshi`]. Our kernel is built for a
+//! platform, so one main build serves every Kindle on it.
 //!
-//! The board is recognised at the first [`get`], from the device tree: wario's kernel has none,
-//! so a kernel without a device tree is taken as the Paperwhite 3, and so is a device tree of a
+//! The board is recognised at the first [`get`], from the device tree, or without one, from the
+//! board `/proc/cpuinfo` names: wario's and yoshi's kernels have none. A kernel without a device
+//! tree is taken as the Paperwhite 3 unless its board is yoshi's, and so is a device tree of a
 //! platform not described here. Every rex Kindle's device tree is compatible with
 //! `amzn,imx6sll-rex`, and the Paperwhite 4's has a node for its frontlight, a TI LM3695, which
 //! the basic 10th generation's doesn't.
 
 pub mod rex;
 pub mod wario;
+pub mod yoshi;
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -26,6 +28,7 @@ use crate::sys::modules::Module;
 pub enum Platform {
     Wario,
     Rex,
+    Yoshi,
 }
 
 impl Platform {
@@ -34,20 +37,23 @@ impl Platform {
         match self {
             Platform::Wario => "wario",
             Platform::Rex => "rex",
+            Platform::Yoshi => "yoshi",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Platform> {
-        [Platform::Wario, Platform::Rex].into_iter().find(|p| p.name() == name)
+        [Platform::Wario, Platform::Rex, Platform::Yoshi].into_iter().find(|p| p.name() == name)
     }
 
     /// The Kindles on it that dwindle knows.
     pub fn boards(self) -> &'static [&'static Board] {
         static WARIO: [&Board; 1] = [&wario::MUSCAT];
         static REX: [&Board; 2] = [&rex::JAEGER, &rex::MOONSHINE];
+        static YOSHI: [&Board; 1] = [&yoshi::TEQUILA];
         match self {
             Platform::Wario => &WARIO,
             Platform::Rex => &REX,
+            Platform::Yoshi => &YOSHI,
         }
     }
 }
@@ -64,15 +70,17 @@ pub struct Board {
     /// Options our kernel is booted with besides those of Amazon's command line.
     pub our_kernel_options: &'static [&'static str],
     pub disk: Disk,
-    /// Where Amazon keeps the panel's waveform: see [`crate::sys::waveform`].
-    pub waveform: WaveformArea,
+    /// Where Amazon keeps the panel's waveform, for a panel driver that's given it: see
+    /// [`crate::sys::waveform`]. `None` where the driver reads it from the flash itself.
+    pub waveform: Option<WaveformArea>,
     pub panel: Panel,
-    pub touch: Touch,
-    /// The power button's input device.
-    pub power_button: &'static str,
+    /// The touchscreen, on a board that has one.
+    pub touch: Option<Touch>,
+    pub power_button: PowerButton,
     pub power: Power,
     pub usb: Usb,
-    pub wifi: Wifi,
+    /// Wi-Fi, on a board whose driver dwindle can use.
+    pub wifi: Option<Wifi>,
     /// The Bluetooth controller, on a board that has one.
     pub bluetooth: Option<Bluetooth>,
 }
@@ -109,8 +117,9 @@ pub struct Panel {
     /// Where the panel's pixel clock comes from on our kernel, where the board's own kernel has
     /// it otherwise than Amazon's source does.
     pub pixel_clock: Option<PixelClock>,
-    /// The panel's and touchscreen's modules, in load order.
-    pub modules: &'static [&'static Module],
+    /// The modules for the panel, the touchscreen or the buttons, in load order, with their
+    /// parameters.
+    pub modules: &'static [(&'static Module, &'static str)],
 }
 
 /// Amazon's panel driver, loaded into a kernel of ours from the initramfs in the boot image,
@@ -135,6 +144,16 @@ pub struct PixelClock {
     pub rate: u32,
 }
 
+/// How the power button's presses arrive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowerButton {
+    /// As a key on this input device, held or not.
+    Input(&'static str),
+    /// As a kernel event, `online`, from the device of this name: one for each press, with no
+    /// telling how long it was held.
+    Uevent(&'static str),
+}
+
 pub struct Touch {
     pub device: &'static str,
     pub protocol: crate::ui::touch::Protocol,
@@ -156,8 +175,8 @@ pub struct Power {
     /// The hall sensor for a cover's magnet: `1` when covered.
     pub hall: Option<&'static str>,
     pub leds: Leds,
-    /// The front light's backlight class.
-    pub backlight: &'static str,
+    /// The frontlight's backlight class, on a board with a frontlight.
+    pub backlight: Option<&'static str>,
     /// A file whose `1` makes the watchdog's reset warm, keeping RAM and the kernel's log in
     /// it: Amazon's kernel makes it cold at every boot. Ours is warm already.
     pub warm_watchdog: Option<&'static str>,
@@ -261,7 +280,7 @@ impl Board {
     /// Every module dwindle loads on this board, on either kernel.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn modules(&self) -> Vec<&'static Module> {
-        let mut all: Vec<&'static Module> = self.panel.modules.to_vec();
+        let mut all: Vec<&'static Module> = self.panel.modules.iter().map(|(module, _)| *module).collect();
         all.extend(self.usb.stack);
         match &self.usb.gadgets {
             Gadgets::Modules(gadgets) => {
@@ -274,7 +293,7 @@ impl Board {
                 all.extend(configfs.functions.iter().flat_map(|(_, modules)| modules.iter().copied()));
             }
         }
-        all.extend(self.wifi.modules.iter().map(|(module, _)| *module));
+        all.extend(self.wifi.iter().flat_map(|wifi| wifi.modules.iter().map(|(module, _)| *module)));
         all
     }
 }
@@ -283,7 +302,8 @@ pub fn get() -> &'static Board {
     static BOARD: OnceLock<&'static Board> = OnceLock::new();
     BOARD.get_or_init(|| {
         let compatible = std::fs::read("/proc/device-tree/compatible").ok();
-        let board = of(compatible.as_deref(), |name| has_compatible(Path::new("/proc/device-tree"), name));
+        let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+        let board = of(compatible.as_deref(), |name| has_compatible(Path::new("/proc/device-tree"), name), hardware(&cpuinfo));
         if let Some(compatible) = compatible.filter(|c| board.platform == Platform::Wario && !c.is_empty()) {
             log!("board: unknown, compatible with {}; going on as a {}", names(&compatible).join(", "), board.name);
         }
@@ -292,15 +312,22 @@ pub fn get() -> &'static Board {
 }
 
 /// The board with this device tree `compatible` list, or without a device tree. `has` says
-/// whether a node in the device tree is compatible with a name.
-fn of(compatible: Option<&[u8]>, has: impl Fn(&str) -> bool) -> &'static Board {
+/// whether a node in the device tree is compatible with a name, and `hardware` is the board
+/// `/proc/cpuinfo` names.
+fn of(compatible: Option<&[u8]>, has: impl Fn(&str) -> bool, hardware: &str) -> &'static Board {
     match compatible {
         Some(c) if names(c).iter().any(|n| n == "amzn,imx6sll-rex") => match has("ti,lm3695") {
             true => &rex::MOONSHINE,
             false => &rex::JAEGER,
         },
+        None if hardware.contains("YOSHI") => &yoshi::TEQUILA,
         _ => &wario::MUSCAT,
     }
+}
+
+/// The board `/proc/cpuinfo` names, on its `Hardware` line.
+fn hardware(cpuinfo: &str) -> &str {
+    cpuinfo.lines().find_map(|l| l.strip_prefix("Hardware")?.trim_start().strip_prefix(':')).unwrap_or("").trim()
 }
 
 /// Whether a node under `dir`, a device tree as `/proc/device-tree` has it, is compatible with
@@ -323,16 +350,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_kernel_without_a_device_tree_is_the_paperwhite_3s() {
-        assert!(std::ptr::eq(of(None, |_| false), &wario::MUSCAT));
+    fn a_kernel_without_a_device_tree_is_the_paperwhite_3s_unless_its_board_is_yoshis() {
+        assert!(std::ptr::eq(of(None, |_| false, ""), &wario::MUSCAT));
+        assert!(std::ptr::eq(of(None, |_| false, "Amazon.com MX50 YOSHI Board"), &yoshi::TEQUILA));
+    }
+
+    #[test]
+    fn the_board_is_on_cpuinfos_hardware_line() {
+        let cpuinfo = "Processor\t: ARMv7 Processor rev 5 (v7l)\nHardware\t: Amazon.com MX50 YOSHI Board\nRevision\t: 50011\n";
+        assert_eq!(hardware(cpuinfo), "Amazon.com MX50 YOSHI Board");
+        assert_eq!(hardware("nothing of the sort"), "");
     }
 
     #[test]
     fn rex_is_the_paperwhite_4_with_its_front_light_and_the_kindle_basic_10th_generation_without() {
         let rex = b"amzn,imx6sll-rex\0fsl,imx6sll\0";
-        assert!(std::ptr::eq(of(Some(rex), |_| false), &rex::JAEGER));
-        assert!(std::ptr::eq(of(Some(rex), |n| n == "ti,lm3695"), &rex::MOONSHINE));
-        assert!(std::ptr::eq(of(Some(b"fsl,imx6sll-evk\0fsl,imx6sll\0"), |_| true), &wario::MUSCAT));
+        assert!(std::ptr::eq(of(Some(rex), |_| false, ""), &rex::JAEGER));
+        assert!(std::ptr::eq(of(Some(rex), |n| n == "ti,lm3695", ""), &rex::MOONSHINE));
+        assert!(std::ptr::eq(of(Some(b"fsl,imx6sll-evk\0fsl,imx6sll\0"), |_| true, ""), &wario::MUSCAT));
     }
 
     #[test]
@@ -350,7 +385,7 @@ mod tests {
 
     #[test]
     fn every_board_is_on_its_platform_and_is_found_by_its_name() {
-        for platform in [Platform::Wario, Platform::Rex] {
+        for platform in [Platform::Wario, Platform::Rex, Platform::Yoshi] {
             assert_eq!(Platform::from_name(platform.name()), Some(platform));
             for board in platform.boards() {
                 assert_eq!(board.platform, platform, "{}", board.sku);

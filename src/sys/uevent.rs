@@ -137,6 +137,14 @@ fn handle(msg: &[u8]) {
         power::battery_critical();
     }
 
+    // On a board whose power button is a device that says online for each press.
+    if action == "online"
+        && let crate::board::PowerButton::Uevent(name) = crate::board::get().power_button
+        && devpath.rsplit('/').next() == Some(name)
+    {
+        power::button();
+    }
+
     if let Some(lid) = env.get("HALLSENSOR") {
         log!("lid {lid}");
         changes::notify(Change::Lid);
@@ -152,7 +160,8 @@ fn handle(msg: &[u8]) {
 /// the waveform, whatever name it gives, and gets the panel's own; anything else is looked for
 /// under `/lib/firmware`.
 fn resolve_firmware(devpath: &str, name: &str) -> io::Result<(String, Vec<u8>)> {
-    if devpath.contains("epdc") {
+    // A board whose driver reads the waveform itself has none to give, and the file's asked for.
+    if devpath.contains("epdc") && crate::board::get().waveform.is_some() {
         let (file, image) = waveform::read()?;
         return Ok((format!("the panel's waveform {file}"), image));
     }

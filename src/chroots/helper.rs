@@ -375,7 +375,7 @@ fn become_user(args: &Args) -> ! {
     groups.extend(&args.groups);
     groups.sort_unstable();
     groups.dedup();
-    let _ = fs::write("/proc/self/oom_score_adj", "1000");
+    let _ = crate::sys::set_oom_score(1000);
     // The terminal is theirs, and the group tty's, as login gives it.
     if args.terminal {
         let tty = group_named("tty").unwrap_or(user.gid);

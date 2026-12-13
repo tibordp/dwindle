@@ -66,8 +66,8 @@ fn main() {
     boot();
     // Anything else goes first if the kernel runs out of memory and has to choose.
     #[cfg(feature = "apps")]
-    if let Err(e) = std::fs::write("/proc/self/oom_score_adj", "-1000") {
-        log!("oom_score_adj: {e}");
+    if let Err(e) = sys::set_oom_score(-1000) {
+        log!("oom score: {e}");
     }
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -122,7 +122,11 @@ fn services(runtime: tokio::runtime::Handle) -> Vec<Service> {
         // A short press sleeps (and wakes from a quiet wake), a long one offers
         // the power menu. Very long, the hardware resets the device, however
         // stuck it is.
-        Service::thread("powerbutton", || control::watch_power_button(board::get().power_button, POWER_HOLD, power::button, ui::power_menu)),
+        Service::thread("powerbutton", || match board::get().power_button {
+            board::PowerButton::Input(path) => control::watch_power_button(path, POWER_HOLD, power::button, ui::power_menu),
+            // The button's presses come with the kernel's events: see sys::uevent.
+            board::PowerButton::Uevent(_) => Ok(()),
+        }),
         // The display is not needed to get a shell, so a failure here only
         // gets logged.
         Service::thread("ui", move || ui::run(apps::shell(), runtime.clone()))
@@ -143,11 +147,11 @@ fn bring_up_panel() -> io::Result<()> {
     {
         log!("panel: Amazon's driver: {e}");
     }
-    for module in panel.modules {
+    for (module, params) in panel.modules {
         if module.name == modules::EINK.name && !amazons {
             continue;
         }
-        match modules::load(module, "") {
+        match modules::load(module, params) {
             Ok(()) => log!("module {}: loaded", module.name),
             Err(e) => log!("module {e}"),
         }
@@ -161,12 +165,18 @@ fn bring_up_panel() -> io::Result<()> {
 
     for _ in 0..300 {
         if Path::new(panel.framebuffer).exists() {
-            let read = |p: &str| std::fs::read_to_string(p).map(|s| s.trim().to_owned()).unwrap_or_else(|e| e.to_string());
-            log!(
-                "waveform: source {}, version {}",
-                read("/proc/eink/waveform/source"),
-                read("/proc/eink/waveform/human_version")
-            );
+            let read = |p: &str| std::fs::read_to_string(p).map(|s| s.trim().to_owned());
+            match read("/proc/eink/waveform/human_version") {
+                Ok(version) => log!(
+                    "waveform: source {}, version {version}",
+                    read("/proc/eink/waveform/source").unwrap_or_else(|e| e.to_string())
+                ),
+                // The Kindle 4's driver, eink_fb, has only its version.
+                Err(_) => match read("/proc/eink_fb/waveform_version") {
+                    Ok(version) => log!("waveform: version {version}"),
+                    Err(e) => log!("waveform: version: {e}"),
+                },
+            }
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -179,7 +189,7 @@ fn bring_up_panel() -> io::Result<()> {
 /// and the waveform's partition mounted read-only where it reads the waveform from.
 fn load_amazons_panel_driver(driver: &board::AmazonsPanel) -> io::Result<()> {
     let (name, _) = sys::waveform::read()?;
-    let partition = board::get().waveform.device;
+    let partition = board::get().waveform.as_ref().ok_or_else(|| io::Error::other("the board has no waveform area"))?.device;
     match sys::mount(partition, driver.waveform_at, "vfat", libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC, None) {
         Ok(()) => {}
         Err(e) if e.raw_os_error() == Some(libc::EBUSY) => {}

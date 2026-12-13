@@ -9,6 +9,10 @@
 //! This filesystem doesn't promise much after a power cut, and `fdatasync` can't be
 //! trusted on this kernel: everything's followed by a whole `sync`. There's no /dev/kmsg
 //! this early, so it says nothing: the slot it booted logs where it was started from.
+//!
+//! Run as a command rather than as PID 1, it's stock's init that's wanted: sysvinit's
+//! `reboot` and `halt` run `/sbin/init` with a runlevel, as `telinit`. That goes to stock's
+//! init as it is, arguments and all, before anything here is touched.
 
 #![cfg_attr(not(test), no_std, no_main)]
 
@@ -38,6 +42,8 @@ mod boot {
 
     const SLOT: &CStr = c"/etc/dwindle.slot";
     const RECOVERY: &CStr = c"/sbin/dwindle.recovery";
+    /// Stock's init, as installing kept it, unless `clean --delete` has since removed it.
+    const STOCK: &CStr = c"/sbin/init.orig";
     const SLOT_PREFIX: &[u8] = b"/sbin/dwindle.";
 
     /// Up to `buf`'s worth of a file, if it's there.
@@ -98,7 +104,16 @@ mod boot {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn main(_argc: c_int, _argv: *const *const c_char) -> c_int {
+    pub extern "C" fn main(_argc: c_int, argv: *const *const c_char) -> c_int {
+        // A command, not the boot: stock's init takes it, or else recovery.
+        if unsafe { libc::getpid() } != 1 {
+            unsafe {
+                libc::execv(STOCK.as_ptr(), argv);
+                libc::execv(RECOVERY.as_ptr(), argv);
+            }
+            return 127;
+        }
+
         // A dead PID 1 panics the kernel: reboot rather than hang. That's the first thing
         // done, so that nothing after it can leave the device stuck.
         unsafe {

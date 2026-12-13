@@ -24,7 +24,7 @@ const SLOTS: usize = 10;
 /// With it on, a moving finger is reported far less often, so a line drawn with it comes out in
 /// long straight pieces.
 pub fn stop_grip_suppression() -> io::Result<()> {
-    match crate::board::get().touch.grip_suppression {
+    match crate::board::get().touch.as_ref().and_then(|t| t.grip_suppression) {
         Some(path) => std::fs::write(path, "0"),
         None => Ok(()),
     }

@@ -1,0 +1,72 @@
+//! Yoshi: Lab126's i.MX50 platform, on Amazon's 2.6.31 kernel, which has no device tree:
+//! `/proc/cpuinfo` names the board. dwindle knows one Kindle on it, the Kindle 4, which has no
+//! touchscreen: a 5-way, page buttons on each side, and Home, Back, Menu and Keyboard.
+
+use super::*;
+use crate::sys::modules;
+
+/// The Kindle 4 (2011), Lab126's "Tequila", on Amazon's firmware 4.1.4.
+pub static TEQUILA: Board = Board {
+    name: "Kindle 4",
+    platform: Platform::Yoshi,
+    sku: "tequila",
+    amazons_kernel: "2.6.31-rt11-lab126",
+    our_kernel_options: &[],
+    disk: Disk { emmc: "/dev/mmcblk0", root: "/dev/mmcblk0p1", data: "/dev/mmcblk0p3", store: "/dev/mmcblk0p4" },
+    // Lab126's panel driver reads its own from the flash, as its `waveform_to_use=stored`
+    // says.
+    waveform: None,
+    panel: Panel {
+        framebuffer: "/dev/fb0",
+        amazons_driver: None,
+        pixel_clock: None,
+        width: 600,
+        driver: crate::ui::display::Driver::Yoshi,
+        // As stock loads them: the waveform's and the eink layer's modules, Freescale's driver
+        // under them without a framebuffer of its own, the HAL that joins the two, and the shim
+        // that is `/dev/fb0`. Then the buttons.
+        modules: &[
+            (&modules::EINK_FB_WAVEFORM, ""),
+            (&modules::EINK_FB_HAL, ""),
+            (&modules::EPDC, "dont_register_fb=1"),
+            (&modules::EINK_FB_HAL_FSLEPDC, "bootstrap=0 waveform_to_use=stored"),
+            (&modules::EINK_FB_SHIM, ""),
+            (&modules::TEQUILA_KEYPAD, ""),
+            (&modules::MXC_KEYB, ""),
+            (&modules::FIVEWAY, ""),
+        ],
+    },
+    touch: None,
+    // A device that says online for each press, but no input device.
+    power_button: PowerButton::Uevent("yoshibutton"),
+    power: Power {
+        // Lab126's own battery device rather than a power supply class, in the MAX77696's
+        // units: mV, mA and degrees Fahrenheit.
+        battery: "/sys/devices/system/yoshi_battery/yoshi_battery0",
+        units: BatteryUnits::Max77696,
+        charger: "/sys/devices/platform/fsl-usb2-udc",
+        // The USB controller's: 1 while a cable supplies power.
+        usb_present: "/sys/devices/platform/fsl-usb2-udc/connected",
+        gauge: Gauge::Wario("/sys/devices/system/yoshi_battery/yoshi_battery0"),
+        hall: None,
+        // The PMIC's red and green, which make amber together.
+        leds: Leds::Classes { green: "/sys/class/leds/pmic_ledsg", amber: "/sys/class/leds/pmic_ledsr", level: 30 },
+        backlight: None,
+        warm_watchdog: None,
+    },
+    usb: Usb {
+        // The device controller is all there is of the stack as modules.
+        stack: &[&modules::ARCOTG_UDC],
+        gadgets: Gadgets::Modules(GadgetModules {
+            network: &modules::G_ETHER,
+            // As stock loads it.
+            drive: (&modules::G_FILE_STORAGE, "removable=y"),
+            serial: Some((&modules::G_SERIAL, "use_acm=1 iProduct=dwindle")),
+            hid: None,
+            drive_backing: "/sys/devices/platform/fsl-usb2-udc/gadget/gadget-lun0/file",
+        }),
+    },
+    // An AR6003, whose driver here speaks only the wireless extensions, which dwindle doesn't.
+    wifi: None,
+    bluetooth: None,
+};

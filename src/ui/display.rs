@@ -18,6 +18,11 @@ const FB_BLANK_UNBLANK: libc::c_ulong = 0;
 const MXCFB_SEND_UPDATE: libc::c_ulong = 0x4048_462E;
 const MXCFB_SEND_UPDATE_REX: libc::c_ulong = 0x4050_462E;
 const MXCFB_WAIT_FOR_UPDATE_COMPLETE: libc::c_ulong = 0xC008_462F;
+// Lab126's eink framebuffer's, on yoshi: `_IO('F', 0xdd)`, given an `UpdateArea`.
+const FBIO_EINK_UPDATE_DISPLAY_AREA: libc::c_ulong = 0x46dd;
+/// An update's effects, `fx_type`: only the pixels that change, or every one in the area.
+const FX_UPDATE_PARTIAL: i32 = 0;
+const FX_UPDATE_FULL: i32 = 1;
 
 /// Only pixels that change are driven.
 const UPDATE_MODE_PARTIAL: u32 = 0;
@@ -33,6 +38,10 @@ pub enum Driver {
     /// `mxc_epdc_v2_fb`, on rex: the Kindle basic 10th generation and the Paperwhite 4, with its
     /// own update data and numbers.
     Rex,
+    /// Lab126's `eink_fb` over Freescale's EPDC driver, on yoshi, the Kindle 4: updates by area,
+    /// full or partial, each finished before the call returns, and pixels stored the other way
+    /// round, 0 for white.
+    Yoshi,
 }
 
 impl Driver {
@@ -47,7 +56,14 @@ impl Driver {
             (Driver::Rex, Waveform::Gc16) => 2,
             (Driver::Rex, Waveform::Gl16) => 3,
             (Driver::Rex, Waveform::A2) => 6,
+            // Yoshi's driver has no waveforms to choose: the update says full or partial.
+            (Driver::Yoshi, _) => 0,
         }
+    }
+
+    /// Whether the framebuffer stores a pixel as 255 less its grey.
+    pub fn inverted(self) -> bool {
+        self == Driver::Yoshi
     }
 }
 
@@ -159,6 +175,18 @@ struct UpdateDataRex {
     alt_buffer_data: AltBufferData,
     hist_bw_waveform_mode: u32,
     hist_gray_waveform_mode: u32,
+}
+
+/// `update_area_t`: the area from (x1, y1) up to (x2, y2), not including them, and the
+/// effect. A null buffer has it take the framebuffer's pixels.
+#[repr(C)]
+struct UpdateArea {
+    x1: i32,
+    y1: i32,
+    x2: i32,
+    y2: i32,
+    which_fx: i32,
+    buffer: *mut u8,
 }
 
 #[repr(C)]
@@ -287,13 +315,33 @@ impl Framebuffer {
                 };
                 ioctl(&self.file, MXCFB_SEND_UPDATE_REX, &mut data)?;
             }
+            Driver::Yoshi => {
+                let mut area = UpdateArea {
+                    x1: region.left as i32,
+                    y1: region.top as i32,
+                    x2: (region.left + region.width) as i32,
+                    y2: (region.top + region.height) as i32,
+                    which_fx: if full { FX_UPDATE_FULL } else { FX_UPDATE_PARTIAL },
+                    buffer: std::ptr::null_mut(),
+                };
+                ioctl(&self.file, FBIO_EINK_UPDATE_DISPLAY_AREA, &mut area)?;
+            }
         }
         Ok(self.marker)
     }
 
     pub fn wait(&mut self, marker: u32) -> io::Result<()> {
+        // Yoshi's driver's updates are finished by the time they return.
+        if self.driver == Driver::Yoshi {
+            return Ok(());
+        }
         let mut data = UpdateMarkerData { update_marker: marker, collision_test: 0 };
         ioctl(&self.file, MXCFB_WAIT_FOR_UPDATE_COMPLETE, &mut data)
+    }
+
+    /// Whether pixels go into the framebuffer as 255 less their grey.
+    pub fn inverted(&self) -> bool {
+        self.driver.inverted()
     }
 
     pub fn full_rect(&self) -> Rect {

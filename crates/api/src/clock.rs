@@ -1,6 +1,7 @@
 //! `dwindle:clock`: the time. Reading it takes no asking; the local time zone's name does,
 //! as the time zone is the system's.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::client::client;
@@ -10,9 +11,13 @@ pub const NAME: &str = "dwindle:clock@0.1";
 pub const ZONE_AT: u16 = 0;
 
 fn clock(id: libc::clockid_t) -> Duration {
+    try_clock(id).unwrap_or_default()
+}
+
+/// The clock `id`, or `None` if the kernel hasn't got it.
+fn try_clock(id: libc::clockid_t) -> Option<Duration> {
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    unsafe { libc::clock_gettime(id, &mut ts) };
-    Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
+    (unsafe { libc::clock_gettime(id, &mut ts) } == 0).then(|| Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32))
 }
 
 /// Seconds since the Unix epoch.
@@ -28,11 +33,53 @@ pub fn now_precise() -> Duration {
 /// Time since boot, including time spent suspended (unlike
 /// `CLOCK_MONOTONIC`, which the log uses).
 pub fn since_boot() -> Duration {
-    #[cfg(target_os = "linux")]
-    return clock(libc::CLOCK_BOOTTIME);
     // Only for running tests elsewhere.
     #[cfg(not(target_os = "linux"))]
-    clock(libc::CLOCK_MONOTONIC)
+    return clock(libc::CLOCK_MONOTONIC);
+    #[cfg(target_os = "linux")]
+    {
+        static NO_BOOTTIME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !NO_BOOTTIME.load(Ordering::Relaxed) {
+            match try_clock(libc::CLOCK_BOOTTIME) {
+                Some(t) => return t,
+                None => NO_BOOTTIME.store(true, Ordering::Relaxed),
+            }
+        }
+        monotonic_and_asleep()
+    }
+}
+
+/// Time since boot on a kernel without `CLOCK_BOOTTIME`, which came in 2.6.39: the monotonic
+/// clock, which stops while suspended, and the time spent suspended, which `/proc/uptime`
+/// counts. That's in hundredths of a second, so the time asleep only ever grows, and only by
+/// more than its grain, which a suspend is many times over: the sum never goes back.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn monotonic_and_asleep() -> Duration {
+    static ASLEEP_NS: AtomicU64 = AtomicU64::new(0);
+    let monotonic = clock(libc::CLOCK_MONOTONIC);
+    if let Some(uptime) = std::fs::read_to_string("/proc/uptime").ok().and_then(|text| uptime(&text)) {
+        let asleep = asleep(uptime, monotonic);
+        if asleep > Duration::from_nanos(ASLEEP_NS.load(Ordering::Relaxed)) + ASLEEP_GRAIN {
+            ASLEEP_NS.fetch_max(asleep.as_nanos() as u64, Ordering::Relaxed);
+        }
+    }
+    monotonic + Duration::from_nanos(ASLEEP_NS.load(Ordering::Relaxed))
+}
+
+/// Less than this between `/proc/uptime` and the monotonic clock is the one's grain, and the
+/// time between reading them, rather than a suspend.
+const ASLEEP_GRAIN: Duration = Duration::from_millis(50);
+
+/// The uptime in `/proc/uptime`'s first field, seconds to the hundredth.
+fn uptime(text: &str) -> Option<Duration> {
+    let (secs, hundredths) = text.split_whitespace().next()?.split_once('.')?;
+    Some(Duration::from_secs(secs.parse().ok()?) + Duration::from_millis(hundredths.parse::<u64>().ok()? * 10))
+}
+
+/// The time spent suspended, from the uptime, which counts it, and the monotonic clock, which
+/// doesn't, read just before.
+fn asleep(uptime: Duration, monotonic: Duration) -> Duration {
+    uptime.saturating_sub(monotonic)
 }
 
 /// A calendar date and time in UTC.
@@ -124,6 +171,15 @@ pub fn local(t: i64) -> Local {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_time_asleep_is_what_the_uptime_has_over_the_monotonic_clock() {
+        assert_eq!(uptime("1234.56 789.01\n"), Some(Duration::from_millis(1_234_560)));
+        assert_eq!(uptime("nonsense"), None);
+        assert_eq!(asleep(Duration::from_secs(1000), Duration::from_secs(400)), Duration::from_secs(600));
+        // The uptime's grain can put it a little behind the monotonic clock: nothing asleep.
+        assert_eq!(asleep(Duration::from_millis(400_000), Duration::from_millis(400_008)), Duration::ZERO);
+    }
 
     #[test]
     fn weekdays_and_months_have_their_names() {

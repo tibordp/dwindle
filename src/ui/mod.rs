@@ -374,13 +374,18 @@ fn panel_thread(mut fb: Framebuffer, outbox: SharedOutbox) {
             (std::mem::take(&mut o.queued), std::mem::take(&mut o.idle))
         };
         // The newest pixels win: written in order, before anything is sent.
-        let stride = fb.stride();
+        let (stride, inverted) = (fb.stride(), fb.inverted());
         let fbp = fb.visible();
         for q in &batch {
             let r = q.update.rect;
             for (row, y) in (r.y..r.bottom()).enumerate() {
                 let dst = y as usize * stride + r.x as usize;
-                fbp[dst..dst + r.w as usize].copy_from_slice(&q.pixels[row * r.w as usize..][..r.w as usize]);
+                let (to, from) = (&mut fbp[dst..dst + r.w as usize], &q.pixels[row * r.w as usize..][..r.w as usize]);
+                if inverted {
+                    to.iter_mut().zip(from).for_each(|(to, from)| *to = 255 - from);
+                } else {
+                    to.copy_from_slice(from);
+                }
             }
         }
         let mut groups: Vec<(Waveform, bool, Vec<Rect>)> = Vec::new();
@@ -834,7 +839,7 @@ struct Host {
 /// panel can't be opened.
 pub fn run(shell: Shell, runtime: tokio::runtime::Handle) -> io::Result<()> {
     let board = crate::board::get();
-    let (fb_path, touch_path) = (board.panel.framebuffer, board.touch.device);
+    let fb_path = board.panel.framebuffer;
     let fb = Framebuffer::open(fb_path, board.panel.driver).map_err(|e| io::Error::other(format!("cannot open {fb_path}: {e}")))?;
     let (panel_w, panel_h) = (fb.width() as i32, fb.height() as i32);
     if panel_w != board.panel.width {
@@ -846,7 +851,10 @@ pub fn run(shell: Shell, runtime: tokio::runtime::Handle) -> io::Result<()> {
     log!("ui: {panel_w}x{panel_h} (rotate {}), laid out at {w}x{h}, apps: {}", fb.var.rotate, names.join(", "));
     let _ = NAMES.set(names);
     let (tx, rx) = mpsc::channel();
-    spawn_touch(touch_path, w as u32, h as u32, tx.clone());
+    match &board.touch {
+        Some(touch) => spawn_touch(touch, w as u32, h as u32, tx.clone()),
+        None => log!("ui: no touchscreen"),
+    }
     let _ = TX.set(tx.clone());
 
     let outbox = SharedOutbox::default();
@@ -1824,10 +1832,10 @@ fn pgm(s: &Surface) -> Vec<u8> {
     out
 }
 
-fn spawn_touch(path: &'static str, width: u32, height: u32, tx: Sender<Msg>) {
+fn spawn_touch(touch: &'static crate::board::Touch, width: u32, height: u32, tx: Sender<Msg>) {
     let read = move || -> io::Result<()> {
-        let device = Device::open_waiting(path, Duration::from_secs(30))?;
-        let mut touchscreen = Touchscreen::open(device, crate::board::get().touch.protocol, width, height)?;
+        let device = Device::open_waiting(touch.device, Duration::from_secs(30))?;
+        let mut touchscreen = Touchscreen::open(device, touch.protocol, width, height)?;
         if let Err(e) = touch::stop_grip_suppression() {
             log!("ui: touch: grip suppression: {e}");
         }
