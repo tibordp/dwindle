@@ -1,5 +1,6 @@
-//! Moving focus by direction, for arrow keys and a 5-way: from the focused widget to the
-//! nearest focusable one that way, as a finger would move across the screen.
+//! Moving focus by direction, for arrow keys and arrow buttons: from the focused widget to the
+//! nearest focusable one that way, as a finger would move across the screen, and round to the
+//! other end of the row or column from its last widget.
 
 use crate::geom::Rect;
 use crate::widget::NodeId;
@@ -56,6 +57,22 @@ pub(crate) fn nearest<T: Copy>(from: Rect, dir: Direction, candidates: &[(T, Rec
         .filter_map(|&(id, r)| distance(from, r, dir).map(|(level, d)| (!level, d, id)))
         .min_by_key(|&(not_level, d, _)| (not_level, d))
         .map(|(_, _, id)| id)
+}
+
+/// Where going `dir` from `from` comes round to when nothing is that way: the first of
+/// `candidates` from the other end of `from`'s row or column, `from` itself if nothing else is
+/// in line with `from`.
+pub(crate) fn round<T: Copy>(from: Rect, dir: Direction, candidates: &[(T, Rect)]) -> Option<T> {
+    let mut start = from;
+    match dir {
+        Direction::Down => start.y = candidates.iter().map(|(_, r)| r.y).min()? - from.h - 1,
+        Direction::Up => start.y = candidates.iter().map(|(_, r)| r.bottom()).max()? + 1,
+        Direction::Right => start.x = candidates.iter().map(|(_, r)| r.x).min()? - from.w - 1,
+        Direction::Left => start.x = candidates.iter().map(|(_, r)| r.right()).max()? + 1,
+    }
+    // In line with `from` only: coming round never goes to another row or column.
+    let in_line: Vec<(T, Rect)> = candidates.iter().copied().filter(|&(_, r)| distance(start, r, dir).is_some_and(|(level, _)| level)).collect();
+    nearest(start, dir, &in_line)
 }
 
 /// The first of `candidates` in reading order, top to bottom and then left to right, of those
@@ -115,6 +132,17 @@ mod tests {
         assert_eq!(from(1, Direction::Up), None);
         assert_eq!(from(1, Direction::Left), None);
         assert_eq!(from(2, Direction::Right), None);
+    }
+
+    #[test]
+    fn the_last_in_a_row_or_column_comes_round_to_the_first() {
+        let s = screen();
+        let at = |id| s.iter().find(|(n, _)| *n == id).unwrap().1;
+        assert_eq!(round(at(2), Direction::Right, &s), Some(1));
+        assert_eq!(round(at(1), Direction::Left, &s), Some(2));
+        assert_eq!(round(at(4), Direction::Down, &s), Some(1), "the top of the column, through the wide button");
+        assert_eq!(round(at(1), Direction::Up, &s), Some(4));
+        assert_eq!(round(at(3), Direction::Right, &s), Some(3), "alone in its row: nowhere else to go");
     }
 
     #[test]

@@ -23,7 +23,7 @@ use dwindle_api::system::{self, Request};
 use dwindle_api::clock;
 use dwindle_ui::component::{Component, Task, Update, component};
 use dwindle_ui::geom::{Point, Rect};
-use dwindle_ui::input::{Touch, TouchPhase};
+use dwindle_ui::input::{Key, KeyState, Touch, TouchPhase};
 use dwindle_ui::surface::{Painter, Surface};
 use dwindle_ui::text::Span;
 use dwindle_ui::theme;
@@ -952,7 +952,7 @@ fn board_page(state: &State) -> Element<Msg> {
     let page = column([
         text(status(state)).style(theme::body().bold()).into(),
         strip(top, true, state.mode == Mode::TwoPlayers),
-        expand(Element::new(board)).into(),
+        expand(Element::new(board).autofocus()).into(),
         strip(bottom, false, false),
         row(buttons).spacing(theme::SPACE_S).into(),
     ])
@@ -1022,6 +1022,8 @@ struct Look {
 struct Shown {
     /// The square under a finger, as it went down.
     touched: Option<Square>,
+    /// The square the arrows have reached, which the middle button taps.
+    cursor: Option<Square>,
     /// Each square's last contents, the way up, and the size.
     looks: Option<([Look; 64], bool, Size)>,
     /// The squares that differ from the frame before, to go out fast.
@@ -1050,6 +1052,28 @@ impl Board {
 
     fn square_at(&self, size: Size, p: Point) -> Option<Square> {
         (0..64).find(|&s| self.rect(size, s).contains(p))
+    }
+
+    /// The square an arrow goes to from `s`, as the board is drawn, round from one edge to the
+    /// other.
+    fn step(&self, s: Square, key: Key) -> Option<Square> {
+        let (f, r) = (rules::file(s), rules::rank(s));
+        let (col, row) = if self.turned { (7 - f, r) } else { (f, 7 - r) };
+        let (col, row) = match key {
+            Key::Up => (col, (row + 7) % 8),
+            Key::Down => (col, (row + 1) % 8),
+            Key::Left => ((col + 7) % 8, row),
+            Key::Right => ((col + 1) % 8, row),
+            _ => return None,
+        };
+        let (f, r) = if self.turned { (7 - col, row) } else { (col, 7 - row) };
+        Some(r * 8 + f)
+    }
+
+    /// Where the cursor is: where the arrows left the cursor, or on the piece picked up, or in front of
+    /// the king of the player at the bottom.
+    fn cursor(&self, shown: &Shown) -> Square {
+        shown.cursor.or(self.selected).unwrap_or(if self.turned { 52 } else { 12 })
     }
 
     fn look(&self, s: Square) -> Look {
@@ -1152,12 +1176,32 @@ impl Widget<Msg> for Board {
                 cx.fonts.draw(p, &t, Point::new(r.x + 6, r.y + 2));
             }
         }
+        let shown: &Shown = tree.state();
+        if cx.holds_arrows(tree.id) {
+            // Black and white, to show on either colour of square.
+            let r = self.rect(size, self.cursor(shown));
+            p.stroke_rect(r, theme::FOCUS, theme::INK);
+            p.stroke_rect(r.inset(theme::FOCUS), theme::BORDER, theme::PAPER);
+        } else if cx.shows_focus(tree.id) {
+            // Focus on the board, which isn't holding the arrows: Enter takes them again.
+            let (side, at) = (Board::side(size), Board::origin(size));
+            p.stroke_rect(Rect::new(at.x, at.y, 8 * side, 8 * side).inset(-theme::FOCUS), theme::FOCUS, theme::INK);
+        }
         // Black and white only, so that changes go out fast and need no cleaning up.
         p.threshold(Rect::new(0, 0, size.w, size.h));
-        let shown: &Shown = tree.state();
         for &s in &shown.changed {
             cx.feedback(p, self.rect(size, s));
         }
+    }
+
+    fn focusable(&self) -> bool {
+        true
+    }
+
+    /// The arrows move the cursor, round from one edge to the other, and the middle button
+    /// taps its square; Back lets go, for the arrows to reach the buttons.
+    fn holds_arrows(&self) -> bool {
+        true
     }
 
     fn event(&self, tree: &mut Tree, cx: &mut EventCx<Msg>, event: &Event) -> Status {
@@ -1179,6 +1223,19 @@ impl Widget<Msg> for Board {
                 Status::Handled
             }
             Event::Touch(_) => Status::Handled,
+            Event::Key(k) if k.state == KeyState::Pressed => {
+                let shown: &Shown = tree.state();
+                let at = self.cursor(shown);
+                if k.key == Key::Enter {
+                    cx.publish(Msg::Tap(at));
+                    return Status::Handled;
+                }
+                let Some(to) = self.step(at, k.key) else { return Status::Ignored };
+                tree.state_mut::<Shown>().cursor = Some(to);
+                cx.feedback(self.rect(size, at));
+                cx.feedback(self.rect(size, to));
+                Status::Handled
+            }
             _ => Status::Ignored,
         }
     }
@@ -1245,6 +1302,17 @@ pub fn root() -> Element<Request> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_arrows_go_the_way_the_board_is_drawn_and_round() {
+        let board = |turned| Board { squares: [None; 64], turned, selected: None, targets: Vec::new(), last: None, check: None };
+        let (white, black) = (board(false), board(true));
+        assert_eq!(white.step(12, Key::Up), Some(20), "e2 to e3");
+        assert_eq!(black.step(52, Key::Up), Some(44), "turned: e7 to e6");
+        assert_eq!(white.step(0, Key::Left), Some(7), "a1 round to h1");
+        assert_eq!(white.step(60, Key::Up), Some(4), "e8 round to e1");
+        assert_eq!(black.step(0, Key::Left), Some(1), "turned, the a-file is on the right");
+    }
 
     #[test]
     fn a_saved_game_comes_back_as_it_was() {

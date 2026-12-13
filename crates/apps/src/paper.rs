@@ -15,7 +15,8 @@ use dwindle_ui::geom::{Point, Rect};
 use dwindle_ui::surface::Surface;
 use dwindle_ui::theme;
 use dwindle_ui::widget::Element;
-use dwindle_ui::widgets::{Icon, PictureGesture, column, expand, icon_button, page, picture, row, rule, text};
+use dwindle_ui::input::buttons_only;
+use dwindle_ui::widgets::{Icon, PictureGesture, column, expand, icon_button, page, picture, row, rule, text, turns};
 
 use crate::later;
 use dwindle_api::clock;
@@ -246,6 +247,8 @@ impl Component for Paper {
     /// The first picture is ready before anything shows, so that opening is one refresh.
     fn mount(&self, s: &mut State) -> Task<Msg> {
         let next = look();
+        // With buttons, there's no tap to bring the controls up, so they stay up.
+        s.controls = buttons_only();
         s.there = store::path().is_some();
         s.pages = store::path().map(|root| print::pages(&root)).unwrap_or_default();
         s.at = newest_job(&s.pages);
@@ -272,6 +275,9 @@ impl Component for Paper {
         // Only the page stays up while it sleeps.
         if phase == Phase::Sleeping {
             s.controls = false;
+        }
+        if phase == Phase::Waking && buttons_only() {
+            s.controls = true;
         }
         Update::none()
     }
@@ -338,7 +344,8 @@ impl Component for Paper {
     fn view(&self, s: &State) -> Element<Msg> {
         if let Some((shown, _)) = &s.shown {
             let over = s.controls.then(|| controls(s));
-            return page(s.turned, picture(shown.clone()).on_gesture(Msg::Gesture).over(over)).into();
+            // The page buttons turn the pages.
+            return page(s.turned, turns(picture(shown.clone()).on_gesture(Msg::Gesture).over(over), Msg::Go(-1), Msg::Go(1))).into();
         }
         let said = if let Some(problem) = &s.problem {
             format!("Couldn't show that page: {problem}")
@@ -369,7 +376,11 @@ fn controls(s: &State) -> Element<Msg> {
     if let Some(when) = when {
         detail = format!("{detail} · {when}");
     }
-    let step = |icon, msg, enabled| icon_button(icon).instant().on_press(msg).enabled(enabled).into();
+    let step = |icon, msg, enabled| {
+        let button = icon_button(icon).instant().on_press(msg).enabled(enabled);
+        // The page before, not the way out.
+        if icon == Icon::Back { button.previous() } else { button }.into()
+    };
     let about = column([text(name).lines(1).into(), text(detail).style(theme::small()).lines(1).into()]);
     let bar = row([
         step(Icon::Back, Msg::Go(-1), at > 0),

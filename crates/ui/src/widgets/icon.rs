@@ -446,10 +446,12 @@ pub struct IconButton<M> {
     width: Option<i32>,
     bare: bool,
     instant: bool,
+    /// A back arrow for the one before, not the screen's way back.
+    previous: bool,
 }
 
 pub fn icon_button<M: Clone + Send + 'static>(icon: Icon) -> IconButton<M> {
-    IconButton { icon, on_press: None, menu: Vec::new(), lit: false, small: false, enabled: true, height: None, width: None, bare: false, instant: false }
+    IconButton { icon, on_press: None, menu: Vec::new(), lit: false, small: false, enabled: true, height: None, width: None, bare: false, instant: false, previous: false }
 }
 
 impl<M: Clone + Send + 'static> IconButton<M> {
@@ -501,6 +503,13 @@ impl<M: Clone + Send + 'static> IconButton<M> {
         self
     }
 
+    /// A back arrow that goes to the one before, such as the month before, rather than being
+    /// the screen's way back: Back doesn't press the button.
+    pub fn previous(mut self) -> Self {
+        self.previous = true;
+        self
+    }
+
     /// Without a border: only the icon, until the button's pressed.
     pub fn bare(mut self) -> Self {
         self.bare = true;
@@ -523,7 +532,7 @@ impl<M: Clone + Send + 'static> Widget<M> for IconButton<M> {
 
     /// A back arrow that does something is the screen's way back.
     fn back(&self) -> bool {
-        self.icon == Icon::Back && self.live()
+        self.icon == Icon::Back && !self.previous && self.live()
     }
 
     fn layout(&self, _: &mut Tree, _: &mut LayoutCx, c: Constraints) -> Size {

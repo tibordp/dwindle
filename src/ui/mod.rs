@@ -878,6 +878,7 @@ pub fn run(shell: Shell, runtime: tokio::runtime::Handle) -> io::Result<()> {
         Some(touch) => spawn_touch(touch, w as u32, h as u32, tx.clone()),
         None => log!("ui: no touchscreen"),
     }
+    dwindle_ui::input::set_buttons_only(board.touch.is_none());
     buttons::spawn(board.buttons, tx.clone());
     let _ = TX.set(tx.clone());
 

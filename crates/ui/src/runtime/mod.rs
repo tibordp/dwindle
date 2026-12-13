@@ -56,6 +56,9 @@ pub struct Ui<O: 'static = ()> {
     page: Option<u64>,
     /// The context menu that's open.
     menu: Option<menu::OpenMenu>,
+    /// Enter held on a widget inside a context menu: the context menu, when Enter went down,
+    /// and whether Enter was held long enough for the context menu to be told.
+    enter_held: Option<(NodeId, Duration, bool)>,
     /// The widget with a selection.
     selecting: Option<NodeId>,
     /// For whoever holds the clipboard.
@@ -103,6 +106,7 @@ impl<O: 'static> Ui<O> {
             behind: None,
             dialog: None,
             menu: None,
+            enter_held: None,
             selecting: None,
             clipboard: Vec::new(),
             page: None,
@@ -222,6 +226,23 @@ impl<O: 'static> Ui<O> {
         self.focus.and_then(|f| self.tree.find(f)).and_then(|t| t.purpose)
     }
 
+    /// Whether the focused widget can hold the arrows, whether or not the widget does now.
+    fn focused_holds(&self) -> bool {
+        self.focus.and_then(|f| self.tree.find(f)).is_some_and(|t| t.holds_arrows)
+    }
+
+    /// Whether the focused widget holds the arrows now. Holding is typing's state, for a widget
+    /// that takes no text.
+    fn holding(&self) -> bool {
+        self.typing && self.focused_holds()
+    }
+
+    /// Whether the focused widget is to show that the widget holds the arrows: only where keys
+    /// drive the widget, on a Dwindle with no touchscreen or once a key has, as a ring shows.
+    fn shows_holding(&self) -> bool {
+        self.holding() && (self.focus_visible || crate::input::buttons_only())
+    }
+
     /// Starts typing into the focused field, which brings up the keyboard, or stops, which
     /// puts the keyboard away and leaves focus on the field, with the ring showing. With no
     /// field focused, starting does nothing.
@@ -281,7 +302,12 @@ impl<O: 'static> Ui<O> {
         }
         if let Some(request) = shell.menu {
             let visible = Rect::new(0, 0, self.size.w, self.size.h - self.covered);
-            self.menu = Some(menu::OpenMenu::new(&mut self.fonts, request, visible, self.shift));
+            let mut menu = menu::OpenMenu::new(&mut self.fonts, request, visible, self.shift);
+            // Opened from the keys: the first item is reached already, for Enter to choose.
+            if self.focus_visible && !menu.lets_through {
+                menu.step(1);
+            }
+            self.menu = Some(menu);
             self.dirty = true;
             self.whole = true;
         }
@@ -340,6 +366,39 @@ impl<O: 'static> Ui<O> {
             self.dirty = true;
             self.whole = true;
         }
+    }
+
+    /// Whether the open menu took this key. A list's items are gone through with the arrows,
+    /// the next or previous one either way, and Enter chooses the one reached; Back closes the
+    /// list. Any other key closes a menu and goes on as if the menu hadn't been open.
+    fn menu_key(&mut self, key: KeyEvent, now: Duration) -> bool {
+        let Some(menu) = self.menu.as_mut().filter(|m| !m.lets_through) else { return false };
+        let by = match key.key {
+            Key::Up | Key::Left => -1,
+            Key::Down | Key::Right => 1,
+            Key::Enter | Key::Escape => 0,
+            _ => return false,
+        };
+        if key.state != KeyState::Pressed {
+            return true;
+        }
+        match key.key {
+            Key::Escape => self.close_menu(),
+            Key::Enter => {
+                let (owner, item) = (menu.owner, menu.pressed());
+                self.close_menu();
+                if let Some(i) = item {
+                    self.dispatch(Some(owner), &Event::Menu(i), now);
+                }
+            }
+            _ => {
+                if let Some(r) = menu.step(by) {
+                    self.hints.push((r, Kind::Feedback));
+                    self.dirty = true;
+                }
+            }
+        }
+        true
     }
 
     /// Whether the open menu took this touch.
@@ -422,24 +481,81 @@ impl<O: 'static> Ui<O> {
     /// (Escape). Returns whether anything took the key: an Escape nothing took is the
     /// system's, as Back.
     pub fn key(&mut self, key: KeyEvent, now: Duration) -> bool {
+        if self.menu_key(key, now) {
+            return true;
+        }
+        if let Some(taken) = self.hold_key(key, now) {
+            return taken;
+        }
+        self.route_key(key, now)
+    }
+
+    /// Enter on a widget inside a context menu waits to see whether Enter is held: let go before a
+    /// long press, Enter goes on as usual; held as long as one, the context menu is told
+    /// ([`Event::Hold`], in [`Self::tick`]) and nothing else is. `None` for every other key.
+    fn hold_key(&mut self, key: KeyEvent, now: Duration) -> Option<bool> {
+        if key.key != Key::Enter {
+            return None;
+        }
+        match key.state {
+            KeyState::Pressed if self.enter_held.is_some() => Some(true),
+            KeyState::Pressed => {
+                let path = self.focus.and_then(|f| self.tree.path(f))?;
+                let owner = path.into_iter().rev().find(|&n| self.tree.find(n).is_some_and(crate::widgets::is_context_menu))?;
+                self.enter_held = Some((owner, now, false));
+                Some(true)
+            }
+            KeyState::Released => {
+                let (_, _, told) = self.enter_held.take()?;
+                if !told {
+                    self.route_key(KeyEvent { state: KeyState::Pressed, ..key }, now);
+                    self.route_key(key, now);
+                }
+                Some(true)
+            }
+        }
+    }
+
+    /// A key, once the open menu and a held Enter have had their say.
+    fn route_key(&mut self, key: KeyEvent, now: Duration) -> bool {
         self.close_menu();
         let pages = matches!(key.key, Key::PageUp | Key::PageDown);
         // A field focused but not typed into: Enter starts typing, and so does a character,
         // which goes on to the field. Other keys pass the field by, so that the arrows move on
         // from the field and Back goes back, rather than moving the field's cursor or leaving
         // the field.
-        let waiting = !self.typing && self.focused_purpose().is_some();
-        if waiting && key.state == KeyState::Pressed && (key.key == Key::Enter || key.text.is_some()) {
+        // A board that holds the arrows is waited at the same way, for Enter only.
+        let holds = self.focused_holds();
+        let waiting = !self.typing && (self.focused_purpose().is_some() || holds);
+        if waiting && key.state == KeyState::Pressed && (key.key == Key::Enter || (key.text.is_some() && !holds)) {
             self.typing = true;
             self.dirty = true;
+            self.whole |= holds;
             if key.key == Key::Enter {
                 return true;
             }
+        }
+        // Back lets go of the arrows: the board hears Back, to pause a game say, and focus stays on
+        // the board with the ring showing, for the arrows to move on from.
+        if holds && self.typing && key.state == KeyState::Pressed && key.key == Key::Escape {
+            let board = self.focus;
+            self.dispatch(board, &Event::Key(key), now);
+            self.typing = false;
+            self.focus_visible = true;
+            self.dirty = true;
+            self.whole = true;
+            return true;
         }
         let passed = waiting && !self.typing;
         if let Some(path) = self.focus.and_then(|f| self.tree.path(f)) {
             for node in path.into_iter().rev().skip(usize::from(passed)) {
                 if self.dispatch(Some(node), &Event::Key(key), now) == Status::Handled {
+                    // A board driven by keys shows its cursor from now on.
+                    if self.holding() && !self.focus_visible {
+                        self.focus_visible = true;
+                        self.dirty = true;
+                        self.whole = true;
+                    }
                     if pages {
                         self.keep_focus_on_page(self.scroll_around(node), now);
                     }
@@ -472,13 +588,16 @@ impl<O: 'static> Ui<O> {
             Key::Left => self.move_focus(Direction::Left, now),
             Key::Right => self.move_focus(Direction::Right, now),
             Key::PageUp | Key::PageDown => {
-                // With nothing focused inside a scroll container, the first one on the screen.
-                let Some(scroll) = self.first_scroll() else { return false };
-                let turned = self.dispatch(Some(scroll), &Event::Key(key), now) == Status::Handled;
-                if turned {
-                    self.keep_focus_on_page(Some(scroll), now);
+                // With nothing focused that took the key, the first scroll container or
+                // `turns` on the screen that does: a scroll container at its end passes the key
+                // to a `turns` around the scroll container, or to the next on the screen.
+                for taker in self.page_takers() {
+                    if self.dispatch(Some(taker), &Event::Key(key), now) == Status::Handled {
+                        self.keep_focus_on_page(self.scroll_around(taker), now);
+                        return true;
+                    }
                 }
-                turned
+                false
             }
             Key::Escape => self.go_back(now),
             _ => false,
@@ -538,7 +657,12 @@ impl<O: 'static> Ui<O> {
         let from = focus.and_then(|f| self.rect_of(f));
         let next = match from {
             Some(_) if !self.focus_visible => self.focus,
-            Some(from) => navigate::nearest(from, dir, &candidates).or(self.focus),
+            Some(from) => navigate::nearest(from, dir, &candidates).or_else(|| {
+                // Round to the other end, of the scroll container that has focus if there's one:
+                // from the last of a list to its first.
+                let within: Vec<(NodeId, Rect)> = candidates.iter().copied().filter(|&(n, _)| scroll.is_none() || self.scroll_around(n) == scroll).collect();
+                navigate::round(from, dir, &within)
+            }),
             None => navigate::first(&candidates, Rect::new(0, self.shift, self.size.w, self.size.h - self.covered)),
         };
         let (before, typing) = (self.focus, self.typing);
@@ -567,19 +691,24 @@ impl<O: 'static> Ui<O> {
         self.reveal = false;
     }
 
-    /// The first scroll container not behind a dialog, depth first.
-    fn first_scroll(&self) -> Option<NodeId> {
-        fn go(tree: &Tree) -> Option<NodeId> {
-            if crate::widgets::is_scroll(tree) {
-                return Some(tree.id);
-            }
+    /// The scroll containers and `turns` not behind a dialog, in the order a page key that
+    /// nothing focused took is offered to them.
+    fn page_takers(&self) -> Vec<NodeId> {
+        fn go(tree: &Tree, out: &mut Vec<NodeId>) {
             let children = match tree.children.split_last() {
                 Some((last, _)) if tree.modal => std::slice::from_ref(last),
                 _ => &tree.children[..],
             };
-            children.iter().find_map(go)
+            // Inner first, so that a scroll container turns its own pages before a `turns`
+            // around the scroll container turns the screen's.
+            children.iter().for_each(|c| go(c, out));
+            if crate::widgets::is_scroll(tree) || crate::widgets::is_turns(tree) {
+                out.push(tree.id);
+            }
         }
-        go(&self.tree)
+        let mut out = Vec::new();
+        go(&self.tree, &mut out);
+        out
     }
 
     /// Escape that nothing took: presses the screen's way back, if the screen has one. An open
@@ -608,8 +737,19 @@ impl<O: 'static> Ui<O> {
                 self.dispatch(Some(node), &Event::Timer, now);
             }
         }
+        let held_until = match self.enter_held {
+            Some((owner, at, false)) if now >= at + crate::widgets::LONG_PRESS => {
+                self.enter_held = Some((owner, at, true));
+                if self.tree.contains(owner) {
+                    self.dispatch(Some(owner), &Event::Hold, now);
+                }
+                None
+            }
+            Some((_, at, false)) => Some(at + crate::widgets::LONG_PRESS),
+            _ => None,
+        };
         self.poll();
-        self.timers.iter().map(|(_, at)| *at).min()
+        self.timers.iter().map(|(_, at)| *at).chain(held_until).min()
     }
 
     fn poll(&mut self) {
@@ -635,6 +775,7 @@ impl<O: 'static> Ui<O> {
     /// Lays out and paints if anything changed, and returns the changes
     /// as damage with their kind; [`Self::frame`] has the pixels.
     pub fn render(&mut self) -> Vec<(Rect, Kind)> {
+        let holding = self.shows_holding();
         if !self.dirty {
             return Vec::new();
         }
@@ -680,7 +821,7 @@ impl<O: 'static> Ui<O> {
             p.fill(theme::PAPER);
             {
                 let mut p = p.child(Rect::new(0, -self.shift, self.size.w, self.size.h));
-                let mut cx = PaintCx { fonts: &mut self.fonts, focus: self.focus, focus_visible: self.focus_visible, marks: Vec::new() };
+                let mut cx = PaintCx { fonts: &mut self.fonts, focus: self.focus, focus_visible: self.focus_visible, holding, marks: Vec::new() };
                 self.root.widget().paint(&self.tree, &mut cx, &mut p);
                 hints.append(&mut cx.marks);
             }
@@ -750,6 +891,7 @@ impl<O: 'static> Ui<O> {
     /// motion, a stroke or a press, where painting and comparing the whole
     /// frame would cost far more than the change.
     fn repaint(&mut self, hints: &[(Rect, Kind)]) -> Vec<(Rect, Kind)> {
+        let holding = self.shows_holding();
         let bounds = self.shown.bounds();
         let mut damage = Vec::new();
         for kind in [Kind::Motion, Kind::Feedback] {
@@ -763,7 +905,7 @@ impl<O: 'static> Ui<O> {
                     p.fill(theme::PAPER);
                     {
                         let mut p = p.child(Rect::new(0, -self.shift, self.size.w, self.size.h));
-                        let mut cx = PaintCx { fonts: &mut self.fonts, focus: self.focus, focus_visible: self.focus_visible, marks: Vec::new() };
+                        let mut cx = PaintCx { fonts: &mut self.fonts, focus: self.focus, focus_visible: self.focus_visible, holding, marks: Vec::new() };
                         self.root.widget().paint(&self.tree, &mut cx, &mut p);
                     }
                     if let Some(menu) = &self.menu {

@@ -12,7 +12,7 @@ use crate::theme;
 use crate::widget::{Event, EventCx, MenuKind};
 use crate::widgets::layout::SLOP;
 
-pub(super) const LONG_PRESS: Duration = Duration::from_millis(500);
+pub(crate) const LONG_PRESS: Duration = Duration::from_millis(500);
 /// How near a handle a finger has to come down to grab it.
 const HANDLE_REACH: i32 = 56;
 const HANDLE_DOT: i32 = 13;

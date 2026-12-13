@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use dwindle_ui::component::{Component, Phase, Update, component};
 use dwindle_ui::geom::{Point, Rect};
-use dwindle_ui::input::{Finger, Touch, TouchPhase};
+use dwindle_ui::input::{Finger, Key, KeyState, Touch, TouchPhase};
 use dwindle_ui::surface::Painter;
 use dwindle_ui::text::{FontClass, Span, TextStyle};
 use dwindle_ui::theme;
@@ -359,6 +359,10 @@ struct Shown {
     /// Runs of squares that changed since, which go out fast.
     marked: Vec<Rect>,
     hold: Hold,
+    /// The square the arrows have reached, which the middle button opens, or flags when held.
+    cursor: usize,
+    /// When the middle button went down on the cursor's square, while that's a press or a hold.
+    pressed_at: Option<Duration>,
 }
 
 /// How far apart the dots on a closed square are.
@@ -416,6 +420,16 @@ impl Widget<Msg> for Board {
         Box::new(Shown::default())
     }
 
+    fn focusable(&self) -> bool {
+        true
+    }
+
+    /// The arrows move the cursor, round from one edge to the other; Back lets go, for the
+    /// arrows to reach New game.
+    fn holds_arrows(&self) -> bool {
+        true
+    }
+
     fn layout(&self, tree: &mut Tree, _: &mut LayoutCx, c: Constraints) -> Size {
         let size = c.constrain(c.max);
         let layout = Layout::new(size, self.cols, self.rows);
@@ -435,6 +449,9 @@ impl Widget<Msg> for Board {
                 }
             }
         }
+        if s.id != self.id || s.cursor >= self.looks.len() {
+            s.cursor = (self.rows / 2) * self.cols + self.cols / 2;
+        }
         s.id = self.id;
         s.size = size;
         s.looks.clone_from(&self.looks);
@@ -447,9 +464,15 @@ impl Widget<Msg> for Board {
         for (i, &look) in self.looks.iter().enumerate() {
             self.paint_square(cx, p, layout.square(i), look);
         }
+        let s: &Shown = tree.state();
+        if cx.holds_arrows(tree.id) {
+            p.stroke_rect(layout.square(s.cursor), theme::FOCUS, theme::INK);
+        } else if cx.shows_focus(tree.id) {
+            // Focus on the board, which isn't holding the arrows: Enter takes them again.
+            p.stroke_rect(layout.frame().inset(-theme::FOCUS), theme::FOCUS, theme::INK);
+        }
         // Black and white only, so that changes go out fast and need no cleaning up.
         p.threshold(Rect::new(0, 0, tree.size.w, tree.size.h));
-        let s: &Shown = tree.state();
         for &run in &s.marked {
             cx.feedback(p, run);
         }
@@ -480,11 +503,40 @@ impl Widget<Msg> for Board {
                 }
             }
             Event::Cancel(finger) if s.hold.finger == Some(finger) => s.hold = Hold::default(),
+            Event::Key(k) if k.state == KeyState::Pressed && matches!(k.key, Key::Up | Key::Down | Key::Left | Key::Right) => {
+                let (cols, rows) = (self.cols, self.rows);
+                let (r, c) = (s.cursor / cols, s.cursor % cols);
+                let (r, c) = match k.key {
+                    Key::Up => ((r + rows - 1) % rows, c),
+                    Key::Down => ((r + 1) % rows, c),
+                    Key::Left => (r, (c + cols - 1) % cols),
+                    _ => (r, (c + 1) % cols),
+                };
+                cx.feedback(layout.square(s.cursor));
+                s.cursor = r * cols + c;
+                cx.feedback(layout.square(s.cursor));
+            }
+            Event::Key(k) if k.key == Key::Enter && self.playing => match k.state {
+                KeyState::Pressed if !k.repeat => {
+                    s.pressed_at = Some(cx.now());
+                    cx.timer(HOLD);
+                }
+                KeyState::Pressed => {}
+                KeyState::Released => {
+                    if s.pressed_at.take().is_some() {
+                        cx.publish(Msg::Open(s.cursor));
+                    }
+                }
+            },
             Event::Timer => {
                 let due = s.hold.armed && s.hold.finger.is_some() && cx.now().saturating_sub(s.hold.down_at) >= HOLD;
                 if due {
                     s.hold.armed = false;
                     cx.publish(Msg::Flag(s.hold.square));
+                }
+                if s.pressed_at.is_some_and(|at| cx.now().saturating_sub(at) >= HOLD) {
+                    s.pressed_at = None;
+                    cx.publish(Msg::Flag(s.cursor));
                 }
             }
             _ => return Status::Ignored,
@@ -629,7 +681,7 @@ impl Component for Minesweeper {
             looks: (0..game.squares.len()).map(|i| game.look(i)).collect(),
             playing: game.outcome == Outcome::Playing,
         };
-        let content = column([row([expand(status).into(), new_game.into()]).spacing(theme::SPACE_M).into(), expand(Element::new(board)).into()])
+        let content = column([row([expand(status).into(), new_game.into()]).spacing(theme::SPACE_M).into(), expand(Element::new(board).autofocus()).into()])
             .spacing(theme::SPACE_S)
             .padding(theme::SPACE_S);
         let choosing = state.choosing.then(|| {
@@ -884,6 +936,30 @@ mod tests {
             touch(&mut ui, middle(closed), TouchPhase::Up, 1700);
             ui.render();
             assert_eq!(Game::load(&path).unwrap().look(closed), Look::Flagged);
+            std::fs::remove_file(&path).unwrap();
+        }
+
+        #[test]
+        fn the_middle_button_opens_the_cursors_square_and_held_flags_it() {
+            use dwindle_ui::input::KeyEvent;
+            let path = std::env::temp_dir().join(format!("dwindle-minesweeper-keys-{}.json", std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            let mut ui = Ui::new(component(Minesweeper { file: path.clone() }), 1072, 1448);
+            ui.render();
+            let ms = Duration::from_millis;
+            let up = KeyEvent { state: KeyState::Released, ..KeyEvent::press(Key::Enter) };
+            let (cols, rows, _) = Level::Easy.size();
+            let middle = (rows / 2) * cols + cols / 2;
+            ui.key(KeyEvent::press(Key::Enter), ms(0));
+            ui.tick(ms(0) + HOLD);
+            ui.key(up, ms(700));
+            ui.render();
+            assert_eq!(Game::load(&path).expect("saved").look(middle), Look::Flagged, "held: a flag");
+            ui.key(KeyEvent::press(Key::Right), ms(800));
+            ui.key(KeyEvent::press(Key::Enter), ms(900));
+            ui.key(up, ms(950));
+            ui.render();
+            assert!(matches!(Game::load(&path).unwrap().look(middle + 1), Look::Open(_)), "pressed: open");
             std::fs::remove_file(&path).unwrap();
         }
     }

@@ -1,7 +1,22 @@
 //! Input events, from any source: touches per finger, and key
 //! events, whether from the on-screen keyboard, a USB keyboard or VNC.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::geom::Point;
+
+static BUTTONS_ONLY: AtomicBool = AtomicBool::new(false);
+
+/// Whether the interface is driven by buttons alone, on a Dwindle with no touchscreen: for
+/// words that say how, such as "press" rather than "tap".
+pub fn buttons_only() -> bool {
+    BUTTONS_ONLY.load(Ordering::Relaxed)
+}
+
+/// Says whether the interface is driven by buttons alone: see [`buttons_only`].
+pub fn set_buttons_only(only: bool) {
+    BUTTONS_ONLY.store(only, Ordering::Relaxed);
+}
 
 /// A finger, as the touchscreen numbers them.
 pub type Finger = u32;

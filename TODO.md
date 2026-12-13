@@ -285,8 +285,11 @@ dwindle boots on a Kindle 4 (non-touch, yoshi, firmware 4.1.4) since 2026-12-13,
 - **The panel's updates.** Areas are sent with `FBIO_EINK_UPDATE_DISPLAY_AREA`, partial or
   full. The driver has a fast effect too, whose number isn't known, as Lab126's `einkfb.h`
   isn't in their GPL release.
-- **More widgets focusable**: progress bars, links in text, and the games' boards. A text
-  area keeps all four arrows, so only Back leaves it.
+- **Links in text focusable**, so that the browser's links can be followed with the arrows and the middle button. A
+  text area keeps all four arrows, so only Back leaves it.
+- **The terminal with buttons**: once typing has started, Back and the arrows go to the
+  shell, so only Home leaves the grid; scrolling back and zooming are touch only.
+- **Panning a zoomed page in Paper** is a drag only.
 - **Apps that need touch**, such as Sketch and Trackpad, left off this board.
 - **Keeping the time through a battery cut.** The clock is set in `rtc0`, the SoC's, which
   keeps it across restarts. Lab126's RTC driver treats the PMIC's, `rtc1`, as the one that

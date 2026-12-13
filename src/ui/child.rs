@@ -328,6 +328,7 @@ pub fn main(args: &[String]) -> ! {
     }
     // It's the first to go if the kernel has to choose.
     let _ = crate::sys::set_oom_score(1000);
+    dwindle_ui::input::set_buttons_only(std::env::var_os("DWINDLE_BUTTONS").is_some());
     let api = unsafe { std::os::unix::net::UnixStream::from_raw_fd(api) };
     dwindle_api::client::connect(api).expect("the way to the system");
 
@@ -531,6 +532,10 @@ fn start(name: &'static str, imports: &'static [&'static str], width: i32, heigh
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
+    // The app words its help for buttons where there's no touchscreen.
+    if dwindle_ui::input::buttons_only() {
+        command.env("DWINDLE_BUTTONS", "1");
+    }
     let user = user_for(name, imports);
     #[cfg(feature = "persistence")]
     {

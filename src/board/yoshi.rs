@@ -1,6 +1,6 @@
 //! Yoshi: Lab126's i.MX50 platform, on Amazon's 2.6.31 kernel, which has no device tree:
 //! `/proc/cpuinfo` names the board. dwindle knows one Kindle on it, the Kindle 4, which has no
-//! touchscreen: a 5-way, page buttons on each side, and Home, Back, Menu and Keyboard.
+//! touchscreen: arrows with a middle button, page buttons on each side, and Home, Back, Menu and Keyboard.
 
 use super::*;
 use crate::sys::modules;

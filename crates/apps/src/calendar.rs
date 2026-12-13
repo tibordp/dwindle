@@ -12,7 +12,7 @@ use dwindle_ui::surface::Painter;
 use dwindle_ui::text::{Span, TextStyle};
 use dwindle_ui::theme;
 use dwindle_ui::widget::{Constraints, Element, LayoutCx, PaintCx, Size, Tree, Widget};
-use dwindle_ui::widgets::{Align, Icon, button, column, expand, icon_button, row, space, text};
+use dwindle_ui::widgets::{Align, Icon, button, column, expand, icon_button, row, space, text, turns};
 
 use tokio::sync::broadcast::error::RecvError;
 
@@ -178,13 +178,14 @@ impl Component for Calendar {
         let header = if state.asleep {
             row([title.into()])
         } else {
-            row([icon_button(Icon::Back).on_press(Msg::Previous).into(), title.into(), icon_button(Icon::Forward).on_press(Msg::Next).into()])
+            row([icon_button(Icon::Back).previous().on_press(Msg::Previous).into(), title.into(), icon_button(Icon::Forward).on_press(Msg::Next).into()])
         };
         let mut parts: Vec<Element<Msg>> = vec![header.into(), Element::new(Grid { month: state.shown, today })];
         if !current && !state.asleep {
             parts.push(row([button("Today").on_press(Msg::Today).into()]).align(Align::Center).into());
         }
-        column(parts).spacing(theme::SPACE_L).padding(theme::SPACE_M).into()
+        // The page buttons turn the month too.
+        turns(column(parts).spacing(theme::SPACE_L).padding(theme::SPACE_M), Msg::Previous, Msg::Next).into()
     }
 }
 

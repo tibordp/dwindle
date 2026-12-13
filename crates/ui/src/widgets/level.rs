@@ -83,7 +83,7 @@ impl<M: Send + 'static> Widget<M> for Slider<M> {
             return Status::Ignored;
         }
         let Some(f) = self.on_change else { return Status::Ignored };
-        // A step at a time from the keys, as arrows on a 5-way.
+        // A step at a time from the keys, as from arrow buttons.
         if let Event::Key(k) = event
             && k.state == KeyState::Pressed
         {
@@ -139,13 +139,17 @@ const FILL: i32 = 12;
 const LINE: i32 = 2;
 
 impl<M: Send + 'static> Widget<M> for ProgressBar<M> {
+    fn focusable(&self) -> bool {
+        self.on_seek.is_some()
+    }
+
     fn layout(&self, _: &mut Tree, _: &mut LayoutCx, c: Constraints) -> Size {
         // Only as tall as a finger needs when it can be touched.
         let h = if self.on_seek.is_some() { theme::TOUCH } else { FILL };
         c.constrain(Size::new(c.bounded_width().unwrap_or(600), h))
     }
 
-    fn paint(&self, tree: &Tree, _: &mut PaintCx, p: &mut Painter) {
+    fn paint(&self, tree: &Tree, cx: &mut PaintCx, p: &mut Painter) {
         let (w, mid) = (tree.size.w, tree.size.h / 2);
         let filled = (w as i64 * self.value as i64 / self.steps as i64) as i32;
         if filled < w {
@@ -154,6 +158,9 @@ impl<M: Send + 'static> Widget<M> for ProgressBar<M> {
         if filled > 0 {
             p.fill_rounded(Rect::new(0, mid - FILL / 2, filled, FILL), FILL / 2, theme::INK);
         }
+        if cx.shows_focus(tree.id) {
+            p.stroke_rounded(Rect::new(0, 0, w, tree.size.h), theme::RADIUS, theme::FOCUS, theme::INK);
+        }
     }
 
     fn event(&self, tree: &mut Tree, cx: &mut EventCx<M>, event: &Event) -> Status {
@@ -161,6 +168,22 @@ impl<M: Send + 'static> Widget<M> for ProgressBar<M> {
             return Status::Ignored;
         }
         let Some(f) = self.on_seek else { return Status::Ignored };
+        // From the keys, a twentieth of the way at a time.
+        if let Event::Key(k) = event
+            && k.state == KeyState::Pressed
+        {
+            let step = (self.steps / 20).max(1);
+            let value = match k.key {
+                Key::Left => self.value.saturating_sub(step),
+                Key::Right => (self.value + step).min(self.steps),
+                _ => return Status::Ignored,
+            };
+            if value != self.value {
+                cx.feedback(Rect::new(0, 0, tree.size.w, tree.size.h));
+                cx.publish(f(value));
+            }
+            return Status::Handled;
+        }
         let Event::Touch(Touch { finger, at, phase }) = *event else { return Status::Ignored };
         match phase {
             TouchPhase::Down => {

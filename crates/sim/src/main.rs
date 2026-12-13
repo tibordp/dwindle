@@ -1,6 +1,6 @@
 //! A window on the Mac that behaves like the Kindle's panel, at half size,
 //! running a demo app. The mouse is a finger, and the Mac's keyboard types
-//! too; the arrows, page keys and Return work as a 5-way and page buttons do. Ctrl-K says whether a hardware keyboard is attached: while it is,
+//! too; the arrows, page keys and Return work as the arrow, middle and page buttons do. Ctrl-K says whether a hardware keyboard is attached: while it is,
 //! the on-screen one stays away. Ctrl-D toggles outlines of each update,
 //! coloured by waveform (DU red, A2 orange, GL16 green, GC16 blue).
 //!
@@ -278,7 +278,7 @@ enum Input {
     Type(&'static str),
     /// Whether a hardware keyboard is attached.
     Hardware(bool),
-    /// A key pressed and let go, as from a 5-way.
+    /// A key pressed and let go, as from a button.
     Key(UiKey),
 }
 
@@ -317,7 +317,7 @@ fn script(dir: &str) {
         (6100, Input::Touch(TouchPhase::Up, reset)),
         (7000, Input::Touch(TouchPhase::Down, confirm)),
         (7000, Input::Touch(TouchPhase::Up, confirm)),
-        // Keys alone, as on a Dwindle with a 5-way: down to the first button, the checkbox
+        // Keys alone, as on a Dwindle with buttons only: down to the first button, the checkbox
         // ticked, then down into the list and a page on.
         (8000, Input::Key(UiKey::Down)),
         (8800, Input::Key(UiKey::Down)),

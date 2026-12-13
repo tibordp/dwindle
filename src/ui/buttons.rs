@@ -1,5 +1,5 @@
-//! Buttons that drive the interface, on a Dwindle without a touchscreen: a 5-way and keys
-//! around the screen, read from their input devices and turned into keys for what's on top,
+//! Buttons that drive the interface, on a Dwindle without a touchscreen: arrows, a middle
+//! button and keys around the screen, read from their input devices and turned into keys for what's on top,
 //! or into the system's own Home and sheet.
 
 use std::io;
@@ -19,7 +19,7 @@ pub enum Button {
     Down,
     Left,
     Right,
-    /// The 5-way's middle, which presses what has focus.
+    /// The middle button, which presses what has focus.
     Select,
     PageForward,
     PageBack,
@@ -108,7 +108,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_5_way_and_page_buttons_are_keys_held_and_let_go() {
+    fn the_arrows_and_page_buttons_are_keys_held_and_let_go() {
         assert_eq!(action(Button::Select, 1), Some(Action::Key(KeyEvent::press(Key::Enter))));
         let Some(Action::Key(up)) = action(Button::PageForward, 0) else { panic!() };
         assert_eq!((up.key, up.state), (Key::PageDown, KeyState::Released));

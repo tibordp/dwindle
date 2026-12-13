@@ -1,7 +1,8 @@
 //! A long press on anything for a menu, or for a message of its own ([`on_long_press`]). The
 //! widget inside goes on working as usual, and loses the touch once the long press is
 //! recognised, so a button under the finger doesn't fire when it lifts. Text that can be
-//! selected has a long press of its own, so it doesn't go in one of these.
+//! selected has a long press of its own, so selectable text doesn't go in one of these. With keys, holding
+//! Enter on the focused widget inside is the long press.
 
 use std::any::Any;
 use std::time::Duration;
@@ -33,6 +34,11 @@ impl<M: 'static> ContextMenu<M> {
         self.items.push((label.into(), msg));
         self
     }
+}
+
+/// Whether `tree` is a context menu's, for Enter held inside.
+pub fn is_context_menu(tree: &Tree) -> bool {
+    tree.state.is::<Hold>()
 }
 
 #[derive(Default)]
@@ -114,6 +120,16 @@ impl<M: Clone + Send + 'static> Widget<M> for ContextMenu<M> {
                             let labels = self.items.iter().map(|(label, _)| label.clone()).collect();
                             cx.open_menu(Rect::new(start.x, start.y, 0, 0), labels, MenuKind::List);
                         }
+                    }
+                }
+                return Status::Handled;
+            }
+            Event::Hold if ours && (!self.items.is_empty() || self.held.is_some()) => {
+                match &self.held {
+                    Some(msg) => cx.publish(msg.clone()),
+                    None => {
+                        let labels = self.items.iter().map(|(label, _)| label.clone()).collect();
+                        cx.open_menu(Rect::new(tree.size.w / 2, tree.size.h / 2, 0, 0), labels, MenuKind::List);
                     }
                 }
                 return Status::Handled;

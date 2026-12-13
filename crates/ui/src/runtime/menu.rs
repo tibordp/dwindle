@@ -100,6 +100,26 @@ impl OpenMenu {
         self.items.iter().position(|(_, _, r)| r.contains(at))
     }
 
+    /// The item the keys have reached, which Enter chooses.
+    pub fn pressed(&self) -> Option<usize> {
+        self.pressed
+    }
+
+    /// Moves the keys' highlight by `by` items, round from the last to the first: returns the
+    /// area to show again. With nothing highlighted yet, forward is the first and back the last.
+    pub fn step(&mut self, by: i32) -> Option<Rect> {
+        let n = self.items.len() as i32;
+        if n == 0 {
+            return None;
+        }
+        let to = match self.pressed {
+            Some(i) => (i as i32 + by).rem_euclid(n),
+            None if by > 0 => 0,
+            None => n - 1,
+        };
+        self.press(Some(to as usize))
+    }
+
     /// Shows this item pressed: returns the area to show again, if that's a change.
     pub fn press(&mut self, item: Option<usize>) -> Option<Rect> {
         (self.pressed != item).then(|| {

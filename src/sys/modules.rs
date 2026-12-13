@@ -189,7 +189,7 @@ pub const EINK_FB_WAVEFORM: Module = stock!("eink_fb_waveform", "kernel/drivers/
 pub const EINK_FB_HAL: Module = stock!("eink_fb_hal", "kernel/drivers/video/eink/hal/eink_fb_hal.ko");
 pub const EINK_FB_HAL_FSLEPDC: Module = stock!("eink_fb_hal_fslepdc", "kernel/drivers/video/eink/hal/eink_fb_hal_fslepdc.ko");
 pub const EINK_FB_SHIM: Module = stock!("eink_fb_shim", "kernel/drivers/video/eink/legacy/eink_fb_shim.ko");
-// The Kindle 4's buttons: the keypad (Home, Back, Menu, Keyboard and the page buttons) and the 5-way.
+// The Kindle 4's buttons: the keypad (Home, Back, Menu, Keyboard and the page buttons) and the arrows with their middle button.
 pub const TEQUILA_KEYPAD: Module = stock!("tequila_keypad", "kernel/drivers/input/keyboard/tequila_keypad.ko");
 pub const MXC_KEYB: Module = stock!("mxc_keyb", "kernel/drivers/input/keyboard/mxc_keyb.ko");
 pub const FIVEWAY: Module = stock!("fiveway", "kernel/drivers/input/fiveway.ko");

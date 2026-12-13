@@ -26,7 +26,7 @@ use dwindle_ui::surface::Surface;
 use dwindle_ui::text::TextStyle;
 use dwindle_ui::theme;
 use dwindle_ui::widget::Keyed;
-use dwindle_ui::widgets::{Align, Dialog, Icon, Track as GridTrack, button, column, context_menu, dialog, expand, grid, icon_button, image_view, list_item, modal, panel, progress_bar, row, scroll, space, tabs, text, text_input};
+use dwindle_ui::widgets::{Align, Dialog, Icon, Track as GridTrack, button, column, context_menu, dialog, expand, grid, icon_button, image_view, list_item, modal, panel, progress_bar, row, scroll, space, tabs, text, text_input, turns};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::oneshot;
 
@@ -1003,7 +1003,8 @@ fn playing(state: &State) -> Element {
         about.push_str(&format!(" ({})", track.year));
     }
     let detail = state.note.clone().unwrap_or(about);
-    column([
+    // The page buttons go to the track before and the next, as the skip buttons do.
+    let page = column([
         header("Playing"),
         row([expand(space(0, 0)).into(), cover(state, track), expand(space(0, 0)).into()]).into(),
         text(track.title.clone()).style(theme::title()).lines(1).into(),
@@ -1027,8 +1028,8 @@ fn playing(state: &State) -> Element {
     ])
     .spacing(theme::SPACE_M)
     .padding(theme::SPACE_M)
-    .align(Align::Stretch)
-    .into()
+    .align(Align::Stretch);
+    turns(page, Msg::Previous, Msg::Next).into()
 }
 
 /// The album's cover, in a square `COVER` each way whatever its shape, so that nothing under

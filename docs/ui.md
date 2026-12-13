@@ -376,10 +376,19 @@ pub enum Key {
   `Ignored` for a key it has no use for, and a wrapper for a key aimed at it on the way up,
   so that the runtime gets what none of them took: see Focus.
 - **On a Dwindle without a touchscreen, buttons are keys** (`src/ui/buttons.rs`), with the
-  board saying which key code is which button. The 5-way's arrows are the arrow keys and
-  its middle is Enter, the page buttons are PageDown and PageUp, and Back is Escape. Home
+  board saying which key code is which button. The arrow buttons are the arrow keys and
+  the middle button is Enter, the page buttons are PageDown and PageUp, and Back is Escape. Home
   goes home and Menu opens or closes the sheet; the Keyboard button brings up the on-screen
-  keyboard for the focused field: see The on-screen keyboard.
+  keyboard for the focused field: see The on-screen keyboard. `input::buttons_only()` says
+  there's no touchscreen, for help that says "press" rather than "tap"; the host sets the
+  flag, and passes the flag to app processes as `DWINDLE_BUTTONS`.
+- **Holding Enter is a long press** on a widget inside a context menu (`context_menu`,
+  `on_long_press`): the runtime holds Enter back until it goes up, as an ordinary press, or
+  until a long press has passed, when the context menu gets `Event::Hold` and opens.
+- **A list menu takes the arrows** while it's open (an icon button's, a context menu's):
+  either way goes to the next or previous item, round from the last to the first, Enter
+  chooses, and Back closes it. Opened from the keys, its first item is reached already. Any
+  other key closes a menu and goes on.
 - **The keyboard is coupled to fields only by a purpose hint**: text,
   number, email, URL, password, PIN, terminal or IPv4 address. It chooses the layout and
   never sees the text. A terminal's has a row more, in the same height: Esc, Tab, the
@@ -401,13 +410,27 @@ pub enum Key {
   before one diagonally closer. With nothing focused, an arrow focuses the first widget on
   the screen, in reading order; with the ring hidden by a touch, an arrow shows the ring
   where focus is. A widget scrolled out of sight counts only in the scroll container that
-  has focus, so going down a list goes on through the list.
-- **The page keys turn a page** of the scroll container around the focus, or the first on
-  the screen, by the step a swipe turns. Focus that goes out of sight moves to the first
-  widget on the new page, in that container.
+  has focus, so going down a list goes on through the list. With nothing that way, focus
+  comes round to the other end of its row or column (`navigate::round`), in the scroll
+  container that has focus if there's one: from the last of a list to its first. Tabs go
+  round the same way.
+- **A board can hold the arrows** (`Widget::holds_arrows`): a game's, for its moves or its
+  cursor. Focus that the arrows bring passes the board by until Enter, as a field waits for
+  Enter to be typed into; then the board gets the arrows and Enter, until Back, which the
+  board hears too (a game pauses) and which leaves focus on it with the ring showing. Focus
+  that comes with a tap or `.autofocus()` holds the arrows at once, so a game's board,
+  autofocused, plays from the start. `PaintCx::holds_arrows` says when to show a cursor:
+  only once keys drive the board, or with no touchscreen.
+- **The page keys turn a page** of the scroll container around the focus, by the step a
+  swipe turns, or the screen's own pages: `turns(content, back, forward)` sends one of two
+  messages for a page key nothing inside took (Calendar's months, Music's tracks, Paper's
+  pages). With nothing focused, or none that takes the key, they go to the first scroll
+  container or `turns` on the screen that does, inner first. Focus that goes out of sight
+  moves to the first widget on the new page, in that container.
 - **Escape that nothing takes goes back.** An open tray puts itself away; an open dialog
   takes the key and does nothing, as the dialog's own buttons close the dialog. Otherwise a back arrow that
-  does something (`Widget::back`: an icon button with `Icon::Back`) is pressed. With none,
+  does something (`Widget::back`: an icon button with `Icon::Back`, unless it's
+  `.previous()`, for the month or page before) is pressed. With none,
   the key goes to the host as the system's Back, which for the sheet or the power menu
   closes that layer.
 - The focus ring shows only when focus moved by keyboard, like CSS's

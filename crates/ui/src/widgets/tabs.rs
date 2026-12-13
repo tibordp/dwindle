@@ -93,12 +93,14 @@ impl<M: Send + 'static> Widget<M> for Tabs<M> {
                 Status::Handled
             }
             Event::Touch(_) | Event::Cancel(_) => Status::Handled,
+            // Round from the last tab to the first, as focus goes round a row.
             Event::Key(k) if k.state == KeyState::Pressed && k.key == Key::Left => {
-                self.choose(self.selected.saturating_sub(1), cx);
+                let n = self.labels.len().max(1);
+                self.choose((self.selected + n - 1) % n, cx);
                 Status::Handled
             }
             Event::Key(k) if k.state == KeyState::Pressed && k.key == Key::Right => {
-                self.choose(self.selected + 1, cx);
+                self.choose((self.selected + 1) % self.labels.len().max(1), cx);
                 Status::Handled
             }
             _ => Status::Ignored,

@@ -18,9 +18,11 @@ mod sketchpad;
 mod tabs;
 mod trackpad;
 mod tray;
+mod turns;
 
 pub use self::chart::{Chart, chart};
-pub use self::context_menu::{ContextMenu, context_menu, on_long_press};
+pub use self::context_menu::{ContextMenu, context_menu, is_context_menu, on_long_press};
+pub(crate) use self::select::LONG_PRESS;
 pub use self::controls::{
     Button, Checkbox, FitText, ListItem, PRESS_DELAY, Tail, Text, TextArea, TextInput, button, checkbox, fit_text, list_item, rich, tail, text, text_area, text_input,
 };
@@ -38,6 +40,7 @@ pub use self::sketchpad::{Sketchpad, sketchpad};
 pub use self::tabs::{Tabs, tabs};
 pub use self::trackpad::{Gesture, PadButton, Trackpad, trackpad};
 pub use self::tray::{Tray, tray};
+pub use self::turns::{Turns, is_turns, turns};
 
 use crate::widget::Element;
 
@@ -60,4 +63,4 @@ into_element!(Any: Text, FitText, Space, Rule, Sketchpad, Chart, IconView, Image
 pub trait Message: Clone + Send {}
 impl<T: Clone + Send> Message for T {}
 
-into_element!(Message: Tray<M>, ContextMenu<M>, Button<M>, ListItem<M>, TextInput<M>, TextArea<M>, IconButton<M>, AppTile<M>, Slider<M>, ProgressBar<M>, Tabs<M>, Linked<M>);
+into_element!(Message: Tray<M>, Turns<M>, ContextMenu<M>, Button<M>, ListItem<M>, TextInput<M>, TextArea<M>, IconButton<M>, AppTile<M>, Slider<M>, ProgressBar<M>, Tabs<M>, Linked<M>);

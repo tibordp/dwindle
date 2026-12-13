@@ -1806,9 +1806,11 @@ fn arrows_move_focus_by_direction_starting_from_the_top() {
     assert_eq!(press_focused(&mut ui, ms(31)), "wide");
     ui.key(KeyEvent::press(Key::Up), ms(40));
     assert_eq!(press_focused(&mut ui, ms(41)), "A", "the nearer of the two above");
-    // At an edge, focus stays where it is, and the key counts as taken.
+    // At an edge, focus comes round to the other end of the row.
     assert!(ui.key(KeyEvent::press(Key::Left), ms(50)));
-    assert_eq!(press_focused(&mut ui, ms(51)), "A");
+    assert_eq!(press_focused(&mut ui, ms(51)), "B");
+    assert!(ui.key(KeyEvent::press(Key::Right), ms(60)));
+    assert_eq!(press_focused(&mut ui, ms(61)), "A");
 }
 
 #[test]
@@ -2045,6 +2047,7 @@ fn arrows_pass_through_a_widget_with_a_long_press() {
     let (mut ui, _) = start(component(Held));
     let last = |ui: &mut Ui, now| {
         ui.key(KeyEvent::press(Key::Enter), now);
+        ui.key(KeyEvent { state: KeyState::Released, ..KeyEvent::press(Key::Enter) }, now);
         *live::<Held>(&ui.tree).unwrap().pressed.last().unwrap()
     };
     ui.key(KeyEvent::press(Key::Right), ms(0));
@@ -2107,4 +2110,173 @@ fn starting_to_type_with_no_field_focused_does_nothing() {
     let focused = ui.focused();
     ui.set_typing(true, ms(10));
     assert_eq!((ui.purpose(), ui.focused()), (None, focused));
+}
+
+/// A month with no scroll container, whose page keys turn the month, and one button.
+struct Months;
+
+#[derive(Default)]
+struct MonthsState {
+    month: i32,
+}
+
+impl Component for Months {
+    type State = MonthsState;
+    type Msg = i32;
+    type Out = ();
+
+    fn update(&self, s: &mut MonthsState, by: i32) -> Update<i32, ()> {
+        s.month += by;
+        Update::none()
+    }
+
+    fn view(&self, _: &MonthsState) -> Element<i32> {
+        crate::widgets::turns(column([button("Today").on_press(0).into()]), -1, 1).into()
+    }
+}
+
+#[test]
+fn page_keys_turn_a_screens_own_pages_focused_or_not() {
+    let (mut ui, _) = start(component(Months));
+    let month = |ui: &Ui| live::<Months>(&ui.tree).unwrap().month;
+    assert!(ui.key(KeyEvent::press(Key::PageDown), ms(0)), "nothing focused");
+    assert_eq!(month(&ui), 1);
+    ui.key(KeyEvent::press(Key::Down), ms(10));
+    assert!(ui.key(KeyEvent::press(Key::PageUp), ms(20)), "from the focused button, up to the turns around the button");
+    assert!(ui.key(KeyEvent::press(Key::PageUp), ms(30)));
+    assert_eq!(month(&ui), -1);
+}
+
+/// A board that holds the arrows, autofocused or not, with a button below the board.
+struct Holder {
+    autofocus: bool,
+}
+
+/// What the board heard.
+#[derive(Default)]
+struct HolderState {
+    heard: Vec<Key>,
+}
+
+struct HeldBoard;
+
+impl crate::widget::Widget<Key> for HeldBoard {
+    fn layout(&self, _: &mut Tree, _: &mut crate::widget::LayoutCx, c: crate::widget::Constraints) -> Size {
+        c.constrain(Size::new(300, 300))
+    }
+
+    fn focusable(&self) -> bool {
+        true
+    }
+
+    fn holds_arrows(&self) -> bool {
+        true
+    }
+
+    fn event(&self, _: &mut Tree, cx: &mut EventCx<Key>, event: &Event) -> Status {
+        match event {
+            Event::Key(k) if crate::widget::for_me(cx) && k.state == KeyState::Pressed => {
+                cx.publish(k.key);
+                Status::Handled
+            }
+            _ => Status::Ignored,
+        }
+    }
+}
+
+impl Component for Holder {
+    type State = HolderState;
+    type Msg = Key;
+    type Out = ();
+
+    fn update(&self, s: &mut HolderState, key: Key) -> Update<Key, ()> {
+        s.heard.push(key);
+        Update::none()
+    }
+
+    fn view(&self, _: &HolderState) -> Element<Key> {
+        let board = Element::new(HeldBoard);
+        let board = if self.autofocus { board.autofocus() } else { board };
+        column([board, button("New game").on_press(Key::Char('n')).into()]).into()
+    }
+}
+
+#[test]
+fn a_board_holds_the_arrows_until_back_and_again_after_enter() {
+    let (mut ui, mut s) = start(component(Holder { autofocus: true }));
+    render(&mut ui, &mut s);
+    let heard = |ui: &Ui| live::<Holder>(&ui.tree).unwrap().heard.clone();
+    ui.key(KeyEvent::press(Key::Down), ms(0));
+    ui.key(KeyEvent::press(Key::Enter), ms(10));
+    assert_eq!(heard(&ui), [Key::Down, Key::Enter], "autofocused: held from the start");
+    assert!(ui.key(KeyEvent::press(Key::Escape), ms(20)));
+    assert_eq!(heard(&ui), [Key::Down, Key::Enter, Key::Escape], "Back lets go, and the board hears Back");
+    ui.key(KeyEvent::press(Key::Down), ms(30));
+    ui.key(KeyEvent::press(Key::Enter), ms(40));
+    assert_eq!(heard(&ui), [Key::Down, Key::Enter, Key::Escape, Key::Char('n')], "let go: Down reaches the button");
+    ui.key(KeyEvent::press(Key::Up), ms(50));
+    assert_eq!(heard(&ui).len(), 4, "arriving by arrow, the board waits for Enter");
+    ui.key(KeyEvent::press(Key::Enter), ms(60));
+    ui.key(KeyEvent::press(Key::Left), ms(70));
+    assert_eq!(heard(&ui)[4..], [Key::Left]);
+}
+
+#[test]
+fn enter_held_as_long_as_a_long_press_is_one() {
+    let (mut ui, _) = start(component(Held));
+    let pressed = |ui: &Ui| live::<Held>(&ui.tree).unwrap().pressed.clone();
+    let up = KeyEvent { state: KeyState::Released, ..KeyEvent::press(Key::Enter) };
+    ui.key(KeyEvent::press(Key::Right), ms(0));
+    ui.key(KeyEvent::press(Key::Right), ms(10));
+    ui.key(KeyEvent::press(Key::Enter), ms(100));
+    ui.tick(ms(300));
+    assert!(pressed(&ui).is_empty(), "not yet: Enter may still be a press");
+    ui.key(up, ms(350));
+    assert_eq!(pressed(&ui), ["B"], "let go early: a press");
+    ui.key(KeyEvent::press(Key::Enter), ms(1000));
+    assert_eq!(ui.tick(ms(1100)), Some(ms(1500)), "woken when Enter has been held as long as a long press");
+    ui.tick(ms(1500));
+    ui.key(up, ms(1700));
+    assert_eq!(pressed(&ui), ["B", "held"], "held: the long press, and no press");
+}
+
+/// A button with a menu of three.
+struct Menued;
+
+impl Component for Menued {
+    type State = PadState;
+    type Msg = PadMsg;
+    type Out = ();
+
+    fn update(&self, s: &mut PadState, msg: PadMsg) -> Update<PadMsg, ()> {
+        if let PadMsg::Press(name) = msg {
+            s.pressed.push(name);
+        }
+        Update::none()
+    }
+
+    fn view(&self, _: &PadState) -> Element<PadMsg> {
+        use crate::widgets::{Icon, icon_button};
+        let more = icon_button(Icon::More).menu([("One", PadMsg::Press("one")), ("Two", PadMsg::Press("two")), ("Three", PadMsg::Press("three"))]);
+        column([more.into()]).padding(200).into()
+    }
+}
+
+#[test]
+fn a_menu_is_gone_through_with_the_arrows_and_chosen_with_enter() {
+    let (mut ui, _) = start(component(Menued));
+    let pressed = |ui: &Ui| live::<Menued>(&ui.tree).unwrap().pressed.clone();
+    let up = |key| KeyEvent { state: KeyState::Released, ..KeyEvent::press(key) };
+    ui.key(KeyEvent::press(Key::Down), ms(0));
+    ui.key(KeyEvent::press(Key::Enter), ms(10));
+    ui.key(up(Key::Enter), ms(20));
+    assert_eq!(ui.menu_rects().len(), 3, "open, and still open after Enter goes up");
+    ui.key(KeyEvent::press(Key::Up), ms(30));
+    ui.key(KeyEvent::press(Key::Enter), ms(40));
+    assert_eq!(pressed(&ui), ["three"], "from the first, up comes round to the last");
+    assert!(ui.menu_rects().is_empty());
+    ui.key(KeyEvent::press(Key::Enter), ms(50));
+    ui.key(KeyEvent::press(Key::Escape), ms(60));
+    assert!(ui.menu_rects().is_empty(), "Back closes the menu");
+    assert_eq!(pressed(&ui), ["three"]);
 }

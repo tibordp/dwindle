@@ -17,7 +17,7 @@ use dwindle_api::log;
 use dwindle_api::system::{self, Request};
 use dwindle_ui::component::{Component, Task, Update, component};
 use dwindle_ui::geom::{Point, Rect};
-use dwindle_ui::input::{Touch, TouchPhase};
+use dwindle_ui::input::{Key, KeyState, Touch, TouchPhase};
 use dwindle_ui::surface::Painter;
 use dwindle_ui::text::{FontClass, Span, TextStyle};
 use dwindle_ui::theme;
@@ -835,6 +835,20 @@ impl Widget<Msg> for Board {
         for &i in &drawn.fresh {
             cx.feedback(p, g.square(i as usize));
         }
+        // Focus on the board, which isn't holding the arrows: Enter takes them again.
+        if cx.shows_focus(tree.id) && !cx.holds_arrows(tree.id) {
+            p.stroke_rounded(Rect::new(g.x, g.y, g.side, g.side), theme::RADIUS, theme::FOCUS, theme::MID);
+        }
+    }
+
+    fn focusable(&self) -> bool {
+        true
+    }
+
+    /// The arrows move the selection, round from one edge to the other; Back lets go, for the
+    /// arrows to reach the pad.
+    fn holds_arrows(&self) -> bool {
+        true
     }
 
     fn event(&self, tree: &mut Tree, cx: &mut EventCx<Msg>, event: &Event) -> Status {
@@ -849,9 +863,41 @@ impl Widget<Msg> for Board {
                 Status::Handled
             }
             Event::Touch(_) => Status::Handled,
+            Event::Key(k) if k.state == KeyState::Pressed => {
+                let at = self.looks.iter().position(|l| l.selected);
+                match (at, k.key) {
+                    (_, Key::Enter) => Status::Ignored,
+                    (Some(i), key) => match step(i, key) {
+                        Some(to) => {
+                            cx.publish(Msg::Select(to as u8));
+                            Status::Handled
+                        }
+                        None => Status::Ignored,
+                    },
+                    // Nothing selected yet: an arrow selects the middle.
+                    (None, Key::Up | Key::Down | Key::Left | Key::Right) => {
+                        cx.publish(Msg::Select(40));
+                        Status::Handled
+                    }
+                    (None, _) => Status::Ignored,
+                }
+            }
             _ => Status::Ignored,
         }
     }
+}
+
+/// The square an arrow goes to from square `i`, round from one edge to the other.
+fn step(i: usize, key: Key) -> Option<usize> {
+    let (r, c) = (i / 9, i % 9);
+    let (r, c) = match key {
+        Key::Up => ((r + 8) % 9, c),
+        Key::Down => ((r + 1) % 9, c),
+        Key::Left => (r, (c + 8) % 9),
+        Key::Right => (r, (c + 1) % 9),
+        _ => return None,
+    };
+    Some(r * 9 + c)
 }
 
 /// The height of a key of the pad, which fills the space the board leaves.
@@ -1003,7 +1049,7 @@ impl Component for Sudoku {
 
     fn view(&self, s: &State) -> Element<Msg> {
         let header = row([expand(text(status(s)).style(STATUS).lines(1)).into(), button("New game").on_press(Msg::Ask).into()]).spacing(theme::SPACE_M);
-        let board = Element::new(Board { looks: looks(s) });
+        let board = Element::new(Board { looks: looks(s) }).autofocus();
         let digit = |d: u8| button(d.to_string()).on_press(Msg::Digit(d)).tall(KEY).into();
         let can_undo = s.making.is_none() && s.game.as_ref().is_some_and(|g| !g.undo.is_empty() && !g.solved());
         let keys: Vec<Element<Msg>> = (1..=5)
@@ -1206,6 +1252,15 @@ mod tests {
         assert!(!g.erase(1));
         g.take_back();
         assert_eq!(g.pencil[1], bit(8) | bit(4));
+    }
+
+    #[test]
+    fn the_arrows_go_round_from_one_edge_to_the_other() {
+        assert_eq!(step(0, Key::Left), Some(8));
+        assert_eq!(step(0, Key::Up), Some(72));
+        assert_eq!(step(80, Key::Right), Some(72));
+        assert_eq!(step(80, Key::Down), Some(8));
+        assert_eq!(step(40, Key::Down), Some(49));
     }
 
     #[test]

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use dwindle_ui::component::{Component, Task, Update, component};
 use dwindle_ui::geom::{Point, Rect};
-use dwindle_ui::input::{Finger, Touch, TouchPhase};
+use dwindle_ui::input::{Finger, Key, KeyState, Touch, TouchPhase};
 use dwindle_ui::surface::{Grey, Painter};
 use dwindle_ui::text::{FontClass, Fonts, Span, TextStyle};
 use dwindle_ui::theme;
@@ -61,6 +61,17 @@ impl Dir {
             Dir::Right => (i, SIDE - 1 - k),
             Dir::Up => (k, i),
             Dir::Down => (SIDE - 1 - k, i),
+        }
+    }
+
+    /// The way an arrow key goes.
+    fn of_key(key: Key) -> Option<Dir> {
+        match key {
+            Key::Up => Some(Dir::Up),
+            Key::Down => Some(Dir::Down),
+            Key::Left => Some(Dir::Left),
+            Key::Right => Some(Dir::Right),
+            _ => None,
         }
     }
 
@@ -300,7 +311,8 @@ fn paint_tile(fonts: &mut Fonts, p: &mut Painter, at: Rect, value: u32) {
     fonts.draw(p, &number, Point::new(at.x + (at.w - number.width()) / 2, at.y + (at.h - number.height()) / 2));
 }
 
-/// The board, square, as wide as the space it's given. A swipe on the board sends a move.
+/// The board, square, as wide as the space the board is given. A swipe on the board sends a move, and
+/// so does an arrow while the board holds the arrows, as the board does when the game opens.
 struct Board {
     cells: Cells,
     on_move: fn(Dir) -> Msg,
@@ -348,11 +360,23 @@ impl Widget<Msg> for Board {
                 paint_tile(cx.fonts, p, cell_rect(tile, r, c), value);
             }
         }
+        // Focus on the board, which isn't holding the arrows: Enter takes them again.
+        if cx.shows_focus(tree.id) && !cx.holds_arrows(tree.id) {
+            p.stroke_rounded(Rect::new(0, 0, tree.size.w, tree.size.h), theme::RADIUS, theme::FOCUS, theme::INK);
+        }
         // Black and white only, so that changes go out fast and need no cleaning up.
         p.threshold(Rect::new(0, 0, tree.size.w, tree.size.h));
         for &(r, c) in &s.changed {
             cx.feedback(p, cell_rect(tile, r, c));
         }
+    }
+
+    fn focusable(&self) -> bool {
+        true
+    }
+
+    fn holds_arrows(&self) -> bool {
+        true
     }
 
     fn event(&self, tree: &mut Tree, cx: &mut EventCx<Msg>, event: &Event) -> Status {
@@ -361,6 +385,11 @@ impl Widget<Msg> for Board {
         }
         let s: &mut BoardState = tree.state_mut();
         match *event {
+            // One move a press: a held arrow doesn't go on moving.
+            Event::Key(k) if k.state == KeyState::Pressed && !k.repeat && let Some(dir) = Dir::of_key(k.key) => {
+                cx.publish((self.on_move)(dir));
+                Status::Handled
+            }
             Event::Touch(Touch { finger, at, phase: TouchPhase::Down }) => {
                 // A second finger is ignored while the first is down.
                 if s.swipe.is_none() {
@@ -466,7 +495,7 @@ impl Component for Twenty48 {
             .into(),
             text(message).keep_lines(1).into(),
             expand(space(0, 0)).into(),
-            Element::new(Board { cells: game.now.cells, on_move: Msg::Move }),
+            Element::new(Board { cells: game.now.cells, on_move: Msg::Move }).autofocus(),
         ])
         .spacing(theme::SPACE_M)
         .padding(theme::SPACE_M)
@@ -662,6 +691,24 @@ mod tests {
         touch(0, 0, TouchPhase::Down);
         touch(20, -150, TouchPhase::Up);
         assert_eq!(ui.output(), vec![Msg::Move(Dir::Left), Msg::Move(Dir::Up)], "once a swipe, and a tap is none");
+    }
+
+    #[test]
+    fn the_arrows_move_from_the_start_and_reach_the_buttons_after_back() {
+        use dwindle_ui::input::KeyEvent;
+        let g = game([[2, 2, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]);
+        let mut ui = Ui::new(Twenty48.view(&State { game: g }), SCREEN.0, SCREEN.1);
+        ui.render();
+        let ms = std::time::Duration::from_millis;
+        ui.key(KeyEvent::press(Key::Left), ms(0));
+        ui.key(KeyEvent { repeat: true, ..KeyEvent::press(Key::Left) }, ms(10));
+        ui.key(KeyEvent::press(Key::Up), ms(20));
+        assert_eq!(ui.output(), vec![Msg::Move(Dir::Left), Msg::Move(Dir::Up)], "a held arrow is one move");
+        ui.key(KeyEvent::press(Key::Escape), ms(30));
+        // Let go: up from the board to New game, at the right end of the row above.
+        ui.key(KeyEvent::press(Key::Up), ms(40));
+        ui.key(KeyEvent::press(Key::Enter), ms(50));
+        assert_eq!(ui.output(), vec![Msg::NewGame]);
     }
 
     /// Writes pictures of the game as PGM files where `TWENTY48_SCREENS` says, to look

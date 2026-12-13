@@ -1,7 +1,8 @@
 //! Snake, made for e-ink: it moves a cell at a time, slowly enough for the panel,
 //! and only the cells that change are updated, with the fast black-and-white
-//! waveform. Tap to the left or right of where it's going to turn. It goes off one
-//! edge and comes back on the other, so all it can run into is itself.
+//! waveform. Tap to the left or right of where the snake is going to turn, or with buttons
+//! press the arrow for the way to go. The snake goes off one edge and comes back on the other,
+//! so all the snake can run into is itself.
 
 use std::any::Any;
 use std::collections::VecDeque;
@@ -9,7 +10,7 @@ use std::time::Duration;
 
 use dwindle_ui::component::{Component, Phase, Update, component};
 use dwindle_ui::geom::{Point, Rect};
-use dwindle_ui::input::{Touch, TouchPhase};
+use dwindle_ui::input::{Key, KeyState, Touch, TouchPhase, buttons_only};
 use dwindle_ui::surface::Painter;
 use dwindle_ui::text::Span;
 use dwindle_ui::theme;
@@ -119,6 +120,13 @@ impl Game {
         });
     }
 
+    /// Turns `dir`, an arrow's way, if that's sideways.
+    fn turn(&mut self, dir: Dir) {
+        if dir.vertical() != self.dir.vertical() {
+            self.next = Some(dir);
+        }
+    }
+
     fn step(&mut self) -> Step {
         if let Some(next) = self.next.take() {
             self.dir = next;
@@ -183,11 +191,54 @@ impl Board {
     fn paint_food(p: &mut Painter, cell: Rect) {
         p.fill_rect(Rect::new(cell.x + 18, cell.y + 18, cell.w - 36, cell.h - 36), theme::INK);
     }
+
+    /// Starts the game, a new one if the last is over, or goes on with a paused one.
+    fn run(&self, play: &mut Play, cx: &mut EventCx<Msg>) {
+        let Some(game) = play.game.as_mut() else { return };
+        if play.dead {
+            *game = Game::new(game.cols, game.rows, clock::since_boot().as_nanos() as u64);
+            play.dead = false;
+        }
+        play.running = true;
+        play.started = true;
+        play.pauses = self.pauses;
+        if !play.armed {
+            play.armed = true;
+            cx.timer(game.tick());
+        }
+        cx.publish((self.on_running)(true));
+        cx.invalidate();
+    }
+
+    fn pause(&self, play: &mut Play, cx: &mut EventCx<Msg>) {
+        play.running = false;
+        cx.publish((self.on_running)(false));
+        cx.invalidate();
+    }
+}
+
+/// The way an arrow key goes.
+fn arrow(key: Key) -> Option<Dir> {
+    match key {
+        Key::Up => Some(Dir::Up),
+        Key::Down => Some(Dir::Down),
+        Key::Left => Some(Dir::Left),
+        Key::Right => Some(Dir::Right),
+        _ => None,
+    }
 }
 
 impl Widget<Msg> for Board {
     fn state(&self) -> Box<dyn Any + Send> {
         Box::new(Play::default())
+    }
+
+    fn focusable(&self) -> bool {
+        true
+    }
+
+    fn holds_arrows(&self) -> bool {
+        true
     }
 
     fn layout(&self, tree: &mut Tree, _: &mut LayoutCx, c: Constraints) -> Size {
@@ -205,6 +256,10 @@ impl Widget<Msg> for Board {
         let Some(game) = &play.game else { return };
         let size = tree.size;
         p.fill(theme::PAPER);
+        // Focus on the board, which isn't holding the arrows: Enter takes them again.
+        if cx.shows_focus(tree.id) && !cx.holds_arrows(tree.id) {
+            p.stroke_rounded(Rect::new(0, 0, size.w, size.h), theme::RADIUS, theme::FOCUS, theme::INK);
+        }
         let score = cx.fonts.layout(&[Span::new(format!("{}", game.score), theme::title())], None, Some(1));
         cx.fonts.draw(p, &score, Point::new(theme::SPACE_M, (HEADER - score.height()) / 2));
         let at = Board::origin(size, game);
@@ -214,10 +269,13 @@ impl Widget<Msg> for Board {
         }
         Board::paint_food(p, Board::cell_rect(size, game, game.food));
         if !play.running {
-            let message = match (play.dead, play.started) {
-                (true, _) => "Game over. Tap to play again.".to_owned(),
-                (false, true) => "Paused. Tap to resume.".to_owned(),
-                (false, false) => "Tap to start, then tap beside the snake to turn.".to_owned(),
+            let message = match (play.dead, play.started, buttons_only()) {
+                (true, _, false) => "Game over. Tap to play again.",
+                (false, true, false) => "Paused. Tap to resume.",
+                (false, false, false) => "Tap to start, then tap beside the snake to turn.",
+                (true, _, true) => "Game over. Press the middle button to play again.",
+                (false, true, true) => "Paused. Press the middle button to go on.",
+                (false, false, true) => "Press the middle button to start, then the arrows to turn.",
             };
             let text = cx.fonts.layout(&[Span::new(message, theme::body())], Some((size.w - 4 * theme::SPACE_L) as f32), Some(3));
             let (w, h) = (text.width() + 2 * theme::SPACE_L, text.height() + 2 * theme::SPACE_L);
@@ -243,19 +301,21 @@ impl Widget<Msg> for Board {
                     let origin = Board::origin(size, game);
                     game.turn_towards((at.x - origin.x) as f32 / CELL as f32, (at.y - origin.y) as f32 / CELL as f32);
                 } else {
-                    if play.dead {
-                        *game = Game::new(game.cols, game.rows, clock::since_boot().as_nanos() as u64);
-                        play.dead = false;
-                    }
-                    play.running = true;
-                    play.started = true;
-                    play.pauses = self.pauses;
-                    if !play.armed {
-                        play.armed = true;
-                        cx.timer(game.tick());
-                    }
-                    cx.publish((self.on_running)(true));
-                    cx.invalidate();
+                    self.run(play, cx);
+                }
+                Status::Handled
+            }
+            Event::Key(k) if k.state == KeyState::Pressed => {
+                match k.key {
+                    Key::Enter if play.running => self.pause(play, cx),
+                    Key::Enter => self.run(play, cx),
+                    // Back, letting go of the board.
+                    Key::Escape if play.running => self.pause(play, cx),
+                    key => match (arrow(key), play.game.as_mut()) {
+                        (Some(dir), Some(game)) if play.running => game.turn(dir),
+                        (Some(_), _) => {}
+                        (None, _) => return Status::Ignored,
+                    },
                 }
                 Status::Handled
             }
@@ -267,9 +327,7 @@ impl Widget<Msg> for Board {
                 }
                 if self.pauses != play.pauses {
                     play.pauses = self.pauses;
-                    play.running = false;
-                    cx.publish((self.on_running)(false));
-                    cx.invalidate();
+                    self.pause(play, cx);
                     return Status::Handled;
                 }
                 let Some(game) = play.game.as_mut() else { return Status::Ignored };
@@ -333,7 +391,7 @@ impl Component for Snake {
     }
 
     fn view(&self, state: &State) -> Element<Msg> {
-        Element::new(Board { pauses: state.pauses, on_running: Msg::Running })
+        Element::new(Board { pauses: state.pauses, on_running: Msg::Running }).autofocus()
     }
 }
 
@@ -380,6 +438,34 @@ mod tests {
         assert_eq!(g.dir, Dir::Down);
         g.turn_towards(1.0, 0.0);
         assert_eq!(g.next, Some(Dir::Left));
+    }
+
+    #[test]
+    fn an_arrow_only_ever_turns_it_sideways() {
+        let mut g = game();
+        g.turn(Dir::Left);
+        assert_eq!(g.next, None, "going right: left would be back into itself");
+        g.turn(Dir::Down);
+        g.step();
+        assert_eq!(g.dir, Dir::Down);
+        g.turn(Dir::Up);
+        assert_eq!(g.next, None);
+    }
+
+    #[test]
+    fn the_middle_starts_and_pauses_and_back_pauses_too() {
+        use dwindle_ui::input::KeyEvent;
+        use dwindle_ui::runtime::Ui;
+        let ms = Duration::from_millis;
+        let mut ui = Ui::new(Snake.view(&State::default()), 600, 800);
+        ui.render();
+        let running = |ui: &mut Ui<Msg>| ui.output().into_iter().map(|Msg::Running(r)| r).collect::<Vec<_>>();
+        ui.key(KeyEvent::press(Key::Enter), ms(0));
+        ui.key(KeyEvent::press(Key::Enter), ms(10));
+        ui.key(KeyEvent::press(Key::Enter), ms(20));
+        ui.key(KeyEvent::press(Key::Escape), ms(30));
+        assert_eq!(running(&mut ui), [true, false, true, false]);
+        assert!(!ui.key(KeyEvent::press(Key::Escape), ms(40)), "let go: Back is the system's");
     }
 
     #[test]

@@ -96,6 +96,9 @@ pub enum Event {
     Deselect,
     /// The clipboard's text, which it asked to paste.
     Paste(String),
+    /// Enter was held on the focused widget inside, as long as a long press: see
+    /// [`crate::widgets::context_menu`].
+    Hold,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,6 +176,15 @@ pub trait Widget<M: 'static>: Send + 'static {
 
     /// Whether it can take focus.
     fn focusable(&self) -> bool {
+        false
+    }
+
+    /// Whether, focused, the widget can hold the arrows, as a game's board does for its moves or
+    /// its cursor. Focus that the arrows bring passes such a widget by until Enter, and then the
+    /// widget gets the arrows and Enter until Back, which the widget gets too, lets go. Focus that comes
+    /// otherwise, with a tap or [`Element::autofocus`], holds the arrows at once. While the
+    /// arrows are held, [`PaintCx::holds_arrows`] says so.
+    fn holds_arrows(&self) -> bool {
         false
     }
 
@@ -254,6 +266,8 @@ pub struct Tree {
     pub offset: Point,
     pub size: Size,
     pub focusable: bool,
+    /// See [`Widget::holds_arrows`].
+    pub holds_arrows: bool,
     /// The node is the screen's way back: see [`Widget::back`].
     pub back: bool,
     pub purpose: Option<Purpose>,
@@ -274,6 +288,7 @@ impl Tree {
             offset: Point::default(),
             size: Size::default(),
             focusable: e.widget.focusable(),
+            holds_arrows: e.widget.holds_arrows(),
             back: e.widget.back(),
             purpose: e.widget.purpose(),
             modal: e.widget.modal(),
@@ -292,6 +307,7 @@ impl Tree {
             return;
         }
         self.focusable = e.widget.focusable();
+        self.holds_arrows = e.widget.holds_arrows();
         self.back = e.widget.back();
         self.purpose = e.widget.purpose();
         self.modal = e.widget.modal();
@@ -465,6 +481,9 @@ pub struct PaintCx<'a> {
     pub focus: Option<NodeId>,
     /// Focus moved by keyboard, so it shows (like CSS's `:focus-visible`).
     pub focus_visible: bool,
+    /// The focused widget holds the arrows, and keys drive the widget: see
+    /// [`Widget::holds_arrows`].
+    pub holding: bool,
     /// Areas marked while painting, in the frame's coordinates.
     pub(crate) marks: Vec<(Rect, crate::compositor::Kind)>,
 }
@@ -484,6 +503,12 @@ impl PaintCx<'_> {
 
     pub fn has_focus(&self, id: NodeId) -> bool {
         self.focus == Some(id)
+    }
+
+    /// Whether `id` is focused and holds the arrows, where keys drive the widget: a board shows
+    /// its cursor then. Before a key, on a touchscreen, the board doesn't.
+    pub fn holds_arrows(&self, id: NodeId) -> bool {
+        self.holding && self.focus == Some(id)
     }
 }
 

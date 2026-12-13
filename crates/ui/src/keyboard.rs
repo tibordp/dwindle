@@ -7,7 +7,7 @@
 //! double tap locks it. For a terminal there's a row more, with Esc, Tab,
 //! the arrows, and Ctrl and Alt, which go with the next key as Shift does.
 //!
-//! Without touch, as with a 5-way, the arrows highlight a key and Enter presses the key
+//! Without touch, with arrow buttons, the arrows highlight a key and Enter presses the key
 //! highlighted, as a tap would; PageUp is Backspace and PageDown is the space bar. The
 //! highlight shows from the first arrow and goes at a touch.
 
@@ -246,7 +246,10 @@ impl State {
     /// fewest presses from any key. Returns the rectangles to repaint.
     fn move_highlight(&mut self, dir: Direction, bounds: Rect) -> Vec<Rect> {
         let to = match self.highlight {
-            Some(i) => navigate::nearest(self.keys[i].0, dir, &self.real_keys()).unwrap_or(i),
+            Some(i) => {
+                let keys = self.real_keys();
+                navigate::nearest(self.keys[i].0, dir, &keys).or_else(|| navigate::round(self.keys[i].0, dir, &keys)).unwrap_or(i)
+            }
             None => match self.nearest_to(Point::new(bounds.w / 2, bounds.h / 2)) {
                 Some(i) => i,
                 None => return Vec::new(),
@@ -627,7 +630,7 @@ mod tests {
         ui.key(KeyEvent::press(Key::Left), ms(20));
         ui.key(KeyEvent::press(Key::Enter), ms(30));
         assert_eq!(typed(&mut ui), left.to_string());
-        // Held, the 5-way's middle repeats the key.
+        // Held, the middle button repeats the key.
         ui.key(KeyEvent { repeat: true, ..KeyEvent::press(Key::Enter) }, ms(40));
         assert_eq!(typed(&mut ui), left.to_string());
     }
