@@ -1,0 +1,624 @@
+setns() for the mount and UTS namespaces, with /proc/PID/ns: dwindle's chroots join a running
+one's namespaces through them.
+
+2.6.31 has neither the syscall nor the directory. From 3.0: "ns: Introduce the setns syscall",
+"ns: proc files for namespace naming policy" and "ns proc: Add support for the uts namespace";
+and the mount namespace's operations as wario's mntns-setns.patch has them, from 3.8. Only
+the mount and UTS namespaces, which dwindle uses, get entries; base.c's proc helpers become
+shared with namespaces.c, as in 3.0. setns is 375, as on later kernels.
+
+diff --git a/arch/arm/include/asm/unistd.h b/arch/arm/include/asm/unistd.h
+index b243ed1..a7119a0 100644
+--- a/arch/arm/include/asm/unistd.h
++++ b/arch/arm/include/asm/unistd.h
+@@ -391,6 +391,7 @@
+ #define __NR_pwritev			(__NR_SYSCALL_BASE+362)
+ #define __NR_rt_tgsigqueueinfo		(__NR_SYSCALL_BASE+363)
+ #define __NR_perf_counter_open		(__NR_SYSCALL_BASE+364)
++#define __NR_setns			(__NR_SYSCALL_BASE+375)
+ #define __NR_getrandom			(__NR_SYSCALL_BASE+384)
+ 
+ /*
+diff --git a/arch/arm/kernel/calls.S b/arch/arm/kernel/calls.S
+index b70a06a..9e16ad5 100644
+--- a/arch/arm/kernel/calls.S
++++ b/arch/arm/kernel/calls.S
+@@ -385,7 +385,7 @@
+ 		CALL(sys_ni_syscall)		/* clock_adjtime */
+ 		CALL(sys_ni_syscall)		/* syncfs */
+ 		CALL(sys_ni_syscall)		/* sendmmsg */
+-/* 375 */	CALL(sys_ni_syscall)		/* setns */
++/* 375 */	CALL(sys_setns)
+ 		CALL(sys_ni_syscall)		/* process_vm_readv */
+ 		CALL(sys_ni_syscall)		/* process_vm_writev */
+ 		CALL(sys_ni_syscall)		/* kcmp */
+diff --git a/fs/namespace.c b/fs/namespace.c
+index 2a27e33..cc3ab48 100644
+--- a/fs/namespace.c
++++ b/fs/namespace.c
+@@ -29,6 +29,7 @@
+ #include <linux/log2.h>
+ #include <linux/idr.h>
+ #include <linux/fs_struct.h>
++#include <linux/proc_fs.h>
+ #include <asm/uaccess.h>
+ #include <asm/unistd.h>
+ #include "pnode.h"
+@@ -2313,3 +2314,69 @@ void put_mnt_ns(struct mnt_namespace *ns)
+ 	kfree(ns);
+ }
+ EXPORT_SYMBOL(put_mnt_ns);
++
++/*
++ * setns() for the mount namespace, from 3.8's 8823c079 ("vfs: Add setns support for the mount
++ * namespace"), as wario's mntns-setns.patch has it: there's no user namespace to check
++ * against, and the root is a vfsmount.
++ */
++static void *mntns_get(struct task_struct *task)
++{
++	struct mnt_namespace *ns = NULL;
++	struct nsproxy *nsproxy;
++
++	rcu_read_lock();
++	nsproxy = task_nsproxy(task);
++	if (nsproxy) {
++		ns = nsproxy->mnt_ns;
++		get_mnt_ns(ns);
++	}
++	rcu_read_unlock();
++
++	return ns;
++}
++
++static void mntns_put(void *ns)
++{
++	put_mnt_ns(ns);
++}
++
++static int mntns_install(struct nsproxy *nsproxy, void *ns)
++{
++	struct fs_struct *fs = current->fs;
++	struct mnt_namespace *mnt_ns = ns;
++	struct path root;
++
++	if (!capable(CAP_SYS_ADMIN) || !capable(CAP_SYS_CHROOT))
++		return -EPERM;
++
++	/* Threads sharing a root and working directory would be split between namespaces. */
++	if (fs->users != 1)
++		return -EINVAL;
++
++	get_mnt_ns(mnt_ns);
++	put_mnt_ns(nsproxy->mnt_ns);
++	nsproxy->mnt_ns = mnt_ns;
++
++	/* Find the root */
++	root.mnt = mnt_ns->root;
++	root.dentry = mnt_ns->root->mnt_root;
++	path_get(&root);
++	while (d_mountpoint(root.dentry) && follow_down(&root))
++		;
++
++	/* Update the pwd and root */
++	set_fs_pwd(fs, &root);
++	set_fs_root(fs, &root);
++
++	path_put(&root);
++	return 0;
++}
++
++const struct proc_ns_operations mntns_operations = {
++	.name		= "mnt",
++	.type		= CLONE_NEWNS,
++	.get		= mntns_get,
++	.put		= mntns_put,
++	.install	= mntns_install,
++};
+diff --git a/fs/proc/Makefile b/fs/proc/Makefile
+index 11a7b5c..7ae8e03 100644
+--- a/fs/proc/Makefile
++++ b/fs/proc/Makefile
+@@ -18,6 +18,7 @@ proc-y	+= meminfo.o
+ proc-y	+= stat.o
+ proc-y	+= uptime.o
+ proc-y	+= version.o
++proc-y	+= namespaces.o
+ proc-y	+= softirqs.o
+ proc-$(CONFIG_PROC_SYSCTL)	+= proc_sysctl.o
+ proc-$(CONFIG_NET)		+= proc_net.o
+diff --git a/fs/proc/base.c b/fs/proc/base.c
+index 6f742f6..1e68872 100644
+--- a/fs/proc/base.c
++++ b/fs/proc/base.c
+@@ -562,7 +562,7 @@ static int proc_fd_access_allowed(struct inode *inode)
+ 	return allowed;
+ }
+ 
+-static int proc_setattr(struct dentry *dentry, struct iattr *attr)
++int proc_setattr(struct dentry *dentry, struct iattr *attr)
+ {
+ 	int error;
+ 	struct inode *inode = dentry->d_inode;
+@@ -1410,7 +1410,7 @@ static int task_dumpable(struct task_struct *task)
+ }
+ 
+ 
+-static struct inode *proc_pid_make_inode(struct super_block * sb, struct task_struct *task)
++struct inode *proc_pid_make_inode(struct super_block * sb, struct task_struct *task)
+ {
+ 	struct inode * inode;
+ 	struct proc_inode *ei;
+@@ -1451,7 +1451,7 @@ out_unlock:
+ 	return NULL;
+ }
+ 
+-static int pid_getattr(struct vfsmount *mnt, struct dentry *dentry, struct kstat *stat)
++int pid_getattr(struct vfsmount *mnt, struct dentry *dentry, struct kstat *stat)
+ {
+ 	struct inode *inode = dentry->d_inode;
+ 	struct task_struct *task;
+@@ -1492,7 +1492,7 @@ static int pid_getattr(struct vfsmount *mnt, struct dentry *dentry, struct kstat
+  * made this apply to all per process world readable and executable
+  * directories.
+  */
+-static int pid_revalidate(struct dentry *dentry, struct nameidata *nd)
++int pid_revalidate(struct dentry *dentry, struct nameidata *nd)
+ {
+ 	struct inode *inode = dentry->d_inode;
+ 	struct task_struct *task = get_proc_task(inode);
+@@ -1528,7 +1528,7 @@ static int pid_delete_dentry(struct dentry * dentry)
+ 	return !proc_pid(dentry->d_inode)->tasks[PIDTYPE_PID].first;
+ }
+ 
+-static const struct dentry_operations pid_dentry_operations =
++const struct dentry_operations pid_dentry_operations =
+ {
+ 	.d_revalidate	= pid_revalidate,
+ 	.d_delete	= pid_delete_dentry,
+@@ -1536,8 +1536,6 @@ static const struct dentry_operations pid_dentry_operations =
+ 
+ /* Lookups */
+ 
+-typedef struct dentry *instantiate_t(struct inode *, struct dentry *,
+-				struct task_struct *, const void *);
+ 
+ /*
+  * Fill a directory entry.
+@@ -1551,7 +1549,7 @@ typedef struct dentry *instantiate_t(struct inode *, struct dentry *,
+  * reported by readdir in sync with the inode numbers reported
+  * by stat.
+  */
+-static int proc_fill_cache(struct file *filp, void *dirent, filldir_t filldir,
++int proc_fill_cache(struct file *filp, void *dirent, filldir_t filldir,
+ 	char *name, int len,
+ 	instantiate_t instantiate, struct task_struct *task, const void *ptr)
+ {
+@@ -2476,6 +2474,7 @@ static const struct pid_entry tgid_base_stuff[] = {
+ 	DIR("task",       S_IRUGO|S_IXUGO, proc_task_inode_operations, proc_task_operations),
+ 	DIR("fd",         S_IRUSR|S_IXUSR, proc_fd_inode_operations, proc_fd_operations),
+ 	DIR("fdinfo",     S_IRUSR|S_IXUSR, proc_fdinfo_inode_operations, proc_fdinfo_operations),
++	DIR("ns",	  S_IRUSR|S_IXUGO, proc_ns_dir_inode_operations, proc_ns_dir_operations),
+ #ifdef CONFIG_NET
+ 	DIR("net",        S_IRUGO|S_IXUGO, proc_net_inode_operations, proc_net_operations),
+ #endif
+@@ -2818,6 +2817,7 @@ out_no_task:
+ static const struct pid_entry tid_base_stuff[] = {
+ 	DIR("fd",        S_IRUSR|S_IXUSR, proc_fd_inode_operations, proc_fd_operations),
+ 	DIR("fdinfo",    S_IRUSR|S_IXUSR, proc_fdinfo_inode_operations, proc_fd_operations),
++	DIR("ns",	 S_IRUSR|S_IXUGO, proc_ns_dir_inode_operations, proc_ns_dir_operations),
+ 	REG("environ",   S_IRUSR, proc_environ_operations),
+ 	INF("auxv",      S_IRUSR, proc_pid_auxv),
+ 	ONE("status",    S_IRUGO, proc_pid_status),
+diff --git a/fs/proc/inode.c b/fs/proc/inode.c
+index d78ade3..db219fc 100644
+--- a/fs/proc/inode.c
++++ b/fs/proc/inode.c
+@@ -62,6 +62,8 @@ static void proc_delete_inode(struct inode *inode)
+ 		de_put(de);
+ 	if (PROC_I(inode)->sysctl)
+ 		sysctl_head_put(PROC_I(inode)->sysctl);
++	if (PROC_I(inode)->ns_ops && PROC_I(inode)->ns_ops->put)
++		PROC_I(inode)->ns_ops->put(PROC_I(inode)->ns);
+ 	clear_inode(inode);
+ }
+ 
+@@ -83,6 +85,8 @@ static struct inode *proc_alloc_inode(struct super_block *sb)
+ 	ei->pde = NULL;
+ 	ei->sysctl = NULL;
+ 	ei->sysctl_entry = NULL;
++	ei->ns = NULL;
++	ei->ns_ops = NULL;
+ 	inode = &ei->vfs_inode;
+ 	inode->i_mtime = inode->i_atime = inode->i_ctime = CURRENT_TIME;
+ 	return inode;
+diff --git a/fs/proc/internal.h b/fs/proc/internal.h
+index 753ca37..0c36158 100644
+--- a/fs/proc/internal.h
++++ b/fs/proc/internal.h
+@@ -96,6 +96,20 @@ void pde_users_dec(struct proc_dir_entry *pde);
+ extern spinlock_t proc_subdir_lock;
+ 
+ struct dentry *proc_pid_lookup(struct inode *dir, struct dentry * dentry, struct nameidata *);
++
++/* base.c's, for namespaces.c, as in 3.0. */
++extern const struct dentry_operations pid_dentry_operations;
++extern int pid_getattr(struct vfsmount *, struct dentry *, struct kstat *);
++extern int proc_setattr(struct dentry *, struct iattr *);
++extern struct inode *proc_pid_make_inode(struct super_block *, struct task_struct *);
++extern int pid_revalidate(struct dentry *dentry, struct nameidata *nd);
++typedef struct dentry *instantiate_t(struct inode *, struct dentry *,
++				struct task_struct *, const void *);
++extern int proc_fill_cache(struct file *filp, void *dirent, filldir_t filldir,
++	char *name, int len, instantiate_t instantiate, struct task_struct *task,
++	const void *ptr);
++extern const struct file_operations proc_ns_dir_operations;
++extern const struct inode_operations proc_ns_dir_inode_operations;
+ int proc_pid_readdir(struct file * filp, void * dirent, filldir_t filldir);
+ unsigned long task_vsize(struct mm_struct *);
+ int task_statm(struct mm_struct *, int *, int *, int *, int *);
+diff --git a/include/linux/proc_fs.h b/include/linux/proc_fs.h
+index e6e77d3..d116fba 100644
+--- a/include/linux/proc_fs.h
++++ b/include/linux/proc_fs.h
+@@ -240,6 +240,18 @@ static inline void kclist_add(struct kcore_list *new, void *addr, size_t size)
+ extern void kclist_add(struct kcore_list *, void *, size_t);
+ #endif
+ 
++/* For setns(): a namespace /proc/PID/ns has an entry for. */
++struct proc_ns_operations {
++	const char *name;
++	int type;
++	void *(*get)(struct task_struct *task);
++	void (*put)(void *ns);
++	int (*install)(struct nsproxy *nsproxy, void *ns);
++};
++extern const struct proc_ns_operations utsns_operations;
++extern const struct proc_ns_operations mntns_operations;
++extern struct file *proc_ns_fget(int fd);
++
+ union proc_op {
+ 	int (*proc_get_link)(struct inode *, struct path *);
+ 	int (*proc_read)(struct task_struct *task, char *page);
+@@ -258,6 +270,8 @@ struct proc_inode {
+ 	struct proc_dir_entry *pde;
+ 	struct ctl_table_header *sysctl;
+ 	struct ctl_table *sysctl_entry;
++	void *ns;
++	const struct proc_ns_operations *ns_ops;
+ 	struct inode vfs_inode;
+ };
+ 
+diff --git a/include/linux/syscalls.h b/include/linux/syscalls.h
+index 5d7fe47..0b93e42 100644
+--- a/include/linux/syscalls.h
++++ b/include/linux/syscalls.h
+@@ -844,6 +844,7 @@ asmlinkage long sys_readlinkat(int dfd, const char __user *path, char __user *bu
+ asmlinkage long sys_utimensat(int dfd, char __user *filename,
+ 				struct timespec __user *utimes, int flags);
+ asmlinkage long sys_unshare(unsigned long unshare_flags);
++asmlinkage long sys_setns(int fd, int nstype);
+ 
+ asmlinkage long sys_splice(int fd_in, loff_t __user *off_in,
+ 			   int fd_out, loff_t __user *off_out,
+diff --git a/kernel/nsproxy.c b/kernel/nsproxy.c
+index 09b4ff9..0ca11a2 100644
+--- a/kernel/nsproxy.c
++++ b/kernel/nsproxy.c
+@@ -21,6 +21,9 @@
+ #include <linux/pid_namespace.h>
+ #include <net/net_namespace.h>
+ #include <linux/ipc_namespace.h>
++#include <linux/proc_fs.h>
++#include <linux/file.h>
++#include <linux/syscalls.h>
+ 
+ static struct kmem_cache *nsproxy_cachep;
+ 
+@@ -221,6 +224,49 @@ void exit_task_namespaces(struct task_struct *p)
+ 	switch_task_namespaces(p, NULL);
+ }
+ 
++/*
++ * setns(), from 3.0's "ns: Introduce the setns syscall", for the namespaces
++ * /proc/PID/ns has: the mount namespace and the UTS one.
++ */
++SYSCALL_DEFINE2(setns, int, fd, int, nstype)
++{
++	const struct proc_ns_operations *ops;
++	struct task_struct *tsk = current;
++	struct nsproxy *new_nsproxy;
++	struct proc_inode *ei;
++	struct file *file;
++	int err;
++
++	if (!capable(CAP_SYS_ADMIN))
++		return -EPERM;
++
++	file = proc_ns_fget(fd);
++	if (IS_ERR(file))
++		return PTR_ERR(file);
++
++	err = -EINVAL;
++	ei = PROC_I(file->f_dentry->d_inode);
++	ops = ei->ns_ops;
++	if (nstype && (ops->type != nstype))
++		goto out;
++
++	new_nsproxy = create_new_namespaces(0, tsk, tsk->fs);
++	if (IS_ERR(new_nsproxy)) {
++		err = PTR_ERR(new_nsproxy);
++		goto out;
++	}
++
++	err = ops->install(new_nsproxy, ei->ns);
++	if (err) {
++		free_nsproxy(new_nsproxy);
++		goto out;
++	}
++	switch_task_namespaces(tsk, new_nsproxy);
++out:
++	fput(file);
++	return err;
++}
++
+ static int __init nsproxy_cache_init(void)
+ {
+ 	nsproxy_cachep = KMEM_CACHE(nsproxy, SLAB_PANIC);
+diff --git a/kernel/utsname.c b/kernel/utsname.c
+index 8a82b4b..35ad60f 100644
+--- a/kernel/utsname.c
++++ b/kernel/utsname.c
+@@ -14,6 +14,7 @@
+ #include <linux/utsname.h>
+ #include <linux/err.h>
+ #include <linux/slab.h>
++#include <linux/proc_fs.h>
+ 
+ static struct uts_namespace *create_uts_ns(void)
+ {
+@@ -73,3 +74,41 @@ void free_uts_ns(struct kref *kref)
+ 	ns = container_of(kref, struct uts_namespace, kref);
+ 	kfree(ns);
+ }
++
++/* For setns(), from 3.0's "ns proc: Add support for the uts namespace". */
++static void *utsns_get(struct task_struct *task)
++{
++	struct uts_namespace *ns = NULL;
++	struct nsproxy *nsproxy;
++
++	rcu_read_lock();
++	nsproxy = task_nsproxy(task);
++	if (nsproxy) {
++		ns = nsproxy->uts_ns;
++		get_uts_ns(ns);
++	}
++	rcu_read_unlock();
++
++	return ns;
++}
++
++static void utsns_put(void *ns)
++{
++	put_uts_ns(ns);
++}
++
++static int utsns_install(struct nsproxy *nsproxy, void *ns)
++{
++	get_uts_ns(ns);
++	put_uts_ns(nsproxy->uts_ns);
++	nsproxy->uts_ns = ns;
++	return 0;
++}
++
++const struct proc_ns_operations utsns_operations = {
++	.name		= "uts",
++	.type		= CLONE_NEWUTS,
++	.get		= utsns_get,
++	.put		= utsns_put,
++	.install	= utsns_install,
++};
+diff --git a/fs/proc/namespaces.c b/fs/proc/namespaces.c
+new file mode 100644
+index 0000000..8fdd892
+--- /dev/null
++++ b/fs/proc/namespaces.c
+@@ -0,0 +1,198 @@
++#include <linux/proc_fs.h>
++#include <linux/nsproxy.h>
++#include <linux/sched.h>
++#include <linux/ptrace.h>
++#include <linux/fs_struct.h>
++#include <linux/mount.h>
++#include <linux/path.h>
++#include <linux/namei.h>
++#include <linux/file.h>
++#include <linux/utsname.h>
++#include <linux/mnt_namespace.h>
++#include "internal.h"
++
++/*
++ * /proc/PID/ns, from 3.0's "ns: proc files for namespace naming policy", with the
++ * namespaces setns() can join here: the mount namespace and the UTS one.
++ */
++
++
++static const struct proc_ns_operations *ns_entries[] = {
++	&mntns_operations,
++#ifdef CONFIG_UTS_NS
++	&utsns_operations,
++#endif
++};
++
++static const struct file_operations ns_file_operations = {
++	.llseek		= no_llseek,
++};
++
++static struct dentry *proc_ns_instantiate(struct inode *dir,
++	struct dentry *dentry, struct task_struct *task, const void *ptr)
++{
++	const struct proc_ns_operations *ns_ops = ptr;
++	struct inode *inode;
++	struct proc_inode *ei;
++	struct dentry *error = ERR_PTR(-ENOENT);
++	void *ns;
++
++	inode = proc_pid_make_inode(dir->i_sb, task);
++	if (!inode)
++		goto out;
++
++	ns = ns_ops->get(task);
++	if (!ns)
++		goto out_iput;
++
++	ei = PROC_I(inode);
++	inode->i_mode = S_IFREG|S_IRUSR;
++	inode->i_fop  = &ns_file_operations;
++	ei->ns_ops    = ns_ops;
++	ei->ns	      = ns;
++
++	dentry->d_op = &pid_dentry_operations;
++	d_add(dentry, inode);
++	/* Close the race of the process dying before we return the dentry */
++	if (pid_revalidate(dentry, NULL))
++		error = NULL;
++out:
++	return error;
++out_iput:
++	iput(inode);
++	goto out;
++}
++
++static int proc_ns_fill_cache(struct file *filp, void *dirent,
++	filldir_t filldir, struct task_struct *task,
++	const struct proc_ns_operations *ops)
++{
++	return proc_fill_cache(filp, dirent, filldir,
++				(char *)ops->name, strlen(ops->name),
++				proc_ns_instantiate, task, ops);
++}
++
++static int proc_ns_dir_readdir(struct file *filp, void *dirent,
++				filldir_t filldir)
++{
++	int i;
++	struct dentry *dentry = filp->f_path.dentry;
++	struct inode *inode = dentry->d_inode;
++	struct task_struct *task = get_proc_task(inode);
++	const struct proc_ns_operations **entry, **last;
++	ino_t ino;
++	int ret;
++
++	ret = -ENOENT;
++	if (!task)
++		goto out_no_task;
++
++	ret = -EPERM;
++	if (!ptrace_may_access(task, PTRACE_MODE_READ))
++		goto out;
++
++	ret = 0;
++	i = filp->f_pos;
++	switch (i) {
++	case 0:
++		ino = inode->i_ino;
++		if (filldir(dirent, ".", 1, i, ino, DT_DIR) < 0)
++			goto out;
++		i++;
++		filp->f_pos++;
++		/* fall through */
++	case 1:
++		ino = parent_ino(dentry);
++		if (filldir(dirent, "..", 2, i, ino, DT_DIR) < 0)
++			goto out;
++		i++;
++		filp->f_pos++;
++		/* fall through */
++	default:
++		i -= 2;
++		if (i >= ARRAY_SIZE(ns_entries)) {
++			ret = 1;
++			goto out;
++		}
++		entry = ns_entries + i;
++		last = &ns_entries[ARRAY_SIZE(ns_entries) - 1];
++		while (entry <= last) {
++			if (proc_ns_fill_cache(filp, dirent, filldir,
++						task, *entry) < 0)
++				goto out;
++			filp->f_pos++;
++			entry++;
++		}
++	}
++
++	ret = 1;
++out:
++	put_task_struct(task);
++out_no_task:
++	return ret;
++}
++
++const struct file_operations proc_ns_dir_operations = {
++	.read		= generic_read_dir,
++	.readdir	= proc_ns_dir_readdir,
++};
++
++static struct dentry *proc_ns_dir_lookup(struct inode *dir,
++				struct dentry *dentry, struct nameidata *nd)
++{
++	struct dentry *error;
++	struct task_struct *task = get_proc_task(dir);
++	const struct proc_ns_operations **entry, **last;
++	unsigned int len = dentry->d_name.len;
++
++	error = ERR_PTR(-ENOENT);
++
++	if (!task)
++		goto out_no_task;
++
++	error = ERR_PTR(-EPERM);
++	if (!ptrace_may_access(task, PTRACE_MODE_READ))
++		goto out;
++
++	last = &ns_entries[ARRAY_SIZE(ns_entries) - 1];
++	for (entry = ns_entries; entry <= last; entry++) {
++		if (strlen((*entry)->name) != len)
++			continue;
++		if (!memcmp(dentry->d_name.name, (*entry)->name, len))
++			break;
++	}
++	error = ERR_PTR(-ENOENT);
++	if (entry > last)
++		goto out;
++
++	error = proc_ns_instantiate(dir, dentry, task, *entry);
++out:
++	put_task_struct(task);
++out_no_task:
++	return error;
++}
++
++const struct inode_operations proc_ns_dir_inode_operations = {
++	.lookup		= proc_ns_dir_lookup,
++	.getattr	= pid_getattr,
++	.setattr	= proc_setattr,
++};
++
++struct file *proc_ns_fget(int fd)
++{
++	struct file *file;
++
++	file = fget(fd);
++	if (!file)
++		return ERR_PTR(-EBADF);
++
++	if (file->f_op != &ns_file_operations)
++		goto out_invalid;
++
++	return file;
++
++out_invalid:
++	fput(file);
++	return ERR_PTR(-EINVAL);
++}
++

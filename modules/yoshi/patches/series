@@ -10,3 +10,11 @@
 0008-no-tcpreset.patch
 0009-power-button-key.patch
 0010-ar6003-all-multicast.patch
+0011-fat-fallocate-no-hide-stale.patch
+0012-setns.patch
+0013-uts-release.patch
+0014-prlimit64.patch
+0015-recvmmsg.patch
+0016-boottime.patch
+0017-wakeup-count.patch
+0018-sysfs-no-remount.patch

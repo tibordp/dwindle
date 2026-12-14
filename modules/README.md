@@ -505,6 +505,27 @@ the `noop_llseek` 2.6.37 added, in the module's source for older kernels. The pa
   let through IPv6's all-nodes and solicited-node groups, so there were no router
   advertisements and no answers to neighbour solicitations. The driver asks the firmware for
   all multicast instead, as it did only for `IFF_ALLMULTI` or more than seven groups.
+- `0011-fat-fallocate-no-hide-stale`, `0013-uts-release`: wario's patches of the same names, for
+  2.6.31, where `fallocate` is an inode operation, and where the `sysctl` syscall can write a
+  kernel release too, so it's refused there the same way.
+- `0012-setns`: `setns()`, syscall 375, and `/proc/PID/ns` with `mnt` and `uts`, neither of
+  which 2.6.31 has: 3.0's syscall and directory, with the mount namespace's operations as
+  wario's `mntns-setns` has them. Chroots join a running one's namespaces through them.
+- `0014-prlimit64`, `0015-recvmmsg`: syscalls 369 and 365, from 2.6.36 and 2.6.33, as 3.0 has
+  them. `recvmmsg` runs the security hook on every message, as 2.6.31 has no `recvmsg` without
+  it.
+- `0016-boottime`: `CLOCK_BOOTTIME`, from 2.6.39, for `clock_gettime`, `clock_nanosleep`, POSIX
+  timers and timerfd. ARM has no persistent clock here, so the kernel never counted the time
+  suspended (Lab126's count in `/proc/uptime`'s last field is their RTC driver's): the RTC
+  class's resume tells timekeeping, as 3.0.35's does, where it set the time of day before. So
+  `/proc/uptime`'s first field counts the time suspended too.
+- `0017-wakeup-count`: `/sys/power/wakeup_count`, 2.6.36's, without events that last a while.
+  Lab126's drivers report no wakeup events, in 3.0 as here, so the power button and the PMIC
+  RTC's alarm, `rtc1`, which dwindle wakes by, report them here: one that comes as the Kindle 4
+  goes to sleep stops the sleep.
+- `0018-sysfs-no-remount`: 2.6.31's sysfs remounted its one superblock with each new mount's
+  flags, so a chroot's read-only `/sys` made every `/sys` read-only, dwindle's included, and the
+  next suspend failed. As in 3.0, a new mount leaves the superblock as it is.
 
 Amazon's kernel for the Kindle 4 was built with kexec and `/proc/atags`, so it needs no
 `dwindle_kexec`: dwindle loads our kernel with `kexec_load`, with the ATAGs from `/proc/atags`

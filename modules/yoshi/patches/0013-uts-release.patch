@@ -1,0 +1,44 @@
+A UTS namespace's own kernel release: /proc/sys/kernel/osrelease is writable in any UTS
+namespace but the kernel's own.
+
+wario's uts-release.patch, for 2.6.31, which also has the sysctl syscall's way in to guard.
+For a chroot to report another release to software that checks it: Debian's libc6 package
+refuses to install on anything before 3.2, though its glibc runs.
+
+diff --git a/kernel/utsname_sysctl.c b/kernel/utsname_sysctl.c
+index 92359cc..ec01305 100644
+--- a/kernel/utsname_sysctl.c
++++ b/kernel/utsname_sysctl.c
+@@ -47,6 +47,11 @@ static int proc_do_uts_string(ctl_table *table, int write, struct file *filp,
+ {
+ 	struct ctl_table uts_table;
+ 	int r;
++	/* dwindle: any UTS namespace but the kernel's own may claim another release, for
++	 * software that checks it, as Debian's glibc package does. */
++	if (write && table->data == init_uts_ns.name.release &&
++	    current->nsproxy->uts_ns == &init_uts_ns)
++		return -EPERM;
+ 	memcpy(&uts_table, table, sizeof(uts_table));
+ 	uts_table.data = get_uts(table, write);
+ 	r = proc_dostring(&uts_table,write,filp,buffer,lenp, ppos);
+@@ -67,6 +72,11 @@ static int sysctl_uts_string(ctl_table *table,
+ 	struct ctl_table uts_table;
+ 	int r, write;
+ 	write = newval && newlen;
++	/* dwindle: any UTS namespace but the kernel's own may claim another release, for
++	 * software that checks it, as Debian's glibc package does. */
++	if (write && table->data == init_uts_ns.name.release &&
++	    current->nsproxy->uts_ns == &init_uts_ns)
++		return -EPERM;
+ 	memcpy(&uts_table, table, sizeof(uts_table));
+ 	uts_table.data = get_uts(table, write);
+ 	r = sysctl_string(&uts_table, oldval, oldlenp, newval, newlen);
+@@ -92,7 +102,7 @@ static struct ctl_table uts_kern_table[] = {
+ 		.procname	= "osrelease",
+ 		.data		= init_uts_ns.name.release,
+ 		.maxlen		= sizeof(init_uts_ns.name.release),
+-		.mode		= 0444,
++		.mode		= 0644,
+ 		.proc_handler	= proc_do_uts_string,
+ 		.strategy	= sysctl_uts_string,
+ 	},

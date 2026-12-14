@@ -280,8 +280,8 @@ pub(super) fn suspend(wake_after: Option<Duration>) -> io::Result<bool> {
 
     // The wakeup_count handshake: if a wakeup event arrives between this
     // read and the suspend, writing the count back fails and we stay up
-    // instead of sleeping through it. Before 2.6.37 the kernel has no count, and a wakeup
-    // event in between is slept through until the next one.
+    // instead of sleeping through it. Amazon's 2.6.31 has no count, which came in 2.6.36, and
+    // there a wakeup event in between is slept through until the next one.
     let count = match fs::exists(WAKEUP_COUNT)? {
         true => Some(wakeup_count()?),
         false => None,

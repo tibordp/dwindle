@@ -10,7 +10,7 @@
 //! freezes the cgroup and kills its processes.
 //!
 //! This needs cgroups and `setns` for mount namespaces, which our kernels have and Amazon's
-//! 3.0 doesn't: see `modules/README.md`. The Kindle basic 10th generation's kernel has no
+//! don't: see `modules/README.md`. The Kindle basic 10th generation's kernel has no
 //! cgroup controllers dwindle uses, so there the cgroups are a hierarchy with none, which says
 //! which processes are a chroot's and no more. The setting up in the new process is
 //! [`helper`]'s.

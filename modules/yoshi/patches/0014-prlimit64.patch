@@ -1,0 +1,337 @@
+prlimit64(), as number 369: limits of another process, and limits of 64 bits on 32-bit
+machines.
+
+From 2.6.36's "rlimits: implement prlimit64 syscall", with setrlimit going through the same
+do_prlimit as 3.0 has it, and update_rlimit_cpu taking the process whose limit changed. Without
+user namespaces, which this kernel has none of, and with 2.6.31's security hook, which knows
+only the caller's limits.
+
+diff --git a/arch/arm/include/asm/unistd.h b/arch/arm/include/asm/unistd.h
+index a7119a0..caad5a6 100644
+--- a/arch/arm/include/asm/unistd.h
++++ b/arch/arm/include/asm/unistd.h
+@@ -391,6 +391,7 @@
+ #define __NR_pwritev			(__NR_SYSCALL_BASE+362)
+ #define __NR_rt_tgsigqueueinfo		(__NR_SYSCALL_BASE+363)
+ #define __NR_perf_counter_open		(__NR_SYSCALL_BASE+364)
++#define __NR_prlimit64			(__NR_SYSCALL_BASE+369)
+ #define __NR_setns			(__NR_SYSCALL_BASE+375)
+ #define __NR_getrandom			(__NR_SYSCALL_BASE+384)
+ 
+diff --git a/arch/arm/kernel/calls.S b/arch/arm/kernel/calls.S
+index 9e16ad5..8dc6f6f 100644
+--- a/arch/arm/kernel/calls.S
++++ b/arch/arm/kernel/calls.S
+@@ -379,7 +379,7 @@
+ 		CALL(sys_ni_syscall)		/* accept4 */
+ 		CALL(sys_ni_syscall)		/* fanotify_init */
+ 		CALL(sys_ni_syscall)		/* fanotify_mark */
+-		CALL(sys_ni_syscall)		/* prlimit64 */
++		CALL(sys_prlimit64)
+ /* 370 */	CALL(sys_ni_syscall)		/* name_to_handle_at */
+ 		CALL(sys_ni_syscall)		/* open_by_handle_at */
+ 		CALL(sys_ni_syscall)		/* clock_adjtime */
+diff --git a/include/linux/posix-timers.h b/include/linux/posix-timers.h
+index 4f71bf4..3e23844 100644
+--- a/include/linux/posix-timers.h
++++ b/include/linux/posix-timers.h
+@@ -117,6 +117,6 @@ void set_process_cpu_timer(struct task_struct *task, unsigned int clock_idx,
+ 
+ long clock_nanosleep_restart(struct restart_block *restart_block);
+ 
+-void update_rlimit_cpu(unsigned long rlim_new);
++void update_rlimit_cpu(struct task_struct *task, unsigned long rlim_new);
+ 
+ #endif
+diff --git a/include/linux/resource.h b/include/linux/resource.h
+index 40fc7e6..4c1c162 100644
+--- a/include/linux/resource.h
++++ b/include/linux/resource.h
+@@ -45,6 +45,13 @@ struct rlimit {
+ 	unsigned long	rlim_max;
+ };
+ 
++#define RLIM64_INFINITY		(~0ULL)
++
++struct rlimit64 {
++	__u64 rlim_cur;
++	__u64 rlim_max;
++};
++
+ #define	PRIO_MIN	(-20)
+ #define	PRIO_MAX	20
+ 
+diff --git a/include/linux/syscalls.h b/include/linux/syscalls.h
+index 0b93e42..974ece3 100644
+--- a/include/linux/syscalls.h
++++ b/include/linux/syscalls.h
+@@ -845,6 +845,9 @@ asmlinkage long sys_utimensat(int dfd, char __user *filename,
+ 				struct timespec __user *utimes, int flags);
+ asmlinkage long sys_unshare(unsigned long unshare_flags);
+ asmlinkage long sys_setns(int fd, int nstype);
++asmlinkage long sys_prlimit64(pid_t pid, unsigned int resource,
++				const struct rlimit64 __user *new_rlim,
++				struct rlimit64 __user *old_rlim);
+ 
+ asmlinkage long sys_splice(int fd_in, loff_t __user *off_in,
+ 			   int fd_out, loff_t __user *off_out,
+diff --git a/kernel/posix-cpu-timers.c b/kernel/posix-cpu-timers.c
+index ca750c7..f2c7652 100644
+--- a/kernel/posix-cpu-timers.c
++++ b/kernel/posix-cpu-timers.c
+@@ -12,16 +12,16 @@
+ /*
+  * Called after updating RLIMIT_CPU to set timer expiration if necessary.
+  */
+-void update_rlimit_cpu(unsigned long rlim_new)
++void update_rlimit_cpu(struct task_struct *task, unsigned long rlim_new)
+ {
+ 	cputime_t cputime;
+ 
+ 	cputime = secs_to_cputime(rlim_new);
+-	if (cputime_eq(current->signal->it_prof_expires, cputime_zero) ||
+-	    cputime_gt(current->signal->it_prof_expires, cputime)) {
+-		spin_lock_irq(&current->sighand->siglock);
+-		set_process_cpu_timer(current, CPUCLOCK_PROF, &cputime, NULL);
+-		spin_unlock_irq(&current->sighand->siglock);
++	if (cputime_eq(task->signal->it_prof_expires, cputime_zero) ||
++	    cputime_gt(task->signal->it_prof_expires, cputime)) {
++		spin_lock_irq(&task->sighand->siglock);
++		set_process_cpu_timer(task, CPUCLOCK_PROF, &cputime, NULL);
++		spin_unlock_irq(&task->sighand->siglock);
+ 	}
+ }
+ 
+diff --git a/kernel/sys.c b/kernel/sys.c
+index eb040a4..18db76e 100644
+--- a/kernel/sys.c
++++ b/kernel/sys.c
+@@ -1246,44 +1246,60 @@ SYSCALL_DEFINE2(old_getrlimit, unsigned int, resource,
+ 
+ #endif
+ 
+-SYSCALL_DEFINE2(setrlimit, unsigned int, resource, struct rlimit __user *, rlim)
++/*
++ * prlimit64(), and setrlimit() through it, from 2.6.36's "rlimits: implement prlimit64
++ * syscall") and the changes before it, as 3.0 has them: limits of another process, and limits
++ * of 64 bits on 32-bit machines.
++ */
++static int do_prlimit(struct task_struct *tsk, unsigned int resource,
++		struct rlimit *new_rlim, struct rlimit *old_rlim)
+ {
+-	struct rlimit new_rlim, *old_rlim;
+-	int retval;
++	struct rlimit *rlim;
++	int retval = 0;
+ 
+ 	if (resource >= RLIM_NLIMITS)
+ 		return -EINVAL;
+-	if (copy_from_user(&new_rlim, rlim, sizeof(*rlim)))
+-		return -EFAULT;
+-	if (new_rlim.rlim_cur > new_rlim.rlim_max)
+-		return -EINVAL;
+-	old_rlim = current->signal->rlim + resource;
+-	if ((new_rlim.rlim_max > old_rlim->rlim_max) &&
+-	    !capable(CAP_SYS_RESOURCE))
+-		return -EPERM;
+-	if (resource == RLIMIT_NOFILE && new_rlim.rlim_max > sysctl_nr_open)
+-		return -EPERM;
+-
+-	retval = security_task_setrlimit(resource, &new_rlim);
+-	if (retval)
+-		return retval;
+-
+-	if (resource == RLIMIT_CPU && new_rlim.rlim_cur == 0) {
+-		/*
+-		 * The caller is asking for an immediate RLIMIT_CPU
+-		 * expiry.  But we use the zero value to mean "it was
+-		 * never set".  So let's cheat and make it one second
+-		 * instead
+-		 */
+-		new_rlim.rlim_cur = 1;
++	if (new_rlim) {
++		if (new_rlim->rlim_cur > new_rlim->rlim_max)
++			return -EINVAL;
++		if (resource == RLIMIT_NOFILE &&
++				new_rlim->rlim_max > sysctl_nr_open)
++			return -EPERM;
+ 	}
+ 
+-	task_lock(current->group_leader);
+-	*old_rlim = new_rlim;
+-	task_unlock(current->group_leader);
+-
+-	if (resource != RLIMIT_CPU)
++	/* protect tsk->signal and tsk->sighand from disappearing */
++	read_lock(&tasklist_lock);
++	if (!tsk->sighand) {
++		retval = -ESRCH;
+ 		goto out;
++	}
++
++	rlim = tsk->signal->rlim + resource;
++	task_lock(tsk->group_leader);
++	if (new_rlim) {
++		if (new_rlim->rlim_max > rlim->rlim_max &&
++				!capable(CAP_SYS_RESOURCE))
++			retval = -EPERM;
++		/* 2.6.31's hook knows only the caller's own limits. */
++		if (!retval)
++			retval = security_task_setrlimit(resource, new_rlim);
++		if (resource == RLIMIT_CPU && new_rlim->rlim_cur == 0) {
++			/*
++			 * The caller is asking for an immediate RLIMIT_CPU
++			 * expiry.  But we use the zero value to mean "it was
++			 * never set".  So let's cheat and make it one second
++			 * instead
++			 */
++			new_rlim->rlim_cur = 1;
++		}
++	}
++	if (!retval) {
++		if (old_rlim)
++			*old_rlim = *rlim;
++		if (new_rlim)
++			*rlim = *new_rlim;
++	}
++	task_unlock(tsk->group_leader);
+ 
+ 	/*
+ 	 * RLIMIT_CPU handling.   Note that the kernel fails to return an error
+@@ -1291,12 +1307,118 @@ SYSCALL_DEFINE2(setrlimit, unsigned int, resource, struct rlimit __user *, rlim)
+ 	 * very long-standing error, and fixing it now risks breakage of
+ 	 * applications, so we live with it
+ 	 */
+-	if (new_rlim.rlim_cur == RLIM_INFINITY)
+-		goto out;
+-
+-	update_rlimit_cpu(new_rlim.rlim_cur);
++	 if (!retval && new_rlim && resource == RLIMIT_CPU &&
++			 new_rlim->rlim_cur != RLIM_INFINITY)
++		update_rlimit_cpu(tsk, new_rlim->rlim_cur);
+ out:
+-	return 0;
++	read_unlock(&tasklist_lock);
++	return retval;
++}
++
++SYSCALL_DEFINE2(setrlimit, unsigned int, resource, struct rlimit __user *, rlim)
++{
++	struct rlimit new_rlim;
++
++	if (copy_from_user(&new_rlim, rlim, sizeof(*rlim)))
++		return -EFAULT;
++	return do_prlimit(current, resource, &new_rlim, NULL);
++}
++
++static inline bool rlim64_is_infinity(__u64 rlim64)
++{
++#if BITS_PER_LONG < 64
++	return rlim64 >= ULONG_MAX;
++#else
++	return rlim64 == RLIM64_INFINITY;
++#endif
++}
++
++static void rlim_to_rlim64(const struct rlimit *rlim, struct rlimit64 *rlim64)
++{
++	if (rlim->rlim_cur == RLIM_INFINITY)
++		rlim64->rlim_cur = RLIM64_INFINITY;
++	else
++		rlim64->rlim_cur = rlim->rlim_cur;
++	if (rlim->rlim_max == RLIM_INFINITY)
++		rlim64->rlim_max = RLIM64_INFINITY;
++	else
++		rlim64->rlim_max = rlim->rlim_max;
++}
++
++static void rlim64_to_rlim(const struct rlimit64 *rlim64, struct rlimit *rlim)
++{
++	if (rlim64_is_infinity(rlim64->rlim_cur))
++		rlim->rlim_cur = RLIM_INFINITY;
++	else
++		rlim->rlim_cur = (unsigned long)rlim64->rlim_cur;
++	if (rlim64_is_infinity(rlim64->rlim_max))
++		rlim->rlim_max = RLIM_INFINITY;
++	else
++		rlim->rlim_max = (unsigned long)rlim64->rlim_max;
++}
++
++/* Without user namespaces, which 2.6.31 has none of here. */
++static int check_prlimit_permission(struct task_struct *task)
++{
++	const struct cred *cred = current_cred(), *tcred;
++
++	if (current == task)
++		return 0;
++
++	tcred = __task_cred(task);
++	if (cred->uid == tcred->euid &&
++	    cred->uid == tcred->suid &&
++	    cred->uid == tcred->uid  &&
++	    cred->gid == tcred->egid &&
++	    cred->gid == tcred->sgid &&
++	    cred->gid == tcred->gid)
++		return 0;
++	if (capable(CAP_SYS_RESOURCE))
++		return 0;
++
++	return -EPERM;
++}
++
++SYSCALL_DEFINE4(prlimit64, pid_t, pid, unsigned int, resource,
++		const struct rlimit64 __user *, new_rlim,
++		struct rlimit64 __user *, old_rlim)
++{
++	struct rlimit64 old64, new64;
++	struct rlimit old, new;
++	struct task_struct *tsk;
++	int ret;
++
++	if (new_rlim) {
++		if (copy_from_user(&new64, new_rlim, sizeof(new64)))
++			return -EFAULT;
++		rlim64_to_rlim(&new64, &new);
++	}
++
++	rcu_read_lock();
++	tsk = pid ? find_task_by_vpid(pid) : current;
++	if (!tsk) {
++		rcu_read_unlock();
++		return -ESRCH;
++	}
++	ret = check_prlimit_permission(tsk);
++	if (ret) {
++		rcu_read_unlock();
++		return ret;
++	}
++	get_task_struct(tsk);
++	rcu_read_unlock();
++
++	ret = do_prlimit(tsk, resource, new_rlim ? &new : NULL,
++			old_rlim ? &old : NULL);
++
++	if (!ret && old_rlim) {
++		rlim_to_rlim64(&old, &old64);
++		if (copy_to_user(old_rlim, &old64, sizeof(old64)))
++			ret = -EFAULT;
++	}
++
++	put_task_struct(tsk);
++	return ret;
+ }
+ 
+ /*
+diff --git a/security/selinux/hooks.c b/security/selinux/hooks.c
+index 8d8b69c..57ef673 100644
+--- a/security/selinux/hooks.c
++++ b/security/selinux/hooks.c
+@@ -2360,7 +2360,7 @@ static void selinux_bprm_committing_creds(struct linux_binprm *bprm)
+ 			initrlim = init_task.signal->rlim + i;
+ 			rlim->rlim_cur = min(rlim->rlim_max, initrlim->rlim_cur);
+ 		}
+-		update_rlimit_cpu(rlim->rlim_cur);
++		update_rlimit_cpu(current, rlim->rlim_cur);
+ 	}
+ }
+ 

@@ -1,0 +1,276 @@
+recvmmsg(), as number 365: several datagrams in one call.
+
+From 2.6.33's "net: Introduce recvmmsg socket syscall", as 3.0 has it, with recvmsg split the
+same way. Without a 32-bit layout of its own, as ARM has no compat syscalls, and with the
+security hook on every message rather than only the first: 2.6.31 has no recvmsg without it.
+
+diff --git a/arch/arm/include/asm/unistd.h b/arch/arm/include/asm/unistd.h
+index caad5a6..9bb3016 100644
+--- a/arch/arm/include/asm/unistd.h
++++ b/arch/arm/include/asm/unistd.h
+@@ -391,6 +391,7 @@
+ #define __NR_pwritev			(__NR_SYSCALL_BASE+362)
+ #define __NR_rt_tgsigqueueinfo		(__NR_SYSCALL_BASE+363)
+ #define __NR_perf_counter_open		(__NR_SYSCALL_BASE+364)
++#define __NR_recvmmsg			(__NR_SYSCALL_BASE+365)
+ #define __NR_prlimit64			(__NR_SYSCALL_BASE+369)
+ #define __NR_setns			(__NR_SYSCALL_BASE+375)
+ #define __NR_getrandom			(__NR_SYSCALL_BASE+384)
+diff --git a/arch/arm/kernel/calls.S b/arch/arm/kernel/calls.S
+index 8dc6f6f..c5caaa4 100644
+--- a/arch/arm/kernel/calls.S
++++ b/arch/arm/kernel/calls.S
+@@ -375,7 +375,7 @@
+ 		CALL(sys_rt_tgsigqueueinfo)
+ 		CALL(sys_perf_counter_open)
+ /* dwindle: not here yet, but getrandom is (getrandom.patch). */
+-/* 365 */	CALL(sys_ni_syscall)		/* recvmmsg */
++/* 365 */	CALL(sys_recvmmsg)
+ 		CALL(sys_ni_syscall)		/* accept4 */
+ 		CALL(sys_ni_syscall)		/* fanotify_init */
+ 		CALL(sys_ni_syscall)		/* fanotify_mark */
+diff --git a/include/linux/socket.h b/include/linux/socket.h
+index 3b461df..88ccc11 100644
+--- a/include/linux/socket.h
++++ b/include/linux/socket.h
+@@ -65,6 +65,12 @@ struct msghdr {
+ 	unsigned	msg_flags;
+ };
+ 
++/* For recvmmsg() */
++struct mmsghdr {
++	struct msghdr   msg_hdr;
++	unsigned        msg_len;
++};
++
+ /*
+  *	POSIX 1003.1g - ancillary data object information
+  *	Ancillary data consits of a sequence of pairs of
+@@ -261,6 +267,7 @@ struct ucred {
+ #define MSG_ERRQUEUE	0x2000	/* Fetch message from error queue */
+ #define MSG_NOSIGNAL	0x4000	/* Do not generate SIGPIPE */
+ #define MSG_MORE	0x8000	/* Sender will send more */
++#define MSG_WAITFORONE	0x10000	/* recvmmsg(): block until 1+ packets avail */
+ 
+ #define MSG_EOF         MSG_FIN
+ 
+diff --git a/include/linux/syscalls.h b/include/linux/syscalls.h
+index 974ece3..6522811 100644
+--- a/include/linux/syscalls.h
++++ b/include/linux/syscalls.h
+@@ -25,6 +25,7 @@ struct linux_dirent64;
+ struct list_head;
+ struct msgbuf;
+ struct msghdr;
++struct mmsghdr;
+ struct msqid_ds;
+ struct new_utsname;
+ struct nfsctl_arg;
+@@ -686,6 +687,9 @@ asmlinkage long sys_recv(int, void __user *, size_t, unsigned);
+ asmlinkage long sys_recvfrom(int, void __user *, size_t, unsigned,
+ 				struct sockaddr __user *, int __user *);
+ asmlinkage long sys_recvmsg(int fd, struct msghdr __user *msg, unsigned flags);
++asmlinkage long sys_recvmmsg(int fd, struct mmsghdr __user *msg,
++			     unsigned int vlen, unsigned flags,
++			     struct timespec __user *timeout);
+ asmlinkage long sys_socket(int, int, int);
+ asmlinkage long sys_socketpair(int, int, int, int __user *);
+ asmlinkage long sys_socketcall(int call, unsigned long __user *args);
+diff --git a/net/socket.c b/net/socket.c
+index 6d47165..2b287fe 100644
+--- a/net/socket.c
++++ b/net/socket.c
+@@ -1969,18 +1969,21 @@ out:
+  *	BSD recvmsg interface
+  */
+ 
+-SYSCALL_DEFINE3(recvmsg, int, fd, struct msghdr __user *, msg,
+-		unsigned int, flags)
++/*
++ * recvmsg() on a socket already looked up, for recvmmsg() too, as 2.6.33's "net:
++ * Introduce recvmmsg socket syscall" split it, without its skipping of the security hook
++ * after the first message: 2.6.31 has no recvmsg without it.
++ */
++static int __sys_recvmsg(struct socket *sock, struct msghdr __user *msg,
++			 struct msghdr *msg_sys_out, unsigned int flags)
+ {
+ 	struct compat_msghdr __user *msg_compat =
+ 	    (struct compat_msghdr __user *)msg;
+-	struct socket *sock;
+ 	struct iovec iovstack[UIO_FASTIOV];
+ 	struct iovec *iov = iovstack;
+ 	struct msghdr msg_sys;
+ 	unsigned long cmsg_ptr;
+ 	int err, iov_size, total_len, len;
+-	int fput_needed;
+ 
+ 	/* kernel mode address */
+ 	struct sockaddr_storage addr;
+@@ -1996,13 +1999,9 @@ SYSCALL_DEFINE3(recvmsg, int, fd, struct msghdr __user *, msg,
+ 	else if (copy_from_user(&msg_sys, msg, sizeof(struct msghdr)))
+ 		return -EFAULT;
+ 
+-	sock = sockfd_lookup_light(fd, &err, &fput_needed);
+-	if (!sock)
+-		goto out;
+-
+ 	err = -EMSGSIZE;
+ 	if (msg_sys.msg_iovlen > UIO_MAXIOV)
+-		goto out_put;
++		goto out;
+ 
+ 	/* Check whether to allocate the iovec area */
+ 	err = -ENOMEM;
+@@ -2010,7 +2009,7 @@ SYSCALL_DEFINE3(recvmsg, int, fd, struct msghdr __user *, msg,
+ 	if (msg_sys.msg_iovlen > UIO_FASTIOV) {
+ 		iov = sock_kmalloc(sock->sk, iov_size, GFP_KERNEL);
+ 		if (!iov)
+-			goto out_put;
++			goto out;
+ 	}
+ 
+ 	/*
+@@ -2066,12 +2065,142 @@ SYSCALL_DEFINE3(recvmsg, int, fd, struct msghdr __user *, msg,
+ out_freeiov:
+ 	if (iov != iovstack)
+ 		sock_kfree_s(sock->sk, iov, iov_size);
+-out_put:
++out:
++	if (msg_sys_out)
++		*msg_sys_out = msg_sys;
++	return err;
++}
++
++SYSCALL_DEFINE3(recvmsg, int, fd, struct msghdr __user *, msg,
++		unsigned int, flags)
++{
++	int fput_needed, err;
++	struct socket *sock = sockfd_lookup_light(fd, &err, &fput_needed);
++
++	if (!sock)
++		goto out;
++
++	err = __sys_recvmsg(sock, msg, NULL, flags);
++
+ 	fput_light(sock->file, fput_needed);
+ out:
+ 	return err;
+ }
+ 
++/*
++ *     Linux recvmmsg interface, from 2.6.33, as 3.0 has it.
++ */
++
++static int __sys_recvmmsg(int fd, struct mmsghdr __user *mmsg, unsigned int vlen,
++			  unsigned int flags, struct timespec *timeout)
++{
++	int fput_needed, err, datagrams;
++	struct socket *sock;
++	struct mmsghdr __user *entry;
++	struct msghdr msg_sys;
++	struct timespec end_time;
++
++	if (timeout &&
++	    poll_select_set_timeout(&end_time, timeout->tv_sec,
++				    timeout->tv_nsec))
++		return -EINVAL;
++
++	datagrams = 0;
++
++	sock = sockfd_lookup_light(fd, &err, &fput_needed);
++	if (!sock)
++		return err;
++
++	err = sock_error(sock->sk);
++	if (err)
++		goto out_put;
++
++	entry = mmsg;
++
++	while (datagrams < vlen) {
++		/* Without a 32-bit layout of its own: ARM has no compat syscalls. */
++		err = __sys_recvmsg(sock, (struct msghdr __user *)entry,
++				    &msg_sys, flags & ~MSG_WAITFORONE);
++		if (err < 0)
++			break;
++		err = put_user(err, &entry->msg_len);
++		++entry;
++
++		if (err)
++			break;
++		++datagrams;
++
++		/* MSG_WAITFORONE turns on MSG_DONTWAIT after one packet */
++		if (flags & MSG_WAITFORONE)
++			flags |= MSG_DONTWAIT;
++
++		if (timeout) {
++			ktime_get_ts(timeout);
++			*timeout = timespec_sub(end_time, *timeout);
++			if (timeout->tv_sec < 0) {
++				timeout->tv_sec = timeout->tv_nsec = 0;
++				break;
++			}
++
++			/* Timeout, return less than vlen datagrams */
++			if (timeout->tv_nsec == 0 && timeout->tv_sec == 0)
++				break;
++		}
++
++		/* Out of band data, return right away */
++		if (msg_sys.msg_flags & MSG_OOB)
++			break;
++	}
++
++	if (err == 0)
++		goto out_put;
++
++	if (datagrams == 0) {
++		datagrams = err;
++		goto out_put;
++	}
++
++	/*
++	 * We may return less entries than requested (vlen) if the
++	 * sock is non block and there aren't enough datagrams...
++	 */
++	if (err != -EAGAIN) {
++		/*
++		 * ... or  if recvmsg returns an error after we
++		 * received some datagrams, where we record the
++		 * error to return on the next call or if the
++		 * app asks about it using getsockopt(SO_ERROR).
++		 */
++		sock->sk->sk_err = -err;
++	}
++out_put:
++	fput_light(sock->file, fput_needed);
++
++	return datagrams;
++}
++
++SYSCALL_DEFINE5(recvmmsg, int, fd, struct mmsghdr __user *, mmsg,
++		unsigned int, vlen, unsigned int, flags,
++		struct timespec __user *, timeout)
++{
++	int datagrams;
++	struct timespec timeout_sys;
++
++	if (!timeout)
++		return __sys_recvmmsg(fd, mmsg, vlen, flags, NULL);
++
++	if (copy_from_user(&timeout_sys, timeout, sizeof(timeout_sys)))
++		return -EFAULT;
++
++	datagrams = __sys_recvmmsg(fd, mmsg, vlen, flags, &timeout_sys);
++
++	if (datagrams > 0 &&
++	    copy_to_user(timeout, &timeout_sys, sizeof(timeout_sys)))
++		datagrams = -EFAULT;
++
++	return datagrams;
++}
++
+ #ifdef __ARCH_WANT_SYS_SOCKETCALL
+ 
+ /* Argument list sizes for sys_socketcall */

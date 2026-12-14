@@ -1,0 +1,269 @@
+/sys/power/wakeup_count, and the power button and the PMIC RTC's alarm as wakeup events: a
+press or an alarm as the Kindle 4 goes to sleep stops the sleep, rather than being slept
+through.
+
+The count and the handshake are 2.6.36's "PM: Make it possible to avoid races between wakeup
+and system sleep", without events that last a while, which nothing here reports. Lab126's
+drivers report no wakeup events, in 3.0 as here, so the Kindle 4's two that dwindle wakes by,
+the power button and the alarm on rtc1, do it themselves. A suspend with an event since the
+count was written goes back without sleeping, as in 2.6.36.
+
+diff --git a/drivers/base/power/Makefile b/drivers/base/power/Makefile
+index 911208b..f449d83 100644
+--- a/drivers/base/power/Makefile
++++ b/drivers/base/power/Makefile
+@@ -1,5 +1,5 @@
+ obj-$(CONFIG_PM)	+= sysfs.o
+-obj-$(CONFIG_PM_SLEEP)	+= main.o
++obj-$(CONFIG_PM_SLEEP)	+= main.o wakeup.o
+ obj-$(CONFIG_PM_TRACE_RTC)	+= trace.o
+ 
+ ccflags-$(CONFIG_DEBUG_DRIVER) := -DDEBUG
+diff --git a/drivers/char/yoshi_button.c b/drivers/char/yoshi_button.c
+index 5badba3..1b1830f 100644
+--- a/drivers/char/yoshi_button.c
++++ b/drivers/char/yoshi_button.c
+@@ -172,6 +172,8 @@ static void yoshi_button_handler(void *param)
+ 	int pb_counter = 120;	/* Monitor 15 second battery cut */
+ 
+ 	report_power_key(1);
++	/* dwindle: a press as the Kindle 4 goes to sleep stops the sleep. */
++	pm_wakeup_event(NULL, 0);
+ 
+ 	if (!charger_connected()) {
+ 		/* Set the green LED only if charger not connected */
+diff --git a/drivers/rtc/rtc-mc13892.c b/drivers/rtc/rtc-mc13892.c
+index 63d4e7c..b6308f5 100644
+--- a/drivers/rtc/rtc-mc13892.c
++++ b/drivers/rtc/rtc-mc13892.c
+@@ -198,6 +198,8 @@ static void mxc_rtc_alarm_int(void *data)
+ {
+ 	struct rtc_drv_data *pdata = data;
+ 
++	/* dwindle: an alarm that goes off as the Kindle 4 goes to sleep stops the sleep. */
++	pm_wakeup_event(NULL, 0);
+ 	rtc_update_irq(pdata->rtc, 1, RTC_AF | RTC_IRQF);
+ }
+ 
+diff --git a/include/linux/pm_wakeup.h b/include/linux/pm_wakeup.h
+index 0aae777..9f4d7c3 100644
+--- a/include/linux/pm_wakeup.h
++++ b/include/linux/pm_wakeup.h
+@@ -75,4 +75,11 @@ static inline int device_can_wakeup(struct device *dev)
+ 
+ #endif /* !CONFIG_PM */
+ 
++#ifdef CONFIG_PM_SLEEP
++/* drivers/base/power/wakeup.c */
++extern void pm_wakeup_event(struct device *dev, unsigned int msec);
++#else
++static inline void pm_wakeup_event(struct device *dev, unsigned int msec) {}
++#endif
++
+ #endif /* _LINUX_PM_WAKEUP_H */
+diff --git a/include/linux/suspend.h b/include/linux/suspend.h
+index cd15df6..39d3947 100644
+--- a/include/linux/suspend.h
++++ b/include/linux/suspend.h
+@@ -274,6 +274,12 @@ static inline void hibernate_nvs_restore(void) {}
+ #endif /* CONFIG_HIBERNATION_NVS */
+ 
+ #ifdef CONFIG_PM_SLEEP
++/* drivers/base/power/wakeup.c */
++extern bool events_check_enabled;
++extern bool pm_check_wakeup_events(void);
++extern bool pm_get_wakeup_count(unsigned long *count);
++extern bool pm_save_wakeup_count(unsigned long count);
++
+ void save_processor_state(void);
+ void restore_processor_state(void);
+ 
+diff --git a/kernel/power/main.c b/kernel/power/main.c
+index f710e36..6446063 100644
+--- a/kernel/power/main.c
++++ b/kernel/power/main.c
+@@ -177,6 +177,41 @@ static ssize_t state_store(struct kobject *kobj, struct kobj_attribute *attr,
+ 
+ power_attr(state);
+ 
++#ifdef CONFIG_PM_SLEEP
++/*
++ * The 'wakeup_count' attribute, from 2.6.36, along with the functions defined in
++ * drivers/base/power/wakeup.c, provides a means by which wakeup events can be
++ * handled in a non-racy way.
++ *
++ * Reading it gives the number of wakeup events there have been. Writing that back
++ * fails if there have been any since; if it succeeds, a suspend started after it
++ * doesn't go ahead if there are any before the system is asleep.
++ */
++static ssize_t wakeup_count_show(struct kobject *kobj,
++				struct kobj_attribute *attr,
++				char *buf)
++{
++	unsigned long val;
++
++	return pm_get_wakeup_count(&val) ? sprintf(buf, "%lu\n", val) : -EINTR;
++}
++
++static ssize_t wakeup_count_store(struct kobject *kobj,
++				struct kobj_attribute *attr,
++				const char *buf, size_t n)
++{
++	unsigned long val;
++
++	if (sscanf(buf, "%lu", &val) == 1) {
++		if (pm_save_wakeup_count(val))
++			return n;
++	}
++	return -EINVAL;
++}
++
++power_attr(wakeup_count);
++#endif /* CONFIG_PM_SLEEP */
++
+ #ifdef CONFIG_PM_TRACE
+ int pm_trace_enabled;
+ 
+@@ -204,6 +239,9 @@ power_attr(pm_trace);
+ 
+ static struct attribute * g[] = {
+ 	&state_attr.attr,
++#ifdef CONFIG_PM_SLEEP
++	&wakeup_count_attr.attr,
++#endif
+ #ifdef CONFIG_PM_TRACE
+ 	&pm_trace_attr.attr,
+ #endif
+diff --git a/kernel/power/suspend.c b/kernel/power/suspend.c
+index 6f10dfc..5d08e06 100644
+--- a/kernel/power/suspend.c
++++ b/kernel/power/suspend.c
+@@ -156,8 +156,11 @@ static int suspend_enter(suspend_state_t state)
+ 
+ 	error = sysdev_suspend(PMSG_SUSPEND);
+ 	if (!error) {
+-		if (!suspend_test(TEST_CORE))
++		/* dwindle: not with a wakeup event since /sys/power/wakeup_count was written. */
++		if (!suspend_test(TEST_CORE) && pm_check_wakeup_events()) {
+ 			error = suspend_ops->enter(state);
++			events_check_enabled = false;
++		}
+ 		sysdev_resume();
+ 	}
+ 
+diff --git a/drivers/base/power/wakeup.c b/drivers/base/power/wakeup.c
+new file mode 100644
+index 0000000..7820a16
+--- /dev/null
++++ b/drivers/base/power/wakeup.c
+@@ -0,0 +1,110 @@
++/*
++ * drivers/base/power/wakeup.c - System wakeup events framework
++ *
++ * dwindle: the count of wakeup events and /sys/power/wakeup_count's handshake, from 2.6.36's
++ * "PM: Make it possible to avoid races between wakeup and system sleep", without events that
++ * last a while: the drivers that report here report only instantaneous ones.
++ *
++ * Copyright (c) 2010 Rafael J. Wysocki <rjw@sisk.pl>, Novell Inc.
++ *
++ * This file is released under the GPLv2.
++ */
++
++#include <linux/device.h>
++#include <linux/module.h>
++#include <linux/capability.h>
++#include <linux/suspend.h>
++#include <linux/pm.h>
++
++/*
++ * If set, the suspend/hibernate code will abort transitions to a sleep state
++ * if wakeup events are registered during or immediately before the transition.
++ */
++bool events_check_enabled;
++
++/* The counter of registered wakeup events. */
++static unsigned long event_count;
++/* A preserved old value of event_count. */
++static unsigned long saved_event_count;
++
++static DEFINE_SPINLOCK(events_lock);
++
++/**
++ * pm_wakeup_event - Notify the PM core of a wakeup event.
++ * @dev: Device the wakeup event is related to.
++ * @msec: Anticipated event processing time (in milliseconds), which isn't kept here.
++ *
++ * Notify the PM core of a wakeup event (signaled by @dev): a suspend under way, or one
++ * whose count was saved before this, doesn't go ahead.
++ *
++ * It is safe to call this function from interrupt context.
++ */
++void pm_wakeup_event(struct device *dev, unsigned int msec)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&events_lock, flags);
++	event_count++;
++	spin_unlock_irqrestore(&events_lock, flags);
++}
++EXPORT_SYMBOL_GPL(pm_wakeup_event);
++
++/**
++ * pm_check_wakeup_events - Check for new wakeup events.
++ *
++ * Compare the current number of registered wakeup events with its preserved
++ * value from the past to check if new wakeup events have been registered since
++ * the old value was stored.  Check if the current number of wakeup events being
++ * processed is zero.
++ */
++bool pm_check_wakeup_events(void)
++{
++	unsigned long flags;
++	bool ret = true;
++
++	spin_lock_irqsave(&events_lock, flags);
++	if (events_check_enabled) {
++		ret = event_count == saved_event_count;
++		events_check_enabled = ret;
++	}
++	spin_unlock_irqrestore(&events_lock, flags);
++	return ret;
++}
++
++/**
++ * pm_get_wakeup_count - Read the number of registered wakeup events.
++ * @count: Address to store the value at.
++ *
++ * Store the number of registered wakeup events at the address in @count.
++ * With no events in progress here, this never blocks.
++ */
++bool pm_get_wakeup_count(unsigned long *count)
++{
++	spin_lock_irq(&events_lock);
++	if (capable(CAP_SYS_ADMIN))
++		events_check_enabled = false;
++	*count = event_count;
++	spin_unlock_irq(&events_lock);
++	return true;
++}
++
++/**
++ * pm_save_wakeup_count - Save the current number of registered wakeup events.
++ * @count: Value to compare with the current number of registered wakeup events.
++ *
++ * If @count is equal to the current number of registered wakeup events, store
++ * it and enable wakeup events checking; otherwise return false.
++ */
++bool pm_save_wakeup_count(unsigned long count)
++{
++	bool ret = false;
++
++	spin_lock_irq(&events_lock);
++	if (count == event_count) {
++		saved_event_count = count;
++		events_check_enabled = true;
++		ret = true;
++	}
++	spin_unlock_irq(&events_lock);
++	return ret;
++}

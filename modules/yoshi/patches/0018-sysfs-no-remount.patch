@@ -1,0 +1,52 @@
+Mounting sysfs again leaves the superblock's flags as they are.
+
+2.6.31's sysfs mounts through get_sb_single(), which remounts the one superblock with each new
+mount's flags. dwindle's chroots mount sysfs read-only, and with that every mount of sysfs,
+dwindle's own included, became read-only: the next suspend and the Wi-Fi driver's firmware
+both failed with EROFS. 3.0's sysfs_mount() has no remount, and with this neither does
+2.6.31's: a read-only mount is read-only on its own vfsmount, which do_mount() sets from
+MS_RDONLY.
+
+diff --git a/fs/sysfs/mount.c b/fs/sysfs/mount.c
+index 4974995..55802f3 100644
+--- a/fs/sysfs/mount.c
++++ b/fs/sysfs/mount.c
+@@ -73,10 +73,37 @@ static int sysfs_fill_super(struct super_block *sb, void *data, int silent)
+ 	return 0;
+ }
+ 
++static int sysfs_test_super(struct super_block *sb, void *data)
++{
++	return 1;
++}
++
++/*
++ * dwindle: get_sb_single() without its remount of the superblock that's there already, as
++ * 3.0's sysfs_mount() has it. With the remount, mounting sysfs read-only anywhere, as a chroot
++ * does, made the one superblock read-only for every mount of it. A mount's own MS_RDONLY is its
++ * vfsmount's.
++ */
+ static int sysfs_get_sb(struct file_system_type *fs_type,
+ 	int flags, const char *dev_name, void *data, struct vfsmount *mnt)
+ {
+-	return get_sb_single(fs_type, flags, data, sysfs_fill_super, mnt);
++	struct super_block *sb;
++	int error;
++
++	sb = sget(fs_type, sysfs_test_super, set_anon_super, NULL);
++	if (IS_ERR(sb))
++		return PTR_ERR(sb);
++	if (!sb->s_root) {
++		sb->s_flags = flags;
++		error = sysfs_fill_super(sb, data, flags & MS_SILENT ? 1 : 0);
++		if (error) {
++			deactivate_locked_super(sb);
++			return error;
++		}
++		sb->s_flags |= MS_ACTIVE;
++	}
++	simple_set_mnt(mnt, sb);
++	return 0;
+ }
+ 
+ static struct file_system_type sysfs_fs_type = {

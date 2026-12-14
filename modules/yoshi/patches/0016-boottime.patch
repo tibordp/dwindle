@@ -1,0 +1,467 @@
+CLOCK_BOOTTIME, for clock_gettime, clock_nanosleep, POSIX timers and timerfd: the time since
+boot, with the time spent suspended.
+
+From 2.6.39's "time: Introduce get_monotonic_boottime and ktime_get_boottime", "hrtimers: Add
+CLOCK_BOOTTIME hrtimer base", "timers: Export CLOCK_BOOTTIME via the posix timers interface"
+and "timerfd: Add support for CLOCK_BOOTTIME", as 3.0 has them. ARM has no persistent clock
+here, so the kernel never counted the time suspended, and Lab126's count in /proc/uptime is
+the RTC driver's own: the RTC class's resume tells timekeeping instead, with
+timekeeping_inject_sleeptime, as 3.0.35 does, where it set the time of day before. So
+/proc/uptime's first field counts the time suspended too, as on machines with a persistent
+clock. The boot-time hrtimer base keeps its clock's id as its index, as restarted sleeps take
+the index for a clock id.
+
+diff --git a/drivers/rtc/class.c b/drivers/rtc/class.c
+index be5a6b7..ac6241f 100644
+--- a/drivers/rtc/class.c
++++ b/drivers/rtc/class.c
+@@ -35,30 +35,26 @@ static void rtc_device_release(struct device *dev)
+ #if defined(CONFIG_PM) && defined(CONFIG_RTC_HCTOSYS_DEVICE)
+ 
+ /*
+- * On suspend(), measure the delta between one RTC and the
+- * system's wall clock; restore it on resume().
++ * On suspend(), note the RTC and the monotonic clock; on resume(), tell timekeeping how long
++ * the system was suspended for. dwindle: from 3.0, where the boot-based clock counts the time
++ * suspended this way on machines with no persistent clock, which ARM has none of here.
+  */
+ 
+-static struct timespec	delta;
+ static time_t		oldtime;
++static struct timespec	oldts;
+ 
+ static int rtc_suspend(struct device *dev, pm_message_t mesg)
+ {
+ 	struct rtc_device	*rtc = to_rtc_device(dev);
+ 	struct rtc_time		tm;
+-	struct timespec		ts = current_kernel_time();
+ 
+ 	if (strcmp(dev_name(&rtc->dev), CONFIG_RTC_HCTOSYS_DEVICE) != 0)
+ 		return 0;
+ 
+ 	rtc_read_time(rtc, &tm);
++	ktime_get_ts(&oldts);
+ 	rtc_tm_to_time(&tm, &oldtime);
+ 
+-	/* RTC precision is 1 second; adjust delta for avg 1/2 sec err */
+-	set_normalized_timespec(&delta,
+-				ts.tv_sec - oldtime,
+-				ts.tv_nsec - (NSEC_PER_SEC >> 1));
+-
+ 	return 0;
+ }
+ 
+@@ -68,10 +64,12 @@ static int rtc_resume(struct device *dev)
+ 	struct rtc_time		tm;
+ 	time_t			newtime;
+ 	struct timespec		time;
++	struct timespec		newts;
+ 
+ 	if (strcmp(dev_name(&rtc->dev), CONFIG_RTC_HCTOSYS_DEVICE) != 0)
+ 		return 0;
+ 
++	ktime_get_ts(&newts);
+ 	rtc_read_time(rtc, &tm);
+ 	if (rtc_valid_tm(&tm) != 0) {
+ 		pr_debug("%s:  bogus resume time\n", dev_name(&rtc->dev));
+@@ -83,15 +81,15 @@ static int rtc_resume(struct device *dev)
+ 			pr_debug("%s:  time travel!\n", dev_name(&rtc->dev));
+ 		return 0;
+ 	}
++	/* calculate the RTC time delta */
++	set_normalized_timespec(&time, newtime - oldtime, 0);
+ 
+-	/* restore wall clock using delta against this RTC;
+-	 * adjust again for avg 1/2 second RTC sampling error
+-	 */
+-	set_normalized_timespec(&time,
+-				newtime + delta.tv_sec,
+-				(NSEC_PER_SEC >> 1) + delta.tv_nsec);
+-	do_settimeofday(&time);
++	/* subtract kernel time between rtc_suspend to rtc_resume */
++	time = timespec_sub(time, timespec_sub(newts, oldts));
+ 
++	/* Less than the RTC's grain of a second asleep can come out below nothing. */
++	if (time.tv_sec >= 0)
++		timekeeping_inject_sleeptime(&time);
+ 	return 0;
+ }
+ 
+diff --git a/fs/timerfd.c b/fs/timerfd.c
+index b042bd7..cfb5c76 100644
+--- a/fs/timerfd.c
++++ b/fs/timerfd.c
+@@ -188,7 +188,8 @@ SYSCALL_DEFINE2(timerfd_create, int, clockid, int, flags)
+ 
+ 	if ((flags & ~TFD_CREATE_FLAGS) ||
+ 	    (clockid != CLOCK_MONOTONIC &&
+-	     clockid != CLOCK_REALTIME))
++	     clockid != CLOCK_REALTIME &&
++	     clockid != CLOCK_BOOTTIME))
+ 		return -EINVAL;
+ 
+ 	ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);
+diff --git a/include/linux/hrtimer.h b/include/linux/hrtimer.h
+index 6bc3e28..02dcef2 100644
+--- a/include/linux/hrtimer.h
++++ b/include/linux/hrtimer.h
+@@ -155,7 +155,19 @@ struct hrtimer_clock_base {
+ #endif
+ };
+ 
+-#define HRTIMER_MAX_CLOCK_BASES 2
++/*
++ * dwindle: CLOCK_BOOTTIME's base too, from 2.6.39's "hrtimers: Add CLOCK_BOOTTIME hrtimer
++ * base". A base's index stays its clock's id, as restarted sleeps take it for one.
++ */
++#define HRTIMER_BASE_REALTIME	0
++#define HRTIMER_BASE_MONOTONIC	1
++#define HRTIMER_BASE_BOOTTIME	2
++#define HRTIMER_MAX_CLOCK_BASES 3
++
++static inline int hrtimer_clockid_to_base(clockid_t clock_id)
++{
++	return clock_id == CLOCK_BOOTTIME ? HRTIMER_BASE_BOOTTIME : clock_id;
++}
+ 
+ /*
+  * struct hrtimer_cpu_base - the per cpu clock bases
+@@ -314,6 +326,7 @@ static inline int hrtimer_is_hres_active(struct hrtimer *timer)
+ 
+ extern ktime_t ktime_get(void);
+ extern ktime_t ktime_get_real(void);
++extern ktime_t ktime_get_boottime(void);
+ 
+ 
+ DECLARE_PER_CPU(struct tick_device, tick_cpu_device);
+diff --git a/include/linux/time.h b/include/linux/time.h
+index 2c4acaa..f30dd72 100644
+--- a/include/linux/time.h
++++ b/include/linux/time.h
+@@ -79,6 +79,18 @@ extern void set_normalized_timespec(struct timespec *ts, time_t sec, s64 nsec);
+ extern struct timespec timespec_add_safe(const struct timespec lhs,
+ 					 const struct timespec rhs);
+ 
++/*
++ * add = lhs + rhs, in normalized form
++ */
++static inline struct timespec timespec_add(struct timespec lhs,
++						struct timespec rhs)
++{
++	struct timespec ts_delta;
++	set_normalized_timespec(&ts_delta, lhs.tv_sec + rhs.tv_sec,
++				lhs.tv_nsec + rhs.tv_nsec);
++	return ts_delta;
++}
++
+ /*
+  * sub = lhs - rhs, in normalized form
+  */
+@@ -142,6 +154,10 @@ extern void getnstimeofday(struct timespec *tv);
+ extern void getrawmonotonic(struct timespec *ts);
+ extern void getboottime(struct timespec *ts);
+ extern void monotonic_to_bootbased(struct timespec *ts);
++extern void get_monotonic_boottime(struct timespec *ts);
++extern void get_xtime_and_monotonic_and_sleep_offset(struct timespec *xtim,
++				struct timespec *wtom, struct timespec *sleep);
++extern void timekeeping_inject_sleeptime(struct timespec *delta);
+ 
+ extern struct timespec timespec_trunc(struct timespec t, unsigned gran);
+ extern int timekeeping_valid_for_hres(void);
+@@ -241,6 +257,7 @@ struct itimerval {
+ #define CLOCK_PROCESS_CPUTIME_ID	2
+ #define CLOCK_THREAD_CPUTIME_ID		3
+ #define CLOCK_MONOTONIC_RAW		4
++#define CLOCK_BOOTTIME			7
+ 
+ /*
+  * The IDs of various hardware clocks:
+diff --git a/kernel/hrtimer.c b/kernel/hrtimer.c
+index 875327a..010eff8 100644
+--- a/kernel/hrtimer.c
++++ b/kernel/hrtimer.c
+@@ -72,6 +72,11 @@ DEFINE_PER_CPU(struct hrtimer_cpu_base, hrtimer_bases) =
+ 			.get_time = &ktime_get,
+ 			.resolution = KTIME_LOW_RES,
+ 		},
++		{
++			.index = CLOCK_BOOTTIME,
++			.get_time = &ktime_get_boottime,
++			.resolution = KTIME_LOW_RES,
++		},
+ 	}
+ };
+ 
+@@ -81,21 +86,19 @@ DEFINE_PER_CPU(struct hrtimer_cpu_base, hrtimer_bases) =
+  */
+ static void hrtimer_get_softirq_time(struct hrtimer_cpu_base *base)
+ {
+-	ktime_t xtim, tomono;
+-	struct timespec xts, tom;
+-	unsigned long seq;
++	ktime_t xtim, tomono, sleep;
++	struct timespec xts, tom, slp;
+ 
+-	do {
+-		seq = read_atomic_seqbegin(&xtime_lock);
+-		xts = current_kernel_time();
+-		tom = wall_to_monotonic;
+-	} while (read_atomic_seqretry(&xtime_lock, seq));
++	get_xtime_and_monotonic_and_sleep_offset(&xts, &tom, &slp);
+ 
+ 	xtim = timespec_to_ktime(xts);
+ 	tomono = timespec_to_ktime(tom);
+-	base->clock_base[CLOCK_REALTIME].softirq_time = xtim;
+-	base->clock_base[CLOCK_MONOTONIC].softirq_time =
++	sleep = timespec_to_ktime(slp);
++	base->clock_base[HRTIMER_BASE_REALTIME].softirq_time = xtim;
++	base->clock_base[HRTIMER_BASE_MONOTONIC].softirq_time =
+ 		ktime_add(xtim, tomono);
++	base->clock_base[HRTIMER_BASE_BOOTTIME].softirq_time =
++		ktime_add(base->clock_base[HRTIMER_BASE_MONOTONIC].softirq_time, sleep);
+ }
+ 
+ /*
+@@ -190,7 +193,7 @@ switch_hrtimer_base(struct hrtimer *timer, struct hrtimer_clock_base *base,
+ 
+ again:
+ 	new_cpu_base = &per_cpu(hrtimer_bases, cpu);
+-	new_base = &new_cpu_base->clock_base[base->index];
++	new_base = &new_cpu_base->clock_base[hrtimer_clockid_to_base(base->index)];
+ 
+ 	if (base != new_base) {
+ 		/*
+@@ -574,23 +577,20 @@ static int hrtimer_reprogram(struct hrtimer *timer,
+ static void retrigger_next_event(void *arg)
+ {
+ 	struct hrtimer_cpu_base *base = &__get_cpu_var(hrtimer_bases);
+-	struct timespec realtime_offset;
+-	unsigned long seq;
++	struct timespec realtime_offset, xtim, wtm, sleep;
+ 
+ 	if (!hrtimer_hres_active(base))
+ 		return;
+ 
+-	do {
+-		seq = read_atomic_seqbegin(&xtime_lock);
+-		set_normalized_timespec(&realtime_offset,
+-					-wall_to_monotonic.tv_sec,
+-					-wall_to_monotonic.tv_nsec);
+-	} while (read_atomic_seqretry(&xtime_lock, seq));
++	get_xtime_and_monotonic_and_sleep_offset(&xtim, &wtm, &sleep);
++	set_normalized_timespec(&realtime_offset, -wtm.tv_sec, -wtm.tv_nsec);
+ 
+-	/* Adjust CLOCK_REALTIME offset */
++	/* Adjust CLOCK_REALTIME and CLOCK_BOOTTIME offsets */
+ 	atomic_spin_lock(&base->lock);
+-	base->clock_base[CLOCK_REALTIME].offset =
++	base->clock_base[HRTIMER_BASE_REALTIME].offset =
+ 		timespec_to_ktime(realtime_offset);
++	base->clock_base[HRTIMER_BASE_BOOTTIME].offset =
++		timespec_to_ktime(sleep);
+ 
+ 	hrtimer_force_reprogram(base);
+ 	atomic_spin_unlock(&base->lock);
+@@ -707,8 +707,9 @@ static int hrtimer_switch_to_hres(struct hrtimer_cpu_base *base)
+ 		return 0;
+ 	}
+ 	base->hres_active = 1;
+-	base->clock_base[CLOCK_REALTIME].resolution = KTIME_HIGH_RES;
+-	base->clock_base[CLOCK_MONOTONIC].resolution = KTIME_HIGH_RES;
++	base->clock_base[HRTIMER_BASE_REALTIME].resolution = KTIME_HIGH_RES;
++	base->clock_base[HRTIMER_BASE_MONOTONIC].resolution = KTIME_HIGH_RES;
++	base->clock_base[HRTIMER_BASE_BOOTTIME].resolution = KTIME_HIGH_RES;
+ 
+ 	tick_setup_sched_timer();
+ 
+@@ -1158,7 +1159,7 @@ static void __hrtimer_init(struct hrtimer *timer, clockid_t clock_id,
+ 	if (clock_id == CLOCK_REALTIME && mode != HRTIMER_MODE_ABS)
+ 		clock_id = CLOCK_MONOTONIC;
+ 
+-	timer->base = &cpu_base->clock_base[clock_id];
++	timer->base = &cpu_base->clock_base[hrtimer_clockid_to_base(clock_id)];
+ 	INIT_LIST_HEAD(&timer->cb_entry);
+ 	hrtimer_init_timer_hres(timer);
+ 
+@@ -1196,7 +1197,7 @@ int hrtimer_get_res(const clockid_t which_clock, struct timespec *tp)
+ 	struct hrtimer_cpu_base *cpu_base;
+ 
+ 	cpu_base = &__raw_get_cpu_var(hrtimer_bases);
+-	*tp = ktime_to_timespec(cpu_base->clock_base[which_clock].resolution);
++	*tp = ktime_to_timespec(cpu_base->clock_base[hrtimer_clockid_to_base(which_clock)].resolution);
+ 
+ 	return 0;
+ }
+diff --git a/kernel/posix-timers.c b/kernel/posix-timers.c
+index 2817dd3..708ea68 100644
+--- a/kernel/posix-timers.c
++++ b/kernel/posix-timers.c
+@@ -236,6 +236,13 @@ static int posix_ktime_get_ts(clockid_t which_clock, struct timespec *tp)
+ /*
+  * Get monotonic time for posix timers
+  */
++/* CLOCK_BOOTTIME, from 2.6.39's "timers: Export CLOCK_BOOTTIME via the posix timers interface". */
++static int posix_get_boottime(const clockid_t which_clock, struct timespec *tp)
++{
++	get_monotonic_boottime(tp);
++	return 0;
++}
++
+ static int posix_get_monotonic_raw(clockid_t which_clock, struct timespec *tp)
+ {
+ 	getrawmonotonic(tp);
+@@ -263,9 +270,16 @@ static __init int init_posix_timers(void)
+ 		.nsleep = no_nsleep,
+ 	};
+ 
++	struct k_clock clock_boottime = {
++		.clock_getres = hrtimer_get_res,
++		.clock_get = posix_get_boottime,
++		.clock_set = do_posix_clock_nosettime,
++	};
++
+ 	register_posix_clock(CLOCK_REALTIME, &clock_realtime);
+ 	register_posix_clock(CLOCK_MONOTONIC, &clock_monotonic);
+ 	register_posix_clock(CLOCK_MONOTONIC_RAW, &clock_monotonic_raw);
++	register_posix_clock(CLOCK_BOOTTIME, &clock_boottime);
+ 
+ 	posix_timers_cache = kmem_cache_create("posix_timers_cache",
+ 					sizeof (struct k_itimer), 0, SLAB_PANIC,
+diff --git a/kernel/time/timekeeping.c b/kernel/time/timekeeping.c
+index 9d1bac7..2612ad0 100644
+--- a/kernel/time/timekeeping.c
++++ b/kernel/time/timekeeping.c
+@@ -43,7 +43,7 @@ __cacheline_aligned_in_smp DEFINE_ATOMIC_SEQLOCK(xtime_lock);
+  */
+ struct timespec xtime __attribute__ ((aligned (16)));
+ struct timespec wall_to_monotonic __attribute__ ((aligned (16)));
+-static unsigned long total_sleep_time;		/* seconds */
++static struct timespec total_sleep_time;
+ 
+ /* flag for if timekeeping is suspended */
+ int __read_mostly timekeeping_suspended;
+@@ -436,7 +436,7 @@ void __init timekeeping_init(void)
+ 	set_normalized_timespec(&wall_to_monotonic,
+ 		-xtime.tv_sec, -xtime.tv_nsec);
+ 	update_xtime_cache(0);
+-	total_sleep_time = 0;
++	set_normalized_timespec(&total_sleep_time, 0, 0);
+ 	write_atomic_sequnlock_irqrestore(&xtime_lock, flags);
+ }
+ 
+@@ -465,7 +465,7 @@ static int timekeeping_resume(struct sys_device *dev)
+ 
+ 		xtime.tv_sec += sleep_length;
+ 		wall_to_monotonic.tv_sec -= sleep_length;
+-		total_sleep_time += sleep_length;
++		total_sleep_time.tv_sec += sleep_length;
+ 	}
+ 	update_xtime_cache(0);
+ 	/* re-base the last cycle value */
+@@ -707,8 +707,8 @@ void update_wall_time(void)
+ void getboottime(struct timespec *ts)
+ {
+ 	set_normalized_timespec(ts,
+-		- (wall_to_monotonic.tv_sec + total_sleep_time),
+-		- wall_to_monotonic.tv_nsec);
++		- (wall_to_monotonic.tv_sec + total_sleep_time.tv_sec),
++		- (wall_to_monotonic.tv_nsec + total_sleep_time.tv_nsec));
+ }
+ 
+ /**
+@@ -717,7 +717,94 @@ void getboottime(struct timespec *ts)
+  */
+ void monotonic_to_bootbased(struct timespec *ts)
+ {
+-	ts->tv_sec += total_sleep_time;
++	*ts = timespec_add(*ts, total_sleep_time);
++}
++
++/*
++ * dwindle: CLOCK_BOOTTIME, from 2.6.39's "time: Introduce get_monotonic_boottime and
++ * ktime_get_boottime" and 3.0's suspend time injection, for ARM, which has no persistent clock
++ * here: total_sleep_time is a timespec, and the RTC class adds to it on resume.
++ */
++
++/**
++ * get_monotonic_boottime - Returns monotonic time since boot
++ * @ts:		pointer to the timespec to be set
++ *
++ * Like CLOCK_MONOTONIC/ktime_get_ts, but with the time spent suspended.
++ */
++void get_monotonic_boottime(struct timespec *ts)
++{
++	struct timespec sleep;
++	unsigned long seq;
++
++	do {
++		seq = read_atomic_seqbegin(&xtime_lock);
++		sleep = total_sleep_time;
++	} while (read_atomic_seqretry(&xtime_lock, seq));
++
++	/* A suspend in between leaves the monotonic clock where it was: no going back. */
++	ktime_get_ts(ts);
++	*ts = timespec_add(*ts, sleep);
++}
++EXPORT_SYMBOL_GPL(get_monotonic_boottime);
++
++ktime_t ktime_get_boottime(void)
++{
++	struct timespec ts;
++
++	get_monotonic_boottime(&ts);
++	return timespec_to_ktime(ts);
++}
++EXPORT_SYMBOL_GPL(ktime_get_boottime);
++
++/**
++ * get_xtime_and_monotonic_and_sleep_offset() - xtime, as current_kernel_time() has it,
++ *    wall_to_monotonic, and the time spent suspended, for the hrtimer bases.
++ */
++void get_xtime_and_monotonic_and_sleep_offset(struct timespec *xtim,
++				struct timespec *wtom, struct timespec *sleep)
++{
++	unsigned long seq;
++
++	do {
++		seq = read_atomic_seqbegin(&xtime_lock);
++		*xtim = xtime_cache;
++		*wtom = wall_to_monotonic;
++		*sleep = total_sleep_time;
++	} while (read_atomic_seqretry(&xtime_lock, seq));
++}
++
++/**
++ * timekeeping_inject_sleeptime - Adds suspend interval to timekeeping values
++ * @delta: pointer to a timespec delta value
++ *
++ * For the RTC class's resume, as in 3.0: the wall clock moves on by the time spent
++ * suspended, the monotonic clock doesn't, and the boot-based one does.
++ */
++void timekeeping_inject_sleeptime(struct timespec *delta)
++{
++	unsigned long flags;
++
++	/* Make sure we don't set the clock twice */
++	if (read_persistent_clock())
++		return;
++
++	write_atomic_seqlock_irqsave(&xtime_lock, flags);
++	clocksource_forward_now();
++
++	xtime = timespec_add(xtime, *delta);
++	wall_to_monotonic = timespec_sub(wall_to_monotonic, *delta);
++	total_sleep_time = timespec_add(total_sleep_time, *delta);
++
++	update_xtime_cache(0);
++	clock->error = 0;
++	ntp_clear();
++	update_vsyscall(&xtime, clock);
++
++	write_atomic_sequnlock_irqrestore(&xtime_lock, flags);
++
++	/* signal hrtimers about time change */
++	clock_was_set();
+ }
+ 
+ unsigned long get_seconds(void)
