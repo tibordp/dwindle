@@ -27,7 +27,6 @@ use super::nl80211::{Bss, CIPHER_TKIP, Event, elements};
 
 const SIOCSIWAP: u32 = 0x8B14;
 const SIOCGIWAP: u32 = 0x8B15;
-const SIOCSIWMLME: u32 = 0x8B16;
 const SIOCSIWSCAN: u32 = 0x8B18;
 const SIOCGIWSCAN: u32 = 0x8B19;
 const SIOCSIWESSID: u32 = 0x8B1A;
@@ -62,7 +61,6 @@ const IW_ENCODE_EXT_SET_TX_KEY: u32 = 8;
 const IW_ENCODE_ALG_TKIP: u16 = 2;
 const IW_ENCODE_ALG_CCMP: u16 = 3;
 const IW_SCAN_THIS_ESSID: u16 = 2;
-const IW_MLME_DEAUTH: u16 = 0;
 const ARPHRD_ETHER: u16 = 1;
 
 const RTM_NEWLINK: u16 = 16;
@@ -177,8 +175,13 @@ impl Wext {
                     self.ours -= 1;
                     return None;
                 }
-                // The firmware is trying again by itself; the radio decides whether and where.
-                self.busy = true;
+                // A late event of dwindle's last stop: after a stop, the firmware doesn't try
+                // again by itself.
+                if !self.busy {
+                    return None;
+                }
+                // The join failed or the link was lost, and the firmware is trying again by
+                // itself; the radio decides whether and where.
                 if let Err(e) = self.stop() {
                     crate::log!("wifi: stopping the firmware's own reconnecting: {e}");
                 }
@@ -272,31 +275,30 @@ impl Wext {
         Ok(())
     }
 
-    /// Leaves the network. The disconnect event this brings is the radio's, as over nl80211.
-    pub fn disconnect(&mut self, reason: u16) -> io::Result<()> {
-        self.deauth(reason)?;
-        self.busy = false;
-        Ok(())
+    /// Leaves the network. The AR6003's driver sends no reason: its deauth, `SIOCSIWMLME`, takes
+    /// one but drops it, and is refused unless the driver is connected to the AP it's given.
+    /// The disconnect event this brings is kept from the radio, which has moved on: it would
+    /// otherwise end a join started straight after.
+    pub fn disconnect(&mut self, _reason: u16) -> io::Result<()> {
+        self.stop()
     }
 
     /// Leaves the network, or stops trying to join one, if the firmware is doing either; the
     /// disconnect event that brings is kept from the radio.
     fn stop(&mut self) -> io::Result<()> {
         if self.busy {
-            self.deauth(3)?;
+            self.essid_off()?;
             self.busy = false;
             self.ours += 1;
         }
         Ok(())
     }
 
-    /// The driver forgets the network's name and the AP asked for, and the firmware stops.
-    fn deauth(&self, reason: u16) -> io::Result<()> {
-        let mut mlme = Vec::with_capacity(20);
-        mlme.extend_from_slice(&IW_MLME_DEAUTH.to_ne_bytes());
-        mlme.extend_from_slice(&reason.to_ne_bytes());
-        mlme.extend_from_slice(&sockaddr_bytes(&[0; 6]));
-        self.point(SIOCSIWMLME, &mut mlme, 0).map(drop)
+    /// `iwconfig wlan0 essid off`: the driver forgets the network's name and the AP asked for,
+    /// and, if the firmware is connected or trying to connect, tells it to stop, which brings a
+    /// disconnect event. Unlike a deauth, the driver takes this whatever it's doing.
+    fn essid_off(&self) -> io::Result<()> {
+        self.point(SIOCSIWESSID, &mut [], 0).map(drop)
     }
 
     /// Installs a key: pairwise when `peer` is given, group otherwise. `seq` is the receive
@@ -612,6 +614,23 @@ mod tests {
         let (cmd, value) = stream_events(&gone).next().unwrap();
         assert!(w.event(cmd, value).is_none());
         assert!(matches!(w.event(cmd, value), Some(Event::Disconnect { .. })));
+    }
+
+    #[test]
+    fn a_disconnect_after_the_firmware_was_stopped_is_not_the_radios() {
+        let mut w = Wext {
+            sock: socket(libc::AF_INET, libc::SOCK_DGRAM, 0).unwrap(),
+            events: socket(libc::AF_INET, libc::SOCK_DGRAM, 0).unwrap(),
+            ifname: "wlan0".into(),
+            ifindex: 3,
+            request_rsn: None,
+            busy: false,
+            ours: 0,
+        };
+        let gone = event(SIOCGIWAP, &sockaddr_bytes(&[0; 6]));
+        let (cmd, value) = stream_events(&gone).next().unwrap();
+        assert!(w.event(cmd, value).is_none());
+        assert!(!w.busy);
     }
 
     #[test]
