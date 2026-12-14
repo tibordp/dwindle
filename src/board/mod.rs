@@ -125,6 +125,11 @@ pub struct Panel {
     /// Where the panel's pixel clock comes from on our kernel, where the board's own kernel has
     /// it otherwise than Amazon's source does.
     pub pixel_clock: Option<PixelClock>,
+    /// A file that reads other than `0` while the panel's controller is powered up, on a board
+    /// whose kernel leaves the controller running through a kexec, as Lab126's EPDC driver for
+    /// the Kindle 4 does, having no shutdown hook: our kernel doesn't come up from a jump made
+    /// while an update is being drawn. A jump waits for it to read `0`.
+    pub controller_powered: Option<&'static str>,
     /// The modules for the panel, the touchscreen or the buttons, in load order, with their
     /// parameters.
     pub modules: &'static [(&'static Module, &'static str)],

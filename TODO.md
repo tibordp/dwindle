@@ -280,7 +280,7 @@ dwindle runs on a Kindle Paperwhite 4 (Wi-Fi) since 2026-11-20, on our kernel. S
 ## The Kindle 4
 
 dwindle boots on a Kindle 4 (non-touch, yoshi, firmware 4.1.4) since 2026-12-13, on Amazon's
-2.6.31 kernel, with stock's sysvinit as recovery. Still to do:
+2.6.31 kernel, and on our kernel for it since 2026-12-14. Still to do:
 
 - **The panel's updates.** Areas are sent with `FBIO_EINK_UPDATE_DISPLAY_AREA`, partial or
   full. The driver has a fast effect too: `fx_update_fast`, 2, in the Kindle Touch's
@@ -294,9 +294,8 @@ dwindle boots on a Kindle 4 (non-touch, yoshi, firmware 4.1.4) since 2026-12-13,
   keeps it across restarts. Lab126's RTC driver treats the PMIC's, `rtc1`, as the one that
   survives everything and copies it over at boot; whether `rtc0` survives a power-off or an
   empty battery is untested.
-- **Our kernel** builds and boots by kexec from the shell (`modules/README.md`). Still to do:
-  main kexecing into it at boot; IPv6, TUN, the UTS namespace and the cgroup freezer and
-  cpuacct in its config; wario's small patches (timeconst-perl, meminfo, getrandom,
+- **Our kernel**, which main kexecs into at boot (`modules/README.md`). Still to do: IPv6,
+  TUN, the UTS namespace and the cgroup freezer and cpuacct in its config; wario's small patches (timeconst-perl, meminfo, getrandom,
   entropy-no-debit, no-tcpreset) and `dwindle_buffer`; `CLOCK_BOOTTIME` with timerfd,
   `/sys/power/wakeup_count`, `recvmmsg` and `prlimit64`, and the power button as a key; then
   dwindle's workarounds for 2.6.31 moved onto those.

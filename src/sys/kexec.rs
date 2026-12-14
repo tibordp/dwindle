@@ -248,9 +248,30 @@ pub fn load(image: &[u8], cmdline: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// How long a jump waits for the panel's controller to power down.
+const PANEL_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Waits, for at most [`PANEL_LIMIT`], until the panel's controller is powered down, on a board
+/// whose kernel would leave it running through the jump ([`crate::board::Panel::controller_powered`]).
+/// At boot on the Kindle 4, the controller is still drawing the initramfs's splash, for about
+/// 0.2 s more.
+fn wait_for_the_panel() {
+    let Some(path) = crate::board::get().panel.controller_powered else { return };
+    let powered = || std::fs::read_to_string(path).is_ok_and(|state| state.trim() != "0");
+    let start = std::time::Instant::now();
+    while powered() {
+        if start.elapsed() >= PANEL_LIMIT {
+            crate::log!("kexec: the panel's controller is still powered after {} s; jumping anyway", PANEL_LIMIT.as_secs());
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// Boots the loaded kernel. Only comes back if that can't start.
 pub fn exec() -> io::Error {
     if NATIVE.load(Ordering::Relaxed) {
+        wait_for_the_panel();
         return sys::ask_kernel(REBOOT_KEXEC);
     }
     match device() {

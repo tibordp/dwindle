@@ -491,8 +491,13 @@ have. The patches:
 Amazon's kernel for the Kindle 4 was built with kexec and `/proc/atags`, so it needs no
 `dwindle_kexec`: dwindle loads our kernel with `kexec_load`, with the ATAGs from `/proc/atags`
 and its own command line in them, and asks for the jump with `reboot`, from a child, as for a
-restart ([`sys/kexec.rs`](../src/sys/kexec.rs)). The Kindle 4's main build, `base`, has no
-kernel built in; built with `base,kernel` and `DWINDLE_PLATFORM=yoshi`, it has ours.
+restart ([`sys/kexec.rs`](../src/sys/kexec.rs)). The Kindle 4's main build is `base,kernel`
+with `DWINDLE_PLATFORM=yoshi`.
+
+Lab126's EPDC driver has no shutdown hook, so a jump leaves the panel's controller as it was,
+and our kernel doesn't come up from a jump made while an update is being drawn. At boot, main
+is about 5 s in, and the initramfs's splash takes about 0.2 s more; the jump waits until
+`mxc_epdc_powerup` reads `0`.
 
 Lab126's watchdog driver starts the watchdog as it loads and feeds it from a kernel timer, so a
 kernel that hangs once that driver is up isn't reset by it; one that hangs before then is.

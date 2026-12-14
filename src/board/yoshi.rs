@@ -21,6 +21,9 @@ pub static TEQUILA: Board = Board {
         framebuffer: "/dev/fb0",
         amazons_driver: None,
         pixel_clock: None,
+        // Lab126's EPDC driver has no shutdown hook, and the initramfs's splash is still being
+        // drawn when main jumps at boot.
+        controller_powered: Some("/sys/devices/platform/mxc_epdc_fb/mxc_epdc_powerup"),
         width: 600,
         driver: crate::ui::display::Driver::Yoshi,
         // As stock loads them: the waveform's and the eink layer's modules, Freescale's driver

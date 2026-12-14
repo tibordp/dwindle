@@ -4,7 +4,7 @@
 #   scripts/kindle.sh build            cross-compile the builds (needs cargo-zigbuild): the main
 #                                      build for each of Lab126's platforms, wario, rex and yoshi,
 #                                      or for DWINDLE_PLATFORM alone, with our kernel from
-#                                      kernel/out/<platform> (yoshi's runs on Amazon's), into
+#                                      kernel/out/<platform>, into
 #                                      target/<platform>; recovery and the shim, the same for
 #                                      every platform
 #
@@ -98,12 +98,12 @@ platform_through() {
     fi
 }
 
-# The main build for a platform, with our kernel for it built in, except on yoshi, which
-# runs on Amazon's kernel and has no touchscreen, for which Trackpad is left out.
+# The main build for a platform, with our kernel for it built in. Yoshi has no touchscreen, so
+# Trackpad is left out of its build.
 build() {
     [ -z "${DWINDLE_RELEASE:-}" ] || return 0
     features=
-    [ "$1" = yoshi ] && features="--no-default-features --features base"
+    [ "$1" = yoshi ] && features="--no-default-features --features base,kernel"
     # shellcheck disable=SC2086
     DWINDLE_PLATFORM=$1 CARGO_TARGET_DIR=target/$1 cargo zigbuild --release --target "$TARGET" $features
     echo "main for $1 $(wc -c < "$(main_bin "$1")") bytes"
@@ -211,12 +211,7 @@ case "$cmd" in
             trap "sync; mount -o ro,remount /" EXIT
             [ -e /sbin/init.orig ] || cp -p /sbin/init /sbin/init.orig
             cp /tmp/dwindle /sbin/dwindle.new && chmod 755 /sbin/dwindle.new && mv /sbin/dwindle.new /sbin/dwindle.main
-            # The Kindle 4 keeps stock as its recovery: dwindle'"'"'s recovery build is untried there.
-            if [ "'"$platform"'" = yoshi ]; then
-                [ -e /sbin/dwindle.recovery ] || cp -p /sbin/init.orig /sbin/dwindle.recovery
-            else
-                cp /tmp/dwindle-recovery /sbin/dwindle.new && chmod 755 /sbin/dwindle.new && mv /sbin/dwindle.new /sbin/dwindle.recovery
-            fi
+            cp /tmp/dwindle-recovery /sbin/dwindle.new && chmod 755 /sbin/dwindle.new && mv /sbin/dwindle.new /sbin/dwindle.recovery
             cp /tmp/init.dwindle /sbin/init.new && chmod 755 /sbin/init.new && mv /sbin/init.new /sbin/init
             # Where dwindle mounts its data partition. The Kindle 4 has no /var/local on its
             # root, only in the /var that stock mounts over it, so it is made on the root itself.

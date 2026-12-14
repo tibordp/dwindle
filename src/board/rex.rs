@@ -29,6 +29,7 @@ pub static JAEGER: Board = Board {
         }),
         width: 600,
         pixel_clock: None,
+        controller_powered: None,
         driver: crate::ui::display::Driver::Rex,
         // The panel's driver is loaded already, by Amazon's initramfs.
         modules: &[(&modules::CYTTSP5, ""), (&modules::CYTTSP5_I2C, "")],
@@ -127,6 +128,7 @@ pub static MOONSHINE: Board = Board {
             source: 41,
             rate: 320_000_000,
         }),
+        controller_powered: None,
         driver: crate::ui::display::Driver::Rex,
         // A Goodix touchscreen. Some Paperwhite 4s have the basic 10th generation's Parade one
         // instead, which stock finds by asking for each at its I2C address; dwindle loads only

@@ -37,10 +37,9 @@ A fourth board, the Kindle 4 (2011, yoshi: an i.MX508 with 256 MiB, a 600×800 p
 buttons instead of a touchscreen), boots the main build without our kernel, on Amazon's
 2.6.31. Its buttons drive the interface, it reads its battery and sleeps, and it joins
 Wi-Fi through Atheros's own AR6003 driver, over wireless extensions: what's left is in TODO.md.
-Our kernel for it, Amazon's 2.6.31 with a few patches, builds and boots by kexec from the shell
+Main kexecs at boot into our kernel for it, Amazon's 2.6.31 with a few patches
 ([modules/README.md](../modules/README.md)).
-`scripts/kindle.sh` builds and installs it like the others,
-with stock's init as its recovery.
+`scripts/kindle.sh` builds and installs it like the others, recovery included.
 
 All three in the table have a frontlight and a USB port, used as a device. Every rex Kindle's device tree
 is compatible with `amzn,imx6sll-rex`, and the Paperwhite 4's is told by a node for its
@@ -278,7 +277,7 @@ empty in another process.
 `Cargo.toml`'s default features, `full` and `kernel`, make the main build;
 `--no-default-features` makes recovery, and `--no-default-features --features full` the main
 build without our kernel. `full` is `base` and `touch`, and the Kindle 4, which has no
-touchscreen and runs on Amazon's kernel, is built with `base` alone. `scripts/test.sh` tests
+touchscreen, is built with `base` and `kernel`. `scripts/test.sh` tests
 all three, `scripts/kindle.sh build` builds main and recovery, and the build fails if the recovery binary mentions `/var/local`,
 `authorized_keys` or our kernel's release.
 
