@@ -322,9 +322,19 @@ fn leave(how: libc::c_int) -> ! {
     crate::log!("syncing the disks");
     unsafe { libc::sync() };
     crate::log!("asking the kernel to {}", if how == libc::RB_POWER_OFF { "power off" } else { "restart" });
-    // Asked from a child, as stock's reboot command asks: to restart, the kernel maps the
-    // asking process's low memory 1:1, which breaks the process's other threads that run
-    // while the board's reset code waits, as the Kindle 4's does on its PMIC.
+    crate::log!("the kernel wouldn't: {}", ask_kernel(how));
+    // Only reached if the reboot syscall failed; the panic sysctl or the
+    // hardware reset are all that's left.
+    loop {
+        std::thread::park();
+    }
+}
+
+/// `reboot(how)`, asked from a child, as stock's reboot command asks: to restart, the kernel
+/// maps the asking process's low memory 1:1, which breaks the process's other threads that
+/// run while the board's reset code waits, as the Kindle 4's does on its PMIC. Back only if
+/// the kernel wouldn't.
+pub(crate) fn ask_kernel(how: libc::c_int) -> io::Error {
     match unsafe { libc::fork() } {
         0 => unsafe {
             libc::reboot(how);
@@ -332,24 +342,18 @@ fn leave(how: libc::c_int) -> ! {
         },
         -1 => {
             crate::log!("fork: {}; asking from PID 1", io::Error::last_os_error());
-            if unsafe { libc::reboot(how) } != 0 {
-                crate::log!("the kernel wouldn't: {}", io::Error::last_os_error());
-            }
+            unsafe { libc::reboot(how) };
+            io::Error::last_os_error()
         }
         child => {
             let mut status = 0;
             // Back only if the child is: the reaper may have taken its status first.
             if unsafe { libc::waitpid(child, &mut status, 0) } == child && libc::WIFEXITED(status) {
-                crate::log!("the kernel wouldn't: {}", io::Error::from_raw_os_error(libc::WEXITSTATUS(status)));
+                io::Error::from_raw_os_error(libc::WEXITSTATUS(status))
             } else {
-                crate::log!("the kernel wouldn't");
+                io::Error::other("the child asking went without saying why")
             }
         }
-    }
-    // Only reached if the reboot syscall failed; the panic sysctl or the
-    // hardware reset are all that's left.
-    loop {
-        std::thread::park();
     }
 }
 

@@ -306,7 +306,9 @@ mod tests {
     #[cfg(feature = "kernel")]
     #[test]
     fn every_module_the_bundles_boards_load_is_built_in() {
-        assert!(built(bundle::AMAZONS, KEXEC.path).is_some(), "no kexec for Amazon's kernel, to boot ours");
+        if !bundle_platform().amazons_kernel_has_kexec() {
+            assert!(built(bundle::AMAZONS, KEXEC.path).is_some(), "no kexec for Amazon's kernel, to boot ours");
+        }
         for module in bundle_platform().boards().iter().flat_map(|b| b.modules()) {
             if module.kind != Kind::AmazonsOnly {
                 assert!(source(module, &Kernel::Bundled).is_ok(), "{} isn't built in for our kernel", module.path);
@@ -320,7 +322,7 @@ mod tests {
     #[cfg(feature = "kernel")]
     #[test]
     fn on_amazons_ours_are_built_in_and_stocks_on_the_root() {
-        if bundle_is_for_this_board() {
+        if bundle_is_for_this_board() && !bundle_platform().amazons_kernel_has_kexec() {
             assert!(matches!(source(&KEXEC, &Kernel::Amazons), Ok(Source::Built(_))));
         }
         assert!(matches!(source(stocks(), &Kernel::Amazons), Ok(Source::Disk(path)) if path.ends_with(stocks().path)));

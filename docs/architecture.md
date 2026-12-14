@@ -37,6 +37,8 @@ A fourth board, the Kindle 4 (2011, yoshi: an i.MX508 with 256 MiB, a 600×800 p
 buttons instead of a touchscreen), boots the main build without our kernel, on Amazon's
 2.6.31. Its buttons drive the interface, it reads its battery and sleeps, and it joins
 Wi-Fi through Atheros's own AR6003 driver, over wireless extensions: what's left is in TODO.md.
+Our kernel for it, Amazon's 2.6.31 with a few patches, builds and boots by kexec from the shell
+([modules/README.md](../modules/README.md)).
 `scripts/kindle.sh` builds and installs it like the others,
 with stock's init as its recovery.
 

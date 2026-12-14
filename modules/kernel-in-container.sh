@@ -15,6 +15,11 @@ case "$platform" in
         VERMAGIC="$RELEASE SMP preempt mod_unload modversions ARMv7 p2v8"
         AMAZONS=/in/rex/config-4.1.15-lab126 FRAGMENT=/in/rex/kernel.config PATCHES=/in/rex/patches
         ;;
+    yoshi)
+        LINUX=linux-2.6.31 RELEASE=2.6.31-rt11-dwindle TREE=/k/yoshi-dwindle
+        VERMAGIC="$RELEASE mod_unload ARMv7 "
+        AMAZONS=/in/yoshi/config-2.6.31-rt11-lab126 FRAGMENT=/in/yoshi/kernel.config PATCHES=/in/yoshi/patches
+        ;;
     *) echo "no platform $platform" >&2; exit 2 ;;
 esac
 JOBS=$(nproc)
@@ -22,7 +27,13 @@ JOBS=$(nproc)
 if [ ! -d "$TREE" ]; then
     echo "unpacking..."
     mkdir "$TREE.new"
-    tar xzOf /archive.tar.gz "gplrelease/$LINUX.tar.gz" | tar xz -C "$TREE.new"
+    # The Kindle 4's source has its kernel as a .tar.bz2, in a directory of its own, the
+    # others' as a .tar.gz with none.
+    if tar tzf /archive.tar.gz "gplrelease/$LINUX.tar.bz2" > /dev/null 2>&1; then
+        tar xzOf /archive.tar.gz "gplrelease/$LINUX.tar.bz2" | tar xj --strip-components=1 -C "$TREE.new"
+    else
+        tar xzOf /archive.tar.gz "gplrelease/$LINUX.tar.gz" | tar xz -C "$TREE.new"
+    fi
     mv "$TREE.new" "$TREE"
 fi
 cd "$TREE"
@@ -101,8 +112,8 @@ done
 ID=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
 export KBUILD_BUILD_USER=dwindle KBUILD_BUILD_HOST=kindle KBUILD_BUILD_VERSION=1 KBUILD_BUILD_TIMESTAMP="dwindle $BUILD $ID"
 # mkcompile_h keeps compile.h when only the version line differs, which would keep the first
-# build's commit there.
-rm -f include/generated/compile.h
+# build's commit there. 2.6.31 keeps it in include/linux.
+rm -f include/generated/compile.h include/linux/compile.h
 # Emulated make now and then loses track of a child; it carries on from where it was.
 for try in 1 2 3; do make -j"$JOBS" zImage modules > /tmp/kernel.log 2>&1 && break; done || { grep -B2 -A12 -E 'error|Error' /tmp/kernel.log | tail -60; exit 1; }
 [ "$(cat include/config/kernel.release)" = "$RELEASE" ] || { echo "the release is $(cat include/config/kernel.release), not $RELEASE" >&2; exit 1; }
@@ -131,6 +142,12 @@ kexec() {
 if [ "$platform" = wario ]; then
     extra dwindle_buffer buffer
     extra dwindle_kexec kexec
+fi
+# Yoshi's Amazon kernel was built with kexec, so it needs no module of ours: an empty directory
+# for it, where dwindle's build looks.
+if [ "$platform" = yoshi ]; then
+    rm -rf "/out/lib/modules/2.6.31-rt11-lab126"
+    mkdir -p "/out/lib/modules/2.6.31-rt11-lab126"
 fi
 
 # All of it laid out as on the Kindle's root, each module checked to be this kernel's.

@@ -45,6 +45,12 @@ impl Platform {
         [Platform::Wario, Platform::Rex, Platform::Yoshi].into_iter().find(|p| p.name() == name)
     }
 
+    /// Whether Amazon's kernel for it was built with kexec, so that booting ours needs no module
+    /// of ours: the Kindle 4's 2.6.31 was, the later ones weren't.
+    pub fn amazons_kernel_has_kexec(self) -> bool {
+        self == Platform::Yoshi
+    }
+
     /// The Kindles on it that dwindle knows.
     pub fn boards(self) -> &'static [&'static Board] {
         static WARIO: [&Board; 1] = [&wario::MUSCAT];

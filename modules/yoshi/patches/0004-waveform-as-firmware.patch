@@ -1,0 +1,139 @@
+The Kindle 4's eink layer asks for the waveform as firmware when /mnt/wfm has none.
+
+Lab126's eink layer reads the gzipped waveform proxy from /mnt/wfm/waveform_to_use.gz,
+where the initramfs has mounted the waveform's FAT filesystem, from the raw area before p1.
+Our kernel has no initramfs, so when that file isn't there, the layer asks for it as
+firmware, waveform_to_use.gz, through the EPDC's device, which the HAL hands it: the way
+Freescale's EPDC driver asks for the waveform on the Paperwhite 3, which Lab126 replaced with
+the path here. dwindle answers a firmware request from the EPDC with the waveform read from
+that filesystem. A kernel booted from U-Boot, with the initramfs, never asks.
+
+--- a/drivers/video/eink/fslepdc/fslepdc_hal.c	2026-12-14 01:20:23
++++ b/drivers/video/eink/fslepdc/fslepdc_hal.c	2026-12-14 01:20:42
+@@ -208,6 +208,7 @@
+ 
+         // Read in the waveform and waveform proxy files.
+         //
++        einkwf_panel_set_firmware_device(mxc_epdc_get_device());
+         fslepdc_waveform_proxy = einkwf_panel_get_waveform(fslepdc_wf_to_use, &waveform_proxy_size);
+         
+         // Upon success, pass the waveform proxy file to the EPDC.  Otherwise,
+--- a/drivers/video/eink/waveform/eink_panel.c	2026-12-14 01:20:23
++++ b/drivers/video/eink/waveform/eink_panel.c	2026-12-14 01:20:42
+@@ -3,6 +3,7 @@
+ #include <linux/zlib.h>
+ #include <linux/vmalloc.h>
+ #include <linux/mxcfb.h>
++#include <linux/firmware.h>
+ 
+ #include "builtin_waveform.h"
+ 
+@@ -11,6 +12,7 @@
+ static int  panel_waveform_size = 0;
+ static bool spi_registered = false;
+ static char *waveform_proxy_buffer = NULL;
++static struct device *panel_firmware_device = NULL;
+ 
+ static panel_flash_select get_flash_select(void);
+ static void set_flash_select(panel_flash_select flash_select);
+@@ -345,7 +347,32 @@
+ }
+ 
+ #define WAVEFORM_PROXY_GZIPPED_PATH "/mnt/wfm/waveform_to_use.gz"
++#define WAVEFORM_PROXY_FIRMWARE     "waveform_to_use.gz"
+ 
++// The gzipped waveform proxy, asked for as firmware through the EPDC's device, as the
++// Paperwhite 3's EPDC driver asks for its waveform: for a kernel booted with no initramfs to
++// have mounted the waveform's filesystem at /mnt/wfm.
++//
++static u8 *request_waveform_proxy_gzipped(int *waveform_proxy_size)
++{
++    const struct firmware *fw = NULL;
++    u8 *result = NULL;
++
++    if ( !panel_firmware_device || request_firmware(&fw, WAVEFORM_PROXY_FIRMWARE, panel_firmware_device) )
++        return NULL;
++
++    if ( fw->size <= EINK_WAVEFORM_FILESIZE && (result = vmalloc(fw->size)) )
++    {
++        memcpy(result, fw->data, fw->size);
++        *waveform_proxy_size = fw->size;
++    }
++    else
++        printk(KERN_ERR "%s: %zu bytes, more than %d\n", WAVEFORM_PROXY_FIRMWARE, fw->size, EINK_WAVEFORM_FILESIZE);
++
++    release_firmware(fw);
++    return result;
++}
++
+ static u8 *use_panel_proxy(int *waveform_proxy_size)
+ {
+     u8 *result = NULL, *waveform_proxy_gzipped = NULL;
+@@ -354,6 +381,9 @@
+     // First, attempt to read the gzipped waveform proxy file in.
+     //
+     waveform_proxy_gzipped = read_waveform_file_proxy(WAVEFORM_PROXY_GZIPPED_PATH, waveform_proxy_size);
++
++    if ( !waveform_proxy_gzipped )
++        waveform_proxy_gzipped = request_waveform_proxy_gzipped(waveform_proxy_size);
+ 
+     if ( waveform_proxy_gzipped )
+     {
+--- a/drivers/video/eink/waveform/waveform.c	2026-12-14 01:20:23
++++ b/drivers/video/eink/waveform/waveform.c	2026-12-14 01:20:42
+@@ -352,6 +352,11 @@
+     return panel_read_waveform_from_file(waveform_file_path, waveform_proxy_size);
+ }
+ 
++void einkwf_panel_set_firmware_device(struct device *dev)
++{
++    panel_firmware_device = dev;
++}
++
+ void einkwf_panel_waveform_free(u8 *waveform_proxy)
+ {
+     panel_waveform_free(waveform_proxy);
+@@ -1254,6 +1259,7 @@
+ 
+ EXPORT_SYMBOL(einkwf_panel_flash_present);
+ EXPORT_SYMBOL(einkwf_panel_get_waveform);
++EXPORT_SYMBOL(einkwf_panel_set_firmware_device);
+ EXPORT_SYMBOL(einkwf_panel_waveform_free);
+ EXPORT_SYMBOL(einkwf_panel_get_waveform_mode);
+ EXPORT_SYMBOL(einkwf_panel_set_update_modes);
+--- a/drivers/video/mxc/mxc_epdc_fb_lab126.c	2026-12-14 01:20:23
++++ b/drivers/video/mxc/mxc_epdc_fb_lab126.c	2026-12-14 01:20:42
+@@ -176,6 +176,13 @@
+ 	fb_data->wv_file_size = 0;
+ }
+ 
++/* The EPDC's device, to ask for the waveform as firmware with. */
++struct device *mxc_epdc_get_device(void)
++{
++	return g_fb_data ? g_fb_data->dev : NULL;
++}
++
++EXPORT_SYMBOL(mxc_epdc_get_device);
+ EXPORT_SYMBOL(mxc_epdc_power_state);
+ EXPORT_SYMBOL(mxc_epdc_get_var_fix_info);
+ EXPORT_SYMBOL(mxc_epdc_fb_set);
+--- a/include/linux/einkwf.h	2026-12-14 01:20:23
++++ b/include/linux/einkwf.h	2026-12-14 01:20:42
+@@ -116,6 +116,8 @@
+ 
+ bool einkwf_panel_flash_present(void);
+ u8 *einkwf_panel_get_waveform(char *waveform_file_path, int *waveform_proxy_size);
++struct device;
++void einkwf_panel_set_firmware_device(struct device *dev);
+ void einkwf_panel_get_waveform_info(eink_waveform_info_t *info);
+ char *einkwf_panel_get_waveform_version_string(eink_waveform_version_string_t which_string);
+ void einkwf_panel_waveform_free(u8 *waveform_proxy);
+--- a/include/linux/mxcfb_epdc_kernel.h	2026-12-14 01:20:23
++++ b/include/linux/mxcfb_epdc_kernel.h	2026-12-14 01:20:42
+@@ -47,5 +47,6 @@
+ 
+ void mxc_epdc_set_wv_file(void *wv_file, char *wv_file_name, int wv_file_size);
+ void mxc_epdc_clr_wv_file(void);
++struct device *mxc_epdc_get_device(void);
+ 
+ #endif

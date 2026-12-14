@@ -1,0 +1,1103 @@
+Three headers Amazon's 2.6.31 for the Kindle 4 includes and their published source for it
+(4.1.4) left out: <llog.h>, Lab126's logging macros, used by the board, the button and keypad
+drivers and the panel's HAL; <battery_id.h>, the battery IDs the battery driver accepts,
+without which a battery it doesn't know of has its charging turned off; and <linux/einkfb.h>,
+the interface of the panel's driver.
+
+From: include/llog.h, include/battery_id.h and include/linux/einkfb.h of Amazon's 2.6.31 for
+the Kindle Touch, the same platform, in their source for firmware 5.1.0
+(Kindle_src_5.1.0_1557760049.tar.gz), unchanged. battery_id.h's Tequila IDs (12, 76, 140, 204)
+are the ones stock's kernel image has at the address its /proc/kallsyms gives for
+tequila_valid_ids, and the K4's battery says 12.
+
+--- /dev/null
++++ b/include/battery_id.h
+@@ -0,0 +1,31 @@
++/*
++ * battery_id.h
++ *
++ * (C) Copyright 2011 Amazon Technologies, Inc.  All rights reserved.
++ *
++ * See file CREDITS for list of people who contributed to this
++ * project.
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License as
++ * published by the Free Software Foundation; either version 2 of
++ * the License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, write to the Free Software
++ * Foundation, Inc., 59 Temple Place, Suite 330, Boston,
++ * MA 02111-1307 USA
++ */
++
++#ifndef __BATTERY_ID_H__
++#define __BATTERY_ID_H__
++
++const int tequila_valid_ids[] = { 12, 76, 140, 204 };
++const int whitney_valid_ids[] = { 8, 72, 136, 200 };
++
++#endif
+--- /dev/null
++++ b/include/llog.h
+@@ -0,0 +1,530 @@
++/* File llog.h - Macros for uniform logging
++ * Copyright 2008-2011 Amazon.com, Inc. or its affiliates. All Rights Reserved.
++ * Author: saileshr@lab126.com
++ */
++#ifndef __LLOG_H__
++#define __LLOG_H__
++
++/* ******************************************************
++ * DOCUMENTATION
++ * ******************************************************
++ *
++ * INTRODUCTION
++ * --------------
++ * This header file provides logging macros.  The format of the output is
++ * defined in such a way that it can be parsed easily to gather
++ * data or for testing.
++ *
++ * There are several log levels.  The format of logging differs between
++ * DEBUGx levels and other log levels.  Any non-debug log message will
++ * contain the following information:
++ *     timestamp
++ *     component name (either process name or custom)
++ *     (optional) subcomponent name
++ *     message severity (crit, err etc.)
++ *     message id string: A short string that identifies the type of message
++ *     arguments in name/value pairs
++ *     (optional) human readable information string
++ *
++ * LOG MESSAGES AND EVENTS
++ * -----------------------
++ * This log mechanism provides for logging "events".  Events are significant
++ * happenings in the system that are tracked for information gathering or
++ * other purposes.  Every component will get requirements for the events
++ * it must log.  These events must be logged using the provided event logging
++ * interface.
++ *
++ * Some elements of the above list are provided by syslog.  Rest need to
++ * be provided by developer when logging the message.
++ *
++ * LOG LEVELS
++ * ----------
++ * The following log levels are available:
++ *     LLOG_LEVEL_CRIT: An unrecoverable error. System may be unstable
++ *     LLOG_LEVEL_ERROR: Serious error.  System may recover from it.
++ *     LLOG_LEVEL_WARN: Unexpected situation that is handled
++ *     LLOG_LEVEL_INFO: Normal but significant event
++ *     LLOG_LEVEL_DEBUGx: Debug messages
++ *     LLOG_LEVEL_PERF: Performance messages
++ *
++ * LOGGING INTERFACE OVERVIEW
++ * --------------------------
++ * The interface for logging any non-debug messages is similar.
++ * LLOG_<LEVEL>( msg_id_str, args_format, msg_format, ... )
++ * and
++ * LLOGS_<LEVEL>( sub_component_str, msg_id_str, args_format, msg_format, ... )
++ * where,
++ * sub_component_str: Name of the subcomponent.  If you use LLOG_... interface
++ * subcomponent defaults to the default subcomponent "def"
++ *
++ * msg_id_str: A short message id string
++ *
++ * arg_format: The format for the name value pairs of information that
++ * goes along with the msg_id
++ *
++ * msg_format: A free format string for human readable message
++ *
++ * followed by var args
++ *
++ *
++ * Debug messages look like:
++ * LLOG_DEBUGx( msg_format, ... )
++ * and
++ * LLOGS_DEBUGx( sub_component_str, msg_format, ... )
++ *
++ * USING THE LOGGING INTERFACE
++ * ---------------------------
++ * A component that uses the logging interface must do the following:
++ * 1. Define a variable to store the current log level (LLOG_G_LOG_MASK).
++ * this variable determines that messages are logged.  The value is an
++ * OR'd value of all the log levels that need to be allowed
++ * This variable must be defined once per component that uses logging
++ *
++ * 2. Include lab126_log.h file in the component.
++ *
++ * 3. Call LLOG_INIT before making any other calls to logging
++ *
++ * 4. Use the logging interface for logging
++ *
++ * DETAILED INTERFACE DESCRIPTION
++ * ------------------------------
++ * Embedded within the header file. Look for Doxygen style comments
++ * (slash and double asterisk)
++ *
++ */
++
++// Include appropriate headers depending on whether we are in kernel or not
++#ifndef __KERNEL__
++#include <syslog.h>
++#include <stdarg.h>
++
++// If we are not in kernel, define KERN_ERR etc to avoid compiler errors
++// We don't actually use these constants but are used in intermediate macros for
++// ease of making this header file
++#define KERN_EMERG      "<0>"   /* system is unusable */
++#define KERN_ALERT      "<1>"   /* action must be taken immediately */
++#define KERN_CRIT       "<2>"   /* critical conditions */
++#define KERN_ERR        "<3>"   /* error conditions */
++#define KERN_WARNING    "<4>"   /* warning conditions */
++#define KERN_NOTICE     "<5>"   /* normal but significant condition */
++#define KERN_INFO       "<6>"   /* informational */
++#define KERN_DEBUG      "<7>"   /* debug-level messages */
++#define KERN_PERF       "<8>"   /* performance-level messages */
++#else
++
++// FIXME: Do we need to include any headers for kernel?
++// Define syslog specific stuff to avoid compiler warnings
++// We don't actually use these constants but are used in intermediate macros for
++// ease of making this header file
++#define LOG_EMERG   0   /* system is unusable */
++#define LOG_ALERT   1   /* action must be taken immediately */
++#define LOG_CRIT    2   /* critical conditions */
++#define LOG_ERR     3   /* error conditions */
++#define LOG_WARNING 4   /* warning conditions */
++#define LOG_NOTICE  5   /* normal but significant condition */
++#define LOG_INFO    6   /* informational */
++#define LOG_DEBUG   7   /* debug-level messages */
++#define LOG_PERF    8   /* performance-level messages */
++#define LOG_LOCAL0  (16<<3) /* reserved for local use */
++#define LOG_LOCAL1  (17<<3) /* reserved for local use */
++#define LOG_LOCAL2  (18<<3) /* reserved for local use */
++#define LOG_LOCAL3  (19<<3) /* reserved for local use */
++#define LOG_LOCAL4  (20<<3) /* reserved for local use */
++#define LOG_LOCAL5  (21<<3) /* reserved for local use */
++#define LOG_LOCAL6  (22<<3) /* reserved for local use */
++#define LOG_LOCAL7  (23<<3) /* reserved for local use */
++
++#endif
++
++#define LLOG_MSG_ID_CRIT    "C"
++#define LLOG_MSG_ID_ERR     "E"
++#define LLOG_MSG_ID_WARN    "W"
++#define LLOG_MSG_ID_INFO    "I"
++#define LLOG_MSG_ID_DEBUG   "D"
++#define LLOG_MSG_ID_EVENT   "T"
++#define LLOG_MSG_ID_PERF    "P"
++
++#ifndef LLOG_G_LOG_MASK
++#define LLOG_G_LOG_MASK g_lab126_log_mask
++#endif
++
++/**
++ * The following must be declared somewhere in the code
++ * This variable determines which log messages are logged.
++ * All log levels that need to be logged must be OR'd.
++ * This variable can be changed at run time to change the log level
++ * dynamically.
++ */
++extern unsigned int LLOG_G_LOG_MASK;
++
++/**
++ * The following are the available log levels.  They can be OR'd to form
++ * a log mask
++ */
++#define LLOG_LEVEL_CRIT		0x04000000
++#define LLOG_LEVEL_ERROR	0x02000000
++#define LLOG_LEVEL_WARN		0x01000000
++#define LLOG_LEVEL_INFO		0x00800000
++#define	LLOG_LEVEL_EVENT	0x00200000
++#define LLOG_LEVEL_DEBUG0	0x00008000
++#define LLOG_LEVEL_DEBUG1	0x00004000
++#define LLOG_LEVEL_DEBUG2	0x00002000
++#define LLOG_LEVEL_DEBUG3	0x00001000
++#define LLOG_LEVEL_DEBUG4	0x00000800
++#define LLOG_LEVEL_DEBUG5	0x00000400
++#define LLOG_LEVEL_DEBUG6	0x00000200
++#define LLOG_LEVEL_DEBUG7	0x00000100
++#define LLOG_LEVEL_DEBUG8	0x00000080
++#define LLOG_LEVEL_DEBUG9	0x00000040
++#define LLOG_LEVEL_PERF		0x00000020
++/**
++ * The following masks can be used for filter log messages
++ */
++#define LLOG_LEVEL_MASK_DEBUG		0x0000FFFF
++#define LLOG_LEVEL_MASK_INFO		0x00FF0000
++#define	LLOG_LEVEL_MASK_EXCEPTIONS	0xFF000000
++#define	LLOG_LEVEL_MASK_ALL			0xFFFFFFFF
++
++#define _LLOG_LEVEL_DEFAULT	(LLOG_LEVEL_MASK_INFO|LLOG_LEVEL_MASK_EXCEPTIONS)
++#define _LSUBCOMP_DEFAULT "def"
++
++/**
++ * Log facilities can be dedicated for different daemons.
++ * All events are logged as facility LOG_FACILITY_EVENTS
++ */
++#define LLOG_FACILITY_DEFAULT	LOG_LOCAL0
++#define LLOG_FACILITY_EVENTS 	LOG_LOCAL1
++#define LLOG_FACILITY_POWERD 	LOG_LOCAL2
++#define LLOG_FACILITY_CVM		LOG_LOCAL3
++#define LLOG_FACILITY_SYSTEM	LOG_LOCAL4
++
++/**
++ * LLOG_INIT must be called before using the logging interface.
++ * Log mask is initialized to allow all non-debug messages.
++ * Please note that the interface is different for
++ * kernel and non-kernel components
++ */
++#ifndef __KERNEL__
++#	define LLOG_INIT( str_comp_name, facility ) \
++		LLOG_G_LOG_MASK = _LLOG_LEVEL_DEFAULT;\
++		openlog( str_comp_name, LOG_CONS | LOG_PID, facility )
++#else
++#	define LLOG_INIT() \
++		LLOG_G_LOG_MASK = _LLOG_LEVEL_DEFAULT
++#endif
++
++
++/**
++ * Sets the mask to allow log messages
++ */
++#define LLOG_SET_MASK( new_mask ) \
++	LLOG_G_LOG_MASK = new_mask
++
++#ifndef __KERNEL__
++   #define _LLOGMSG_PRINT( kern_level, syslog_level, format, ... ) \
++		syslog( syslog_level, format , ##__VA_ARGS__ )
++#else
++   #ifndef LLOG_KERNEL_COMP
++   #define LLOG_KERNEL_COMP "kernel"
++   #endif
++   #define _LLOGMSG_PRINT( kern_level, syslog_level, format, ... ) \
++		printk( kern_level LLOG_KERNEL_COMP ": " format , ##__VA_ARGS__ )
++#endif
++
++/**
++ * Logs an event at the specified level (kern_level is ignored unless
++ * __KERNEL__ is defined) IFF log_level is selected by the current log mask.
++ * For internal use by the other macros only.
++ * The do/while() is included so that if this macro is used (directly or
++ * indirectly) in an "if" statement without braces, it won't "eat" an "else"
++ * that follows it.
++ */
++#define _LLOGMSG_CHK( kern_level, syslog_level, log_level, format, ... ) \
++		do { if( log_level & LLOG_G_LOG_MASK ) _LLOGMSG_PRINT( kern_level, syslog_level, format , ## __VA_ARGS__ ); } while (0)
++
++#define _LLOGMSG_FORMAT( kern_level, syslog_level, log_level, str_subcomp, msg_id_char, msg_id_str, args_format, msg_format, ... ) \
++	_LLOGMSG_CHK( kern_level, syslog_level, log_level, msg_id_char " " str_subcomp ":"  msg_id_str ":" args_format ":" msg_format , ## __VA_ARGS__ )
++
++/**
++ * Logs an event.  Accepts a subcomponent string
++ */
++#define LLOGS_EVENT( str_subcomp, str_evt_id, evt_args_format, evt_msg_format, ... ) \
++	_LLOGMSG_FORMAT( KERN_INFO, LOG_INFO | LLOG_FACILITY_EVENTS, LLOG_LEVEL_EVENT, str_subcomp, LLOG_MSG_ID_EVENT, str_evt_id, evt_args_format, evt_msg_format , ## __VA_ARGS__ )
++
++/**
++ * Logs an event. Uses default subcomponent
++ */
++#define LLOG_EVENT( str_evt_id, evt_args_format, evt_msg_format, ... ) \
++	LLOGS_EVENT( _LSUBCOMP_DEFAULT, str_evt_id, evt_args_format, evt_msg_format, ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_CRIT.  Accepts a subcomponent string
++ */
++#define LLOGS_CRIT( str_subcomp, str_error_id, err_args_format, err_msg_format, ... ) \
++	    _LLOGMSG_FORMAT( KERN_CRIT, LOG_EMERG, LLOG_LEVEL_CRIT, str_subcomp, LLOG_MSG_ID_CRIT, str_error_id, err_args_format, err_msg_format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_CRIT and default subcomponent
++ */
++#define LLOG_CRIT( str_error_id, err_args_format, err_msg_format, ... ) \
++		LLOGS_CRIT( _LSUBCOMP_DEFAULT, str_error_id, err_args_format, err_msg_format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_ERROR.  Accepts a subcomponent string
++ */
++#define LLOGS_ERROR( str_subcomp, str_error_id, err_args_format, err_msg_format, ... ) \
++	    _LLOGMSG_FORMAT( KERN_ERR, LOG_ERR, LLOG_LEVEL_ERROR, str_subcomp, LLOG_MSG_ID_ERR, str_error_id, err_args_format, err_msg_format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_ERROR and default subcomponent
++ */
++#define LLOG_ERROR( str_error_id, err_args_format, err_msg_format, ... ) \
++		LLOGS_ERROR( _LSUBCOMP_DEFAULT, str_error_id, err_args_format, err_msg_format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_WARN.  Accepts a subcomponent string
++ */
++#define LLOGS_WARN( str_subcomp, str_warn_id, warn_args_format, warn_msg_format, ... ) \
++	    _LLOGMSG_FORMAT( KERN_WARNING, LOG_WARNING, LLOG_LEVEL_WARN, str_subcomp, LLOG_MSG_ID_WARN, str_warn_id, warn_args_format, warn_msg_format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_WARN and default subcomponent
++ */
++#define LLOG_WARN( str_warn_id, warn_args_format, warn_msg_format, ... ) \
++		LLOGS_WARN( _LSUBCOMP_DEFAULT, str_warn_id, warn_args_format, warn_msg_format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_INFO.  Accepts a subcomponent string
++ */
++#define LLOGS_INFO( str_subcomp, str_info_id, info_args_format, info_msg_format, ... ) \
++	    _LLOGMSG_FORMAT( KERN_NOTICE, LOG_NOTICE, LLOG_LEVEL_INFO, str_subcomp, LLOG_MSG_ID_INFO, str_info_id, info_args_format, info_msg_format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_INFO and default subcomponent
++ */
++#define LLOG_INFO( str_info_id, info_args_format, info_msg_format, ... ) \
++		LLOGS_INFO( _LSUBCOMP_DEFAULT, str_info_id, info_args_format, info_msg_format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_PERF.  Accepts a subcomponent string
++ */
++#define LLOGS_PERF( str_subcomp, str_perf_id, perf_args_format, perf_msg_format, ... ) \
++	    _LLOGMSG_FORMAT( KERN_PERF, LOG_DEBUG, LLOG_LEVEL_PERF, str_subcomp, LLOG_MSG_ID_PERF, str_perf_id, perf_args_format, perf_msg_format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_PERF and default subcomponent
++ */
++#define LLOG_PERF( str_perf_id, perf_args_format, perf_msg_format, ... ) \
++		LLOGS_PERF( _LSUBCOMP_DEFAULT, str_perf_id, perf_args_format, perf_msg_format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOGS_LEVEL_PERF, with absolute timing.  Accepts a subcomponent string
++ */
++#define LLOGS_PERF_ABSTIME( str_subcomp, str_perf_id, str_perf_time, perf_msg_format, ... ) \
++		LLOGS_PERF( str_subcomp, "AbsoluteTiming", "id=" str_perf_id ",time=" str_perf_time ",type=absolute", perf_msg_format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_PERF and default subcomponent, with absolute timing
++ */
++#define LLOG_PERF_ABSTIME( str_perf_id, str_perf_time, perf_msg_format, ... ) \
++		LLOGS_PERF_ABSTIME( _LSUBCOMP_DEFAULT, str_perf_id, str_perf_time, perf_msg_format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOGS_LEVEL_PERF, with relative timing.  Accepts a subcomponent string
++ */
++#define LLOGS_PERF_RELTIME(str_subcomp, str_perf_id, str_perf_time, perf_msg_format, ... ) \
++		LLOGS_PERF( str_subcomp, "RelativeTiming", "id=" str_perf_id ",time=" str_perf_time ",type=relative", perf_msg_format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_PERF and default subcomponent, with relative timing.
++ */
++#define LLOG_PERF_RELTIME(str_perf_id, str_perf_time, perf_msg_format, ... ) \
++		LLOGS_PERF_RELTIME(_LSUBCOMP_DEFAULT, str_perf_id, str_perf_time, perf_msg_format , ## __VA_ARGS__  )
++
++
++#ifndef __KERNEL__
++    #define _LLOGS_DEBUG( log_level, str_subcomp, msg_format, ... ) \
++		_LLOGMSG_CHK( KERN_DEBUG, LOG_DEBUG, log_level, LLOG_MSG_ID_DEBUG " " str_subcomp ":" msg_format " (%s:%s:%d)" , ## __VA_ARGS__, \
++		__func__, __FILE__, __LINE__ )
++#else
++    #define _LLOGS_DEBUG( log_level, str_subcomp, msg_format, ... ) \
++		_LLOGMSG_CHK( KERN_DEBUG, LOG_DEBUG, log_level, LLOG_MSG_ID_DEBUG " " str_subcomp ":" msg_format , ## __VA_ARGS__ )
++#endif
++
++/**
++ * Logs at LLOG_LEVEL_DEBUG0 or LLOG_LEVEL_INFO, depending on definition of
++ * LLOG_DEBUG_IS_INFO.
++ */
++#ifdef LLOG_DEBUG_IS_INFO
++#define LLOGS_DEBUG(str_subcomp, str_info_id, info_args_format, info_msg_format, ...) \
++    LLOGS_INFO(str_subcomp, str_info_id, info_args_format, info_msg_format, ## __VA_ARGS__)
++#define LLOG_DEBUG(str_info_id, info_args_format, info_msg_format, ...) \
++    LLOG_INFO(str_info_id, info_args_format, info_msg_format, ## __VA_ARGS__)
++#else
++#define LLOGS_DEBUG(str_subcomp, str_info_id, info_args_format, info_msg_format, ...) \
++    _LLOGMSG_FORMAT(KERN_DEBUG, LOG_DEBUG, LLOG_LEVEL_DEBUG0, str_subcomp, LLOG_MSG_ID_DEBUG, str_info_id, info_args_format, info_msg_format, ## __VA_ARGS__ )
++#define LLOG_DEBUG(str_info_id, info_args_format, info_msg_format, ...) \
++    _LLOGMSG_FORMAT(KERN_DEBUG, LOG_DEBUG, LLOG_LEVEL_DEBUG0, _LSUBCOMP_DEFAULT, LLOG_MSG_ID_DEBUG, str_info_id, info_args_format, info_msg_format, ## __VA_ARGS__ )
++#endif
++
++/**
++ * Logs at LLOG_LEVEL_DEBUG0.  Accepts a subcomponent string
++ */
++#define LLOGS_DEBUG0( str_subcomp, format, ... ) \
++		_LLOGS_DEBUG( LLOG_LEVEL_DEBUG0, str_subcomp, format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_DEBUG0 and default subcomponent
++ */
++#define LLOG_DEBUG0( format, ... ) \
++		_LLOGS_DEBUG( LLOG_LEVEL_DEBUG0, _LSUBCOMP_DEFAULT, format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_DEBUG1.  Accepts a subcomponent string
++ */
++#define LLOGS_DEBUG1( str_subcomp, format, ... ) \
++		_LLOGS_DEBUG( LLOG_LEVEL_DEBUG1, str_subcomp, format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_DEBUG1 and default subcomponent
++ */
++#define LLOG_DEBUG1( format, ... ) \
++		_LLOGS_DEBUG( LLOG_LEVEL_DEBUG1, _LSUBCOMP_DEFAULT, format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_DEBUG2.  Accepts a subcomponent string
++ */
++#define LLOGS_DEBUG2( str_subcomp, format, ... ) \
++		_LLOGS_DEBUG( LLOG_LEVEL_DEBUG2, str_subcomp, format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_DEBUG2 and default subcomponent
++ */
++#define LLOG_DEBUG2( format, ... ) \
++		_LLOGS_DEBUG( LLOG_LEVEL_DEBUG2, _LSUBCOMP_DEFAULT, format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_DEBUG3.  Accepts a subcomponent string
++ */
++#define LLOGS_DEBUG3( str_subcomp, format, ... ) \
++		_LLOGS_DEBUG( LLOG_LEVEL_DEBUG3, str_subcomp, format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_DEBUG3 and default subcomponent
++ */
++#define LLOG_DEBUG3( format, ... ) \
++		_LLOGS_DEBUG( LLOG_LEVEL_DEBUG3, _LSUBCOMP_DEFAULT, format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_DEBUG4.  Accepts a subcomponent string
++ */
++#define LLOGS_DEBUG4( str_subcomp, format, ... ) \
++		_LLOGS_DEBUG( LLOG_LEVEL_DEBUG4, str_subcomp, format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_DEBUG4 and default subcomponent
++ */
++#define LLOG_DEBUG4( format, ... ) \
++		_LLOGS_DEBUG( LLOG_LEVEL_DEBUG4, _LSUBCOMP_DEFAULT, format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_DEBUG5.  Accepts a subcomponent string
++ */
++#define LLOGS_DEBUG5( str_subcomp, format, ... ) \
++		_LLOGS_DEBUG( LLOG_LEVEL_DEBUG5, str_subcomp, format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_DEBUG5 and default subcomponent
++ */
++#define LLOG_DEBUG5( format, ... ) \
++		_LLOGS_DEBUG( LLOG_LEVEL_DEBUG5, _LSUBCOMP_DEFAULT, format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_DEBUG6.  Accepts a subcomponent string
++ */
++#define LLOGS_DEBUG6( str_subcomp, format, ... ) \
++		_LLOGS_DEBUG( LLOG_LEVEL_DEBUG6, str_subcomp, format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_DEBUG6 and default subcomponent
++ */
++#define LLOG_DEBUG6( format, ... ) \
++		_LLOGS_DEBUG( LLOG_LEVEL_DEBUG6, _LSUBCOMP_DEFAULT, format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_DEBUG7.  Accepts a subcomponent string
++ */
++#define LLOGS_DEBUG7( str_subcomp, format, ... ) \
++		_LLOGS_DEBUG( LLOG_LEVEL_DEBUG7, str_subcomp, format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_DEBUG7 and default subcomponent
++ */
++#define LLOG_DEBUG7( format, ... ) \
++		_LLOGS_DEBUG( LLOG_LEVEL_DEBUG7, _LSUBCOMP_DEFAULT, format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_DEBUG8.  Accepts a subcomponent string
++ */
++#define LLOGS_DEBUG8( str_subcomp, format, ... ) \
++		_LLOGS_DEBUG( LLOG_LEVEL_DEBUG8, str_subcomp, format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_DEBUG8 and default subcomponent
++ */
++#define LLOG_DEBUG8( format, ... ) \
++		_LLOGS_DEBUG( LLOG_LEVEL_DEBUG8, _LSUBCOMP_DEFAULT, format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_DEBUG9.  Accepts a subcomponent string
++ */
++#define LLOGS_DEBUG9( str_subcomp, format, ... ) \
++		_LLOGS_DEBUG( LLOG_LEVEL_DEBUG9, str_subcomp, format , ## __VA_ARGS__ )
++
++/**
++ * Logs at LLOG_LEVEL_DEBUG9 and default subcomponent
++ */
++#define LLOG_DEBUG9( format, ... ) \
++		_LLOGS_DEBUG( LLOG_LEVEL_DEBUG9, _LSUBCOMP_DEFAULT, format , ## __VA_ARGS__ )
++
++/**
++ * Macros for printing LTP-compatible messages
++ * NOTE: to use these macros you MUST #include <linux/string.h> in your code
++ */
++
++#ifndef LTP_TEST_NAME
++	#define LTP_TEST_NAME "nonamegiven"
++#endif
++
++#ifndef __KERNEL__
++   #define _LTPMSG_PRINT( kern_level, test_case_name, instance_num, status_type, format, ... ) \
++	printf( "%s %s %s : " format "\n", test_case_name, instance_num, status_type , ##__VA_ARGS__ )
++#else
++   #define _LTPMSG_PRINT( kern_level, test_case_name, instance_num, status_type, format, ... ) \
++	printk( kern_level test_case_name " " instance_num " " status_type " : " format "\n" , ##__VA_ARGS__ )
++#endif
++
++#define _LTPMSG_CHK( kern_level, test_case_name, instance_num, status_type, format, ... ) \
++	if (strchr(test_case_name, ' ')) \
++	_LTPMSG_PRINT( kern_level, "bad_name_given", "1", "BROK", "LTP_TEST_NAME (%s) should not contain spaces; source code needs to be fixed", test_case_name ); \
++	else if( strlen(test_case_name) <= 0 ) \
++	_LTPMSG_PRINT( kern_level, "null_name_given", "1", "BROK", "LTP_TEST_NAME was defined as null; source code needs to be fixed" ); \
++	else if( strlen(instance_num) <= 0 ) \
++	_LTPMSG_PRINT( kern_level, test_case_name, "1", "BROK", "instance_num was passed as null; source code needs to be fixed in line %d of file %s", __LINE__, __FILE__ ); \
++	else if( strlen(status_type) <= 0 ) \
++	_LTPMSG_PRINT( kern_level, test_case_name, "1", "BROK", "status_type was passed as null; source code needs to be fixed in line %d of file %s", __LINE__, __FILE__ ); \
++	else if( strcmp(status_type, "PASS") && strcmp(status_type, "FAIL") && strcmp(status_type, "BROK") && strcmp(status_type, "WARN") && strcmp(status_type, "RETR") && strcmp(status_type, "INFO") && strcmp(status_type, "CONF") ) \
++	_LTPMSG_PRINT( kern_level, test_case_name, "1", "BROK", "the string given for status_type (%s) is invalid; source code needs to be fixed in line %d of file %s", status_type, __LINE__, __FILE__ ); \
++	else if( strlen(format) <= 0 ) \
++	_LTPMSG_PRINT( kern_level, test_case_name, "1", "BROK", "message string was passed as null; source code needs to be fixed in line %d of file %s", __LINE__, __FILE__ ); \
++	else  \
++	_LTPMSG_PRINT( kern_level, test_case_name, instance_num, status_type, format , ## __VA_ARGS__ ); \
++
++#define LTPMSG( instance_num, status_type, ltp_msg_format, ... ) \
++	_LTPMSG_CHK( KERN_EMERG, LTP_TEST_NAME, instance_num, status_type, ltp_msg_format , ## __VA_ARGS__ )
++
++#define LTPPERF( instance_num, perf_test_name, unit, format, ... ) \
++        printf("%s %s " "INFO: PERF: %s(%s) " format "\n" , LTP_TEST_NAME, instance_num, perf_test_name, unit, ##__VA_ARGS__)
++
++
++#endif //__LLOG_H__
+--- /dev/null
++++ b/include/linux/einkfb.h
+@@ -0,0 +1,521 @@
++/*
++ * Copyright 2010-2011 Amazon.com, Inc. or its affiliates. All Rights Reserved.
++ */
++
++#ifndef _EINKFB_H
++#define _EINKFB_H
++
++#define EINK_1BPP               1
++#define EINK_2BPP               2
++#define EINK_4BPP               4
++#define EINK_8BPP               8
++#define EINK_BPP_MAX            EINK_8BPP
++
++#define EINK_WHITE              0x00    // For whacking all the pixels in a...
++#define EINK_BLACK              0xFF    // ...byte (8, 4, 2, or 1) at once.
++
++// Replace EINK_WHITE & EINK_BLACK with the following macros.
++//
++#define eink_white(b)           EINK_WHITE
++#define eink_black(b)           EINK_BLACK
++
++// For pixels (at bytes at a time) other than white/black, the following holds.
++//
++#define eink_pixels(b, p)       (p)
++
++#define EINK_ORIENT_LANDSCAPE   1
++#define EINK_ORIENT_PORTRAIT    0
++
++#define BPP_SIZE(r, b)          (((r)*(b))/8)
++#define BPP_MAX(b)              (1 << (b))
++
++#define U_IN_RANGE(n, m, M)     ((((n) == 0) && ((m) == 0)) || (((n) > (m)) && ((n) <= (M))))
++#define IN_RANGE(n, m, M)       (((n) >= (m)) && ((n) <= (M)))
++
++#define ORIENTATION(x, y)       (((y) > (x)) ? EINK_ORIENT_PORTRAIT : EINK_ORIENT_LANDSCAPE)
++
++struct raw_image_t
++{
++    int xres,		// image's width, in pixels
++        yres,		// image's height
++        bpp;		// image's pixel (bit) depth
++    
++    u8  start[]; 	// actual start of image
++};
++typedef struct raw_image_t raw_image_t;
++
++struct image_t
++{
++    int xres,       // image's visual width, in pixels
++        xlen,       // image's actual width, used for rowbyte & memory size calculations
++        yres,       // image's height
++        bpp;        // image's pixel (bit) depth
++        
++    u8  *start;     // pointer to start of image
++};
++typedef struct image_t image_t;
++
++#define INIT_IMAGE_T() { 0, 0, 0, 0, NULL }
++
++enum splash_screen_type
++{
++    // Simple (non-composite) splash screens.
++    //
++    //splash_screen_powering_off = 0,        // Deprecated.
++    //splash_screen_powering_on,             // Deprecated.
++
++    //splash_screen_powering_off_wireless,   // Deprecated.
++    //splash_screen_powering_on_wireless,    // Deprecated.
++    
++    //splash_screen_exit,                    // Deprecated.
++    splash_screen_logo = 5,
++    
++    //splash_screen_usb_internal,            // Deprecated.
++    //splash_screen_usb_external,            // Deprecated.
++    //splash_screen_usb,                     // Deprecated.
++    
++    //splash_screen_sleep,                   // Deprecated.
++    //splash_screen_update,                  // Deprecated.
++    
++    //num_splash_screens,                    // Deprecated.
++
++    // Composite splash screens & messages.
++    //
++    //splash_screen_drivemode_0,              // Deprecated.
++    //splash_screen_drivemode_1,              // Deprecated.
++    //splash_screen_drivemode_2,              // Deprecated.
++    //splash_screen_drivemode_3,              // Deprecated.
++    
++    splash_screen_power_off_clear_screen = 16,// Message: clear screen and power down controller.
++    //splash_screen_screen_saver_picture,     // Deprecated.
++    
++    splash_screen_shim_picture = 18,          // Message: shim wants a picture displayed.
++
++    splash_screen_lowbatt,                    // Picture: Not composite, post-legacy ordering (Mario only).
++    splash_screen_reboot,                     // Picture: Composite (not used on Fiona).
++    
++    splash_screen_update_initial,             // Composite software-update screens. 
++    splash_screen_update_success,             //
++    splash_screen_update_failure,             //
++    splash_screen_update_failure_no_wait,     //
++    
++    splash_screen_repair_needed,              // More composite screens.
++    splash_screen_boot,                       // 
++
++    splash_screen_invalid = -1
++};
++typedef enum splash_screen_type splash_screen_type;
++
++// Alias some of the legacy enumerations for Mario.
++//
++#define splash_screen_usb_recovery_util ((splash_screen_type)8) // splash_screen_usb
++
++struct power_override_t
++{
++    u_int   cmd;
++    u_long  arg;
++};
++typedef struct power_override_t power_override_t;
++
++enum fx_type
++{
++    // Deprecated from the HAL, but still supported by the Shim.
++    //
++    fx_mask = 11,                           // Only for use with update_area_t's non-NULL buffer which_fx.
++    fx_buf_is_mask = 14,                    // Same as fx_mask, but doesn't require a doubling (i.e., the buffer & mask are the same).
++    
++    fx_none = -1,                           // No legacy-FX to apply.
++    
++    // Screen-update FX, supported by HAL.
++    //
++    fx_flash = 20,                          // Only for use with update_area_t (for faking a flashing update).
++    fx_invert = 21,                         // Only for use with update_area_t (only inverts output data).
++        
++    fx_update_partial = 0,                  // Higher-speed, lower-fidelity update at bit depth's number of grays (aka non-flashing). 
++    fx_update_full = 1,                     // Higher-fidelity, lower speed update at bit depth's number of grays (aka flashing).
++    
++    fx_update_fast = 2,                     // Sacrifices all fidelity for speed (will be non-flashing).
++    fx_update_slow = 3,                     // Sacrifices any speed for fidelity (will be flashing).
++    fx_update_fast_invert = 4,              // Fast inverted update
++
++    fx_update_white_trans = 5,              // High fidelity from white transition
++    
++    fx_buffer_load = 99,                    // Just load the hardware buffer; don't update the display.
++    fx_buffer_display_partial = 100,        // Display whatever's in the hardware's buffer, non-flashing style.
++    fx_buffer_display_full = 101,           // Display whatever's in the hardware's buffer, flashing style.
++    fx_display_sync = 102                   // Wait for any pending display-updates to complete.
++};
++typedef enum fx_type fx_type;
++
++// The only valid legacy-FX types for area updates are fx_mask and fx_buf_is_mask.
++//
++#define UPDATE_AREA_FX(f)                   \
++    ((fx_mask == (f))                   ||  \
++     (fx_buf_is_mask == (f)))
++
++// Fast page turns consists of both fast updates to begin with, which are low fidelity, and then a
++// slow update at the end of the fast-update sequence to restore fidelity to the display.
++//
++#define UPDATE_FAST_PAGE_TURN(f)            \
++    ((fx_update_fast == (f))            ||  \
++     (fx_update_slow == (f))            ||  \
++     (fx_update_fast_invert == (f)))
++
++// The default ("none") for area updates is partial (non-flashing); full (flashing) updates
++// are for FX and such (i.e., explicit completion is desired).
++//
++#define UPDATE_AREA_PART(f)                 \
++    ((fx_none == (f))                   ||  \
++     (fx_buffer_display_partial == (f)) ||  \
++     (fx_update_partial == (f))         ||  \
++     (fx_update_fast == (f))            ||  \
++     (fx_update_fast_invert == (f)))
++     
++#define UPDATE_AREA_FULL(f)                 \
++    (UPDATE_AREA_FX(f)                  ||  \
++     (fx_buffer_display_full == (f))    ||  \
++     (fx_update_full == (f))            ||  \
++     (fx_update_slow == (f)))           ||  \
++     (fx_update_white_trans == (f))
++
++#define UPDATE_AREA_MODE(f)                 \
++    (UPDATE_AREA_FULL(f) ? fx_update_full   \
++                         : fx_update_partial)
++
++// For use with the FBIO_EINK_UPDATE_DISPLAY ioctl.
++//
++#define UPDATE_PART(f)                      \
++    ((fx_buffer_display_partial == (f)) ||  \
++     (fx_update_partial == (f))         ||  \
++     (fx_update_fast == (f))            ||  \
++     (fx_update_fast_invert == (f)))
++
++#define UPDATE_FULL(f)                      \
++    ((fx_buffer_display_full == (f))    ||  \
++     (fx_update_full == (f))            ||  \
++     (fx_update_slow == (f)))           ||  \
++     (fx_update_white_trans == (f))
++
++#define UPDATE_MODE(f)                      \
++    (UPDATE_FULL(f) ? fx_update_full        \
++                    : fx_update_partial)
++
++#define UPDATE_MODE_BUFFER_DISPLAY(f)       \
++    ((fx_buffer_display_partial == (f)) ||  \
++     (fx_buffer_display_full == (f)))
++
++#define UPDATE_MODE_BUFFER(f)               \
++    ((fx_buffer_load == (f))            ||  \
++     UPDATE_MODE_BUFFER_DISPLAY(f))
++     
++#define SKIP_BUFFERS_EQUAL(f, c)            \
++    (UPDATE_MODE_BUFFER(f)              ||  \
++     (fx_update_slow == (f))            ||  \
++     (contrast_off != (c)))
++
++struct rect_t
++{
++    // Note:  The bottom-right (x2, y2) coordinate is actually such that (x2 - x1) and (y2 - y1)
++    //        are xres and yres, respectively, when normally xres and yres would be
++    //        (x2 - x1) + 1 and (y2 - y1) + 1, respectively.
++    //
++    int x1, y1, x2, y2;
++};
++typedef struct rect_t rect_t;
++
++#define INIT_RECT_T() { 0, 0, 0, 0 }
++#define MAX_EXCLUDE_RECTS 8
++
++struct fx_t
++{
++    fx_type     update_mode,                // Screen-update FX:  fx_update_full | fx_update_partial.
++                which_fx;                   // Shim (legacy) FX.
++    
++    int         num_exclude_rects;          // 0..MAX_EXCLUDE_RECTS.
++    rect_t      exclude_rects[MAX_EXCLUDE_RECTS];
++};
++typedef struct fx_t fx_t;
++
++#define INIT_FX_T()                     \
++    { fx_update_partial, fx_none, 0, {  \
++      INIT_RECT_T(),                    \
++      INIT_RECT_T(),                    \
++      INIT_RECT_T(),                    \
++      INIT_RECT_T(),                    \
++      INIT_RECT_T(),                    \
++      INIT_RECT_T(),                    \
++      INIT_RECT_T(),                    \
++      INIT_RECT_T()} }
++
++struct update_area_t
++{
++    // Note:  The bottom-right (x2, y2) coordinate is actually such that (x2 - x1) and (y2 - y1)
++    //        are xres and yres, respectively, when normally xres and yres would be
++    //        (x2 - x1) + 1 and (y2 - y1) + 1, respectively.
++    //
++    int         x1, y1,                     // Top-left...
++                x2, y2;                     // ...bottom-right.
++    
++    fx_type     which_fx;                   // FX to use.
++        
++    __u8        *buffer;                    // If NULL, extract from framebuffer, top-left to bottom-right, by rowbytes.
++};
++typedef struct update_area_t update_area_t;
++
++#define INIT_UPDATE_AREA_T() { 0, 0, 0, 0, fx_none, NULL }
++
++struct progressbar_xy_t
++{
++    int         x, y;                       // Top-left corner of progressbar's position (ignores x for now).
++};
++typedef struct progressbar_xy_t progressbar_xy_t;
++
++enum screen_saver_t
++{
++    screen_saver_invalid = 0,
++    screen_saver_valid
++};
++typedef enum screen_saver_t screen_saver_t;
++
++enum orientation_t
++{
++    orientation_portrait,
++    orientation_portrait_upside_down,
++    orientation_landscape,
++    orientation_landscape_upside_down
++};
++typedef enum orientation_t orientation_t;
++
++#define num_orientations (orientation_landscape_upside_down + 1)
++
++#define ORIENTATION_PORTRAIT(o)     \
++    ((orientation_portrait == (o))  || (orientation_portrait_upside_down == (o)))
++    
++#define ORIENTATION_LANDSCAPE(o)    \
++    ((orientation_landscape == (o)) || (orientation_landscape_upside_down == (o)))
++    
++#define ORIENTATION_SAME(o1, o2)    \
++    ((ORIENTATION_PORTRAIT(o1)  && ORIENTATION_PORTRAIT(o2)) || \
++     (ORIENTATION_LANDSCAPE(o1) && ORIENTATION_LANDSCAPE(o2)))
++
++enum einkfb_events_t
++{
++    einkfb_event_update_display = 0,        // FBIO_EINK_UPDATE_DISPLAY
++    einkfb_event_update_display_area,       // FBIO_EINK_UPDATE_DISPLAY_AREA
++    
++    einkfb_event_blank_display,             // FBIOBLANK (fb.h)
++    einkfb_event_rotate_display,            // FBIO_EINK_SET_DISPLAY_ORIENTATION
++    
++    einkfb_event_update_display_complete,   // The last update_display event is complete.
++    
++    einkfb_event_null = -1
++};
++typedef enum einkfb_events_t einkfb_events_t;
++
++struct einkfb_event_t
++{
++    einkfb_events_t event;                  // Not all einkfb_events_t use all of the einkfb_event_t fields.
++    
++    fx_type         update_mode;            // Screen-update FX:  fx_update_full | fx_update_partial.
++    
++    // Note:  The bottom-right (x2, y2) coordinate is actually such that (x2 - x1) and (y2 - y1)
++    //        are xres and yres, respectively, when normally xres and yres would be
++    //        (x2 - x1) + 1 and (y2 - y1) + 1, respectively.
++    //
++    int             x1, y1,                 // Top-left...
++                    x2, y2;                 // ...bottom-right.
++                    
++    orientation_t   orientation;            // Display rotated into this orientation.
++};
++typedef struct einkfb_event_t einkfb_event_t;
++
++enum reboot_behavior_t
++{
++    reboot_screen_asis,
++    reboot_screen_clear,
++    reboot_screen_splash
++};
++typedef enum reboot_behavior_t reboot_behavior_t;
++
++enum progressbar_badge_t
++{
++    progressbar_badge_success,
++    progressbar_badge_failure,
++    
++    progressbar_badge_none
++};
++typedef enum progressbar_badge_t progressbar_badge_t;
++
++enum sleep_behavior_t
++{
++    sleep_behavior_allow_sleep,
++    sleep_behavior_prevent_sleep
++};
++typedef enum sleep_behavior_t sleep_behavior_t;
++
++enum contrast_t
++{
++    contrast_off,
++    
++    contrast_light,
++    contrast_medium,
++    contrast_dark,
++    
++    contrast_lighter,
++    contrast_lightest,
++    
++    contrast_darker,
++    contrast_darkest,
++    
++    contrast_invert
++};
++typedef enum contrast_t contrast_t;
++
++enum display_paused_t
++{
++    display_resumed,
++    display_paused
++};
++typedef enum display_paused_t display_paused_t;
++
++enum wf_type_t
++{
++    wf_type_waveform,
++    wf_type_commands
++};
++typedef enum wf_type_t wf_type_t;
++
++#define EINK_FRAME_BUFFER                   "/dev/fb0"
++
++#define SIZEOF_EINK_EVENT                   sizeof(einkfb_event_t)
++#define EINK_EVENTS                         "/dev/misc/eink_events"
++
++#define EINK_ROTATE_FILE                    "/sys/devices/platform/eink_fb.0/send_fake_rotate"
++#define EINK_ROTATE_FILE_LEN                1
++#define ORIENT_PORTRAIT                     orientation_portrait
++#define ORIENT_PORTRAIT_UPSIDE_DOWN         orientation_portrait_upside_down
++#define ORIENT_LANDSCAPE                    orientation_landscape
++#define ORIENT_LANDSCAPE_UPSIDE_DOWN        orientation_landscape_upside_down
++#define ORIENT_ASIS                         (-1)
++
++#define EINK_USID_FILE                      "/var/local/eink/usid"
++
++#define EINK_WF_PATH                        "/proc/wf/path"
++#define EINK_WF_TYPE                        "/proc/wf/type"
++#define EINK_WF_VERSION                     "/proc/wf/version"
++#define EINK_WF_EMBEDDED_CHECKSUM           "/proc/wf/embedded_checksum"
++#define EINK_WF_COMPUTED_CHECKSUM           "/proc/wf/computed_checksum"
++
++#define EINK_WF_PATH_LEN                    256
++#define EINK_WF_TYPE_LEN                    2
++#define EINK_WF_VERS_LEN                    64
++#define EINK_WF_CKSM_LEN                    16
++
++#define EINK_CLEAR_SCREEN                   0
++#define EINK_CLEAR_BUFFER                   1
++#define EINK_CLEAR_SCREEN_NOT_BUFFER        2
++
++#define FBIO_EINK_SCREEN_CLEAR              FBIO_EINK_CLEAR_SCREEN, EINK_CLEAR_SCREEN
++#define FBIO_EINK_BUFFER_CLEAR              FBIO_EINK_CLEAR_SCREEN, EINK_CLEAR_BUFFER
++#define FBIO_EINK_SCREEN_CLEAR_ONLY         FBIO_EINK_CLEAR_SCREEN, EINK_CLEAR_SCREEN_NOT_BUFFER
++
++#define FBIO_MIN_SCREEN                     splash_screen_powering_off
++#define FBIO_MAX_SCREEN                     num_splash_screens
++#define FBIO_SCREEN_IN_RANGE(s)             \
++    ((FBIO_MIN_SCREEN <= (s)) && (FBIO_MAX_SCREEN > (s)))
++
++#define FBIO_MAGIC_NUMBER                   'F'
++
++// Implemented in the eInk HAL.
++//
++#define FBIO_EINK_UPDATE_DISPLAY            _IO(FBIO_MAGIC_NUMBER, 0xdb) // 0x46db (fx_type)
++#define FBIO_EINK_UPDATE_DISPLAY_AREA       _IO(FBIO_MAGIC_NUMBER, 0xdd) // 0x46dd (update_area_t *)
++
++#define FBIO_EINK_RESTORE_DISPLAY           _IO(FBIO_MAGIC_NUMBER, 0xef) // 0x46ef (UPDATE_MODE(fx_type))
++
++#define FBIO_EINK_SET_REBOOT_BEHAVIOR       _IO(FBIO_MAGIC_NUMBER, 0xe9) // 0x46e9 (reboot_behavior_t)
++#define FBIO_EINK_GET_REBOOT_BEHAVIOR       _IO(FBIO_MAGIC_NUMBER, 0xed) // 0x46ed (reboot_behavior_t *)
++
++#define FBIO_EINK_SET_DISPLAY_ORIENTATION   _IO(FBIO_MAGIC_NUMBER, 0xf0) // 0x46f0 (orientation_t)
++#define FBIO_EINK_GET_DISPLAY_ORIENTATION   _IO(FBIO_MAGIC_NUMBER, 0xf1) // 0x46f1 (orientation_t *)
++
++#define FBIO_EINK_SET_SLEEP_BEHAVIOR        _IO(FBIO_MAGIC_NUMBER, 0xf2) // 0x46f2 (sleep_behavior_t)
++#define FBIO_EINK_GET_SLEEP_BEHAVIOR        _IO(FBIO_MAGIC_NUMBER, 0xf3) // 0x46f3 (sleep_behavior_t *)
++
++#define FBIO_EINK_SET_CONTRAST              _IO(FBIO_MAGIC_NUMBER, 0xf5) // 0x46f5 (contrast_t)
++
++#define FBIO_EINK_SET_PAUSE_RESUME          _IO(FBIO_MAGIC_NUMBER, 0xf6) // 0x46f6 (display_paused_t)
++#define FBIO_EINK_GET_PAUSE_RESUME          _IO(FBIO_MAGIC_NUMBER, 0xf7) // 0x46f7 (display_paused_t *)
++
++#ifndef FBIO_WAITFORVSYNC
++#define FBIO_WAITFORVSYNC                   _IO(FBIO_MAGIC_NUMBER, 0x20) // 0x4620
++#endif
++
++// Implemented in the eInk Shim.
++//
++#define FBIO_EINK_UPDATE_DISPLAY_FX         _IO(FBIO_MAGIC_NUMBER, 0xe4) // 0x46e4 (fx_t *)
++#define FBIO_EINK_SPLASH_SCREEN             _IO(FBIO_MAGIC_NUMBER, 0xdc) // 0x46dc (splash_screen_type)
++#define FBIO_EINK_SPLASH_SCREEN_SLEEP       _IO(FBIO_MAGIC_NUMBER, 0xe0) // 0x46e0 (splash_screen_type)
++#define FBIO_EINK_OFF_CLEAR_SCREEN          _IO(FBIO_MAGIC_NUMBER, 0xdf) // 0x46df (no args)
++#define FBIO_EINK_CLEAR_SCREEN              _IO(FBIO_MAGIC_NUMBER, 0xe1) // 0x46e1 (EINK_CLEAR_SCREEN || EINK_CLEAR_BUFFER || EINK_CLEAR_SCREEN_NOT_BUFFER)
++#define FBIO_EINK_POWER_OVERRIDE            _IO(FBIO_MAGIC_NUMBER, 0xe3) // 0x46e3 (power_override_t *)
++
++#define FBIO_EINK_PROGRESSBAR               _IO(FBIO_MAGIC_NUMBER, 0xea) // 0x46ea (int: 0..100 -> draw progressbar || !(0..100) -> clear progressbar)
++#define FBIO_EINK_PROGRESSBAR_SET_XY        _IO(FBIO_MAGIC_NUMBER, 0xeb) // 0x46eb (progressbar_xy_t *)
++#define FBIO_EINK_PROGRESSBAR_BADGE         _IO(FBIO_MAGIC_NUMBER, 0xec) // 0x46ec (progressbar_badge_t);
++#define FBIO_EINK_PROGRESSBAR_BACKGROUND    _IO(FBIO_MAGIC_NUMBER, 0xf4) // 0x46f4 (int: EINK_WHITE || EINK_BLACK)
++
++#define IS_UPDATE_DISPLAY_CMD(c)                \
++    ((FBIO_EINK_UPDATE_DISPLAY == (c))      ||  \
++     (FBIO_EINK_UPDATE_DISPLAY_FX == (c))   ||  \
++     (FBIO_EINK_UPDATE_DISPLAY_AREA == (c)) ||  \
++     (FBIO_EINK_RESTORE_DISPLAY == (c))     ||  \
++     (FBIO_EINK_CLEAR_SCREEN == (c)))
++
++#define IS_PROGRESSBAR_CMD(c)                   \
++    ((FBIO_EINK_PROGRESSBAR == (c))         ||  \
++     (FBIO_EINK_PROGRESSBAR_SET_XY == (c))  ||  \
++     (FBIO_EINK_PROGRESSBAR_BADGE == (c))   ||  \
++     (FBIO_EINK_PROGRESSBAR_BACKGROUND == (c)))
++
++// Deprecated from the HAL & Shim.
++//
++//#define FBIO_EINK_UPDATE_DISPLAY_ASYNC    _IO(FBIO_MAGIC_NUMBER, 0xde) // 0x46de (fx_type: fx_update_full || fx_update_partial)
++//#define FBIO_EINK_FAKE_PNLCD              _IO(FBIO_MAGIC_NUMBER, 0xe8) // 0x46e8 (char *)
++
++// For use with /proc/eink_fb/update_display.
++//
++#define PROC_EINK_UPDATE_DISPLAY_CLS        0   // FBIO_EINK_CLEAR_SCREEN
++#define PROC_EINK_UPDATE_DISPLAY_PART       1   // FBIO_EINK_UPDATE_DISPLAY(fx_update_partial)
++#define PROC_EINK_UPDATE_DISPLAY_FULL       2   // FBIO_EINK_UPDATE_DISPLAY(fx_update_full)
++#define PROC_EINK_UPDATE_DISPLAY_AREA       3   // FBIO_EINK_UPDATE_DISPLAY_AREA
++//#define PROC_EINK_UPDATE_DISPLAY_REST     4   // FBIO_EINK_RESTORE_SCREEN
++#define PROC_EINK_UPDATE_DISPLAY_SCRN       5   // FBIO_EINK_SPLASH_SCREEN
++#define PROC_EINK_UPDATE_DISPLAY_OVRD       6   // FBIO_EINK_FPOW_OVERRIDE
++#define PROC_EINK_UPDATE_DISPLAY_FX         7   // FBIO_EINK_UPDATE_DISPLAY_FX
++//#define PROC_EINK_UPDATE_DISPLAY_SYNC     8   // FBIO_EINK_SYNC_BUFFERS
++//#define PROC_EINK_UPDATE_DISPLAY_PNLCD    9   // FBIO_EINK_FAKE_PNLCD
++#define PROC_EINK_SET_REBOOT_BEHAVIOR      10   // FBIO_EINK_SET_REBOOT_BEHAVIOR
++#define PROC_EINK_SET_PROGRESSBAR_XY       11   // FBIO_EINK_PROGRESSBAR_SET_XY
++#define PROC_EINK_UPDATE_DISPLAY_SCRN_SLP  12   // FBIO_EINK_SPLASH_SCREEN_SLEEP
++#define PROC_EINK_PROGRESSBAR_BADGE        13   // FBIO_EINK_PROGRESSBAR_BADGE
++#define PROC_EINK_SET_DISPLAY_ORIENTATION  14   // FBIO_EINK_SET_DISPLAY_ORIENTATION
++#define PROC_EINK_RESTORE_DISPLAY          15   // FBIO_EINK_RESTORE_DISPLAY
++#define PROC_EINK_SET_SLEEP_BEHAVIOR       16   // FBIO_EINK_SET_SLEEP_BEHAVIOR
++#define PROC_EINK_PROGRESSBAR_BACKGROUND   17   // FBIO_EINK_PROGRESSBAR_BACKGROUND
++#define PROC_EINK_UPDATE_DISPLAY_WHICH     18   // FBIO_EINK_UPDATE_DISPLAY
++#define PROC_EINK_SET_CONTRAST             19   // FBIO_EINK_SET_CONTRAST
++#define PROC_EINK_PAUSE_RESUME_DISPLAY     20   // FBIO_EINK_SET_PAUSE_RESUME
++#define PROC_EINK_WAITFORVSYNC             21   // FBIO_WAITFORVSYNC
++
++//#define PROC_EINK_FAKE_PNLCD_TEST       100   // Programmatically drive FBIO_EINK_FAKE_PNLCD (not implemented).
++#define PROC_EINK_GRAYSCALE_TEST          101   // Fills display with white-to-black ramp at current bit depth.
++
++// Inter-module/inter-driver eink ioctl access.
++//
++extern int fiona_eink_ioctl_stub(unsigned int cmd, unsigned long arg);
++
++#define eink_sys_ioctl(cmd, arg)            (get_fb_ioctl() ? (*get_fb_ioctl())((unsigned int)cmd, (unsigned long)arg)      \
++                                                            : fiona_eink_ioctl_stub((unsigned int)cmd, (unsigned long)arg))
++
++#endif // _EINKFB_H

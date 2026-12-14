@@ -1,0 +1,18 @@
+Honour the command line in the ATAGs, as mainline does.
+
+Lab126 ignores ATAG_CMDLINE unless built with DEVELOPMENT_MODE, so a kernel booted by
+kexec gets CONFIG_CMDLINE and not the command line it was given (init=, panic=). U-Boot
+passes no ATAG_CMDLINE on the Kindle 4, so a boot from U-Boot is unchanged.
+
+--- a/arch/arm/kernel/setup.c
++++ b/arch/arm/kernel/setup.c
+@@ -703,9 +703,7 @@
+ 
+ static int __init parse_tag_cmdline(const struct tag *tag)
+ {
+-#ifdef DEVELOPMENT_MODE
+ 	strlcpy(default_command_line, tag->u.cmdline.cmdline, COMMAND_LINE_SIZE);
+-#endif
+ 	return 0;
+ }
+ 

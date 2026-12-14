@@ -1,9 +1,11 @@
-//! Booting another kernel in place of this one, which was built without kexec, through our
-//! `dwindle_kexec` module: see `modules/README.md`. It goes straight into a slot, with no shim
+//! Booting another kernel in place of this one: through our `dwindle_kexec` module on a kernel
+//! built without kexec (see `modules/README.md`), or by the kernel's own `kexec_load` on one
+//! built with it, as Amazon's for the Kindle 4 is. It goes straight into a slot, with no shim
 //! and nothing armed, so a slot that dies there reboots into recovery as at any other boot.
 
 use std::io;
 use std::os::fd::AsRawFd;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::sys::modules;
 use crate::sys;
@@ -120,11 +122,103 @@ fn jump() -> String {
     format!("the jump didn't happen: {}", exec())
 }
 
-/// Gets `image`, a zImage, ready to boot with `cmdline`: in a device tree written from this
-/// kernel's, on a kernel booted with one, or in ATAGs.
+/// Whether the image was loaded by the kernel's own `kexec_load`, to be booted by `reboot`.
+static NATIVE: AtomicBool = AtomicBool::new(false);
+
+/// `struct kexec_segment`.
+#[repr(C)]
+struct Segment {
+    buf: *const u8,
+    bufsz: usize,
+    mem: usize,
+    memsz: usize,
+}
+
+/// Where 2.6.31's `machine_kexec` has a zImage and its ATAGs, from the start of RAM.
+const ZIMAGE_OFFSET: u32 = 0x8000;
+const ATAGS_OFFSET: u32 = 0x1000;
+/// `LINUX_REBOOT_CMD_KEXEC`.
+const REBOOT_KEXEC: libc::c_int = 0x4558_4543u32 as libc::c_int;
+
+const ATAG_NONE: u32 = 0;
+const ATAG_CMDLINE: u32 = 0x5441_0009;
+const ATAG_INITRD: u32 = 0x5441_0005;
+const ATAG_INITRD2: u32 = 0x5442_0005;
+
+/// The ATAGs in `current`, as `/proc/atags` has them, with `cmdline` for the command line and no
+/// initrd, which the next kernel doesn't get.
+fn atags(current: &[u8], cmdline: &str) -> io::Result<Vec<u8>> {
+    let word = |at: usize| current.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    let mut out = Vec::new();
+    let mut at = 0;
+    loop {
+        let (Some(size), Some(tag)) = (word(at), word(at + 4)) else { return Err(io::Error::other("/proc/atags ends without ATAG_NONE")) };
+        if tag == ATAG_NONE {
+            break;
+        }
+        let len = size as usize * 4;
+        if size < 2 || at + len > current.len() {
+            return Err(io::Error::other(format!("/proc/atags: a tag of {size} words at {at}")));
+        }
+        if !matches!(tag, ATAG_CMDLINE | ATAG_INITRD | ATAG_INITRD2) {
+            out.extend_from_slice(&current[at..at + len]);
+        }
+        at += len;
+    }
+    let mut text = cmdline.as_bytes().to_vec();
+    text.push(0);
+    text.resize(text.len().div_ceil(4) * 4, 0);
+    out.extend_from_slice(&(2 + text.len() as u32 / 4).to_le_bytes());
+    out.extend_from_slice(&ATAG_CMDLINE.to_le_bytes());
+    out.extend_from_slice(&text);
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&ATAG_NONE.to_le_bytes());
+    Ok(out)
+}
+
+/// `path`, read with one `read`: 2.6.31's `/proc/atags` gives all of itself to the first read,
+/// and says it's at its end to the next, so a file read a little at a time comes out short.
+fn read_at_once(path: &str) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut buf = vec![0; 64 * 1024];
+    let n = std::fs::File::open(path)?.read(&mut buf)?;
+    buf.truncate(n);
+    Ok(buf)
+}
+
+/// Loads `image` with the kernel's own `kexec_load`. `Ok(false)` if this kernel hasn't got it.
+fn load_native(image: &[u8], cmdline: &str, mem_start: u32) -> io::Result<bool> {
+    let page = |n: usize| n.div_ceil(4096) * 4096;
+    // Taking the loaded image away, which tells whether there's a kexec_load at all.
+    if unsafe { libc::syscall(libc::SYS_kexec_load, 0usize, 0usize, std::ptr::null::<Segment>(), 0usize) } != 0 {
+        let e = io::Error::last_os_error();
+        return if e.raw_os_error() == Some(libc::ENOSYS) { Ok(false) } else { Err(e) };
+    }
+    let atags = atags(&read_at_once("/proc/atags")?, cmdline)?;
+    if ATAGS_OFFSET as usize + page(atags.len()) > ZIMAGE_OFFSET as usize {
+        return Err(io::Error::other(format!("the ATAGs are {} bytes, too many to fit before the kernel", atags.len())));
+    }
+    let entry = (mem_start + ZIMAGE_OFFSET) as usize;
+    let segments = [
+        Segment { buf: atags.as_ptr(), bufsz: atags.len(), mem: (mem_start + ATAGS_OFFSET) as usize, memsz: page(atags.len()) },
+        Segment { buf: image.as_ptr(), bufsz: image.len(), mem: entry, memsz: page(image.len()) },
+    ];
+    if unsafe { libc::syscall(libc::SYS_kexec_load, entry, segments.len(), segments.as_ptr(), 0usize) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(true)
+}
+
+/// Gets `image`, a zImage, ready to boot with `cmdline`: by the kernel's own kexec, where it has
+/// it, or through our module, in a device tree written from this kernel's, on a kernel booted
+/// with one, or in ATAGs.
 pub fn load(image: &[u8], cmdline: &str) -> io::Result<()> {
-    let device = device()?;
     let (mem_start, mem_size) = ram(&std::fs::read_to_string("/proc/iomem")?)?;
+    if load_native(image, cmdline, mem_start)? {
+        NATIVE.store(true, Ordering::Relaxed);
+        return Ok(());
+    }
+    let device = device()?;
     if std::path::Path::new("/proc/device-tree").exists() {
         let dtb = sys::fdt::from_live(cmdline)?;
         let load = LoadDt {
@@ -156,6 +250,9 @@ pub fn load(image: &[u8], cmdline: &str) -> io::Result<()> {
 
 /// Boots the loaded kernel. Only comes back if that can't start.
 pub fn exec() -> io::Error {
+    if NATIVE.load(Ordering::Relaxed) {
+        return sys::ask_kernel(REBOOT_KEXEC);
+    }
     match device() {
         Ok(device) => {
             unsafe { libc::ioctl(device.as_raw_fd(), EXEC as _) };
@@ -190,6 +287,23 @@ mod tests {
         let ours = command_line(stock, "main", &["nofalcon"]);
         assert_eq!(ours, format!("{stock} nofalcon panic=10 init=/sbin/dwindle.main"));
         assert_eq!(command_line(&ours, "main", &["nofalcon"]), ours);
+    }
+
+    #[test]
+    fn the_atags_keep_all_but_the_command_line_and_initrd() {
+        let tag = |tag: u32, words: &[u32]| -> Vec<u8> { [2 + words.len() as u32, tag].iter().chain(words).flat_map(|w| w.to_le_bytes()).collect() };
+        let core = tag(0x5441_0001, &[0, 4096, 0]);
+        let mem = tag(0x5441_0002, &[0x1000_0000, 0x7000_0000]);
+        let current = [core.clone(), tag(ATAG_CMDLINE, &[u32::from_le_bytes(*b"old\0")]), mem.clone(), tag(ATAG_INITRD2, &[1, 2]), vec![0; 8]].concat();
+        let new = atags(&current, "root=/dev/mmcblk0p1").unwrap();
+        let text = b"root=/dev/mmcblk0p1\0";
+        let mut cmdline = text.to_vec();
+        cmdline.resize(text.len().div_ceil(4) * 4, 0);
+        // The list ends with a tag of size 0, where Linux stops reading.
+        let end = [0u8; 8].to_vec();
+        let expected = [core, mem, (2 + cmdline.len() as u32 / 4).to_le_bytes().to_vec(), ATAG_CMDLINE.to_le_bytes().to_vec(), cmdline, end].concat();
+        assert_eq!(new, expected);
+        assert!(atags(&tag(0x5441_0001, &[0, 4096, 0]), "x").is_err(), "no ATAG_NONE");
     }
 
     #[test]

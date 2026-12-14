@@ -1,0 +1,22 @@
+<linux/kindle_version.h>, which the SoC's RTC driver includes for the version in the lines it
+logs at a restart, a halt or a watchdog reset, and which Amazon's published source for the
+Kindle 4 left out. Stock's says 181303, the firmware's build; ours says dwindle.
+
+Written here.
+
+--- /dev/null
++++ b/include/linux/kindle_version.h
+@@ -0,0 +1,13 @@
++/*
++ * kindle_version.h - the firmware version the SoC's RTC driver puts in its boot log lines
++ * ("boot: I def:rbt:reset=user_reboot,version=...").
++ *
++ * Amazon's 2.6.31 for the Kindle 4 includes this header but left it out of the source they
++ * published; stock's says 181303. This kernel isn't that firmware, so it says whose it is.
++ */
++#ifndef __KINDLE_VERSION_H__
++#define __KINDLE_VERSION_H__
++
++#define KINDLE_VERSION "dwindle"
++
++#endif

@@ -6,8 +6,8 @@ Everything it loads is built with it, from the same tree. Amazon's own kernel st
 is, and is the kernel recovery runs on, so three modules of ours are built for it as well.
 
 Amazon builds one kernel for each of Lab126's platforms, a SoC and the Kindles on it, so ours is
-built for a platform too, in a directory of its own: `wario/`, the Paperwhite 3's, and `rex/`,
-the Kindle basic 10th generation's and the Paperwhite 4's. The build scripts take the
+built for a platform too, in a directory of its own: `wario/`, the Paperwhite 3's, `rex/`,
+the Kindle basic 10th generation's and the Paperwhite 4's, and `yoshi/`, the Kindle 4's. The build scripts take the
 platform as `PLATFORM`, `wario` if it's not given. Every difference from stock is in this
 directory, and nowhere else:
 
@@ -20,10 +20,12 @@ directory, and nowhere else:
 | `wario/firmware/` | the only firmware built into our kernel, with where it's from and its licence in `firmware/WHENCE` |
 | `rex/config-4.1.15-lab126`, `rex/kernel.config`, `rex/patches/` | the same three for rex |
 | `rex/mxc_epdc_v2_fb.*.imports`, `rex/mxc_epdc_v2_fb.networking`, `rex/amazons-symtypes/`, `check-panel-imports.sh` | how rex's build checks Amazon's panel module would see the same kernel it was built for |
-| `dwindle_kexec.c` | a module of ours: kexec, which Amazon's kernels were built without |
+| `yoshi/config-2.6.31-rt11-lab126`, `yoshi/kernel.config`, `yoshi/patches/` | the same three for yoshi |
+| `dwindle_kexec.c` | a module of ours: kexec, which Amazon's kernels were built without, but for the Kindle 4's |
 | `build-kernel.sh` | builds our kernel and all its modules; `kernel-in-container.sh` is its inside |
 | `build.sh` | builds our modules for Amazon's kernel; `in-container.sh` is its inside |
 | `Dockerfile` | the toolchain: Ubuntu 16.04's GCC 4.9, as stock used 4.9.1 |
+| `Dockerfile.yoshi` | yoshi's toolchain: Ubuntu 12.04's Linaro GCC 4.5.3, as stock used Linaro's 4.5-2011.04 |
 
 Amazon's source isn't in this repository: it's 331 MB. `kernel/` is ignored by git, and
 holds it and the build output.
@@ -72,7 +74,8 @@ modules, and both builds checking the vermagic of all they deliver.
 
 dwindle's main build has one platform's kernel and modules built into it, with the `kernel`
 feature, which is on by default: wario's from `kernel/out/wario`, or with
-`DWINDLE_PLATFORM=rex`, rex's from `kernel/out/rex`.
+`DWINDLE_PLATFORM=rex`, rex's from `kernel/out/rex`, or with `DWINDLE_PLATFORM=yoshi`, yoshi's
+from `kernel/out/yoshi`.
 `build.rs` makes a constant of the kernel and a list of the modules by their path, which the
 code looks the modules it loads up in. A missing kernel or a module built for the wrong kernel
 fails dwindle's build, and a test (`sys::modules`) fails if a module a board on the platform loads isn't
@@ -458,6 +461,46 @@ charge light stayed amber until the cable was plugged in again.
 `rex/patches/0008-battery-status-changes-announced.patch` announces the battery's status
 when it changes, keeping the one it last announced itself, as reading the status in sysfs works
 it out again.
+
+## Yoshi's kernel
+
+`PLATFORM=yoshi modules/build-kernel.sh` builds it, into `kernel/out/yoshi`, from
+`Kindle_src_4.1.4_3543630001.tar.gz` in `kernel/`, the Kindle 4's (SHA-256
+`4fcfb28afd7279c85a907c125bd2eb79b5500af1f4645ba01d54bc4099c378d6`), whose
+`gplrelease/linux-2.6.31.tar.bz2` is the kernel: Amazon's 2.6.31 with `yoshi/kernel.config` over
+their config, released as `2.6.31-rt11-dwindle`, with `Dockerfile.yoshi`'s compiler. The config
+changes only the release and leaves out Amazon's initramfs, whose files their source doesn't
+have. The patches:
+
+- `0000-boardid-header`: Lab126's `boardid.h`, which the source includes and leaves out, from
+  the U-Boot in the Kindle basic 10th generation's release.
+- `0001-kindle-touch-headers`: `battery_id.h`, `llog.h` and `linux/einkfb.h`, left out the same
+  way, unchanged from the Kindle Touch's 5.1.0 release (`Kindle_src_5.1.0_1557760049.tar.gz`,
+  SHA-256 `b0989c3330a1ab102fd3b6a0cea49c3cec58d4da1fd1618eb4dd013370e73300`), the same
+  generation of Lab126's code. Its battery IDs for the Kindle 4 are those its kernel's image has.
+- `0002-kindle-version-header`: `linux/kindle_version.h`, `dwindle` for the version the
+  kernel's boot messages give.
+- `0003-atag-cmdline`: the command line in the ATAGs, which Lab126's kernel ignores unless built
+  for development, so that a kernel booted by kexec gets the one it's given and not
+  `CONFIG_CMDLINE`. U-Boot passes none.
+- `0004-waveform-as-firmware`: with no initramfs, nothing mounts the waveform's filesystem at
+  `/mnt/wfm`, where Lab126's eink layer reads `waveform_to_use.gz`, so the layer asks for the
+  waveform as firmware through the EPDC's device, as the Paperwhite 3's driver does, and dwindle
+  answers from the same filesystem before p1 ([`sys/waveform.rs`](../src/sys/waveform.rs)).
+
+Amazon's kernel for the Kindle 4 was built with kexec and `/proc/atags`, so it needs no
+`dwindle_kexec`: dwindle loads our kernel with `kexec_load`, with the ATAGs from `/proc/atags`
+and its own command line in them, and asks for the jump with `reboot`, from a child, as for a
+restart ([`sys/kexec.rs`](../src/sys/kexec.rs)). The Kindle 4's main build, `base`, has no
+kernel built in; built with `base,kernel` and `DWINDLE_PLATFORM=yoshi`, it has ours.
+
+Lab126's watchdog driver starts the watchdog as it loads and feeds it from a kernel timer, so a
+kernel that hangs once that driver is up isn't reset by it; one that hangs before then is.
+
+On 2026-12-14 it was booted from main's shell, on Amazon's kernel, with main armed, by
+`kexec /var/local/zImage` and Amazon's command line with `panic=10 init=/sbin/dwindle.trial`,
+trial built with `base,kernel`: the panel with its own waveform, the buttons, USB networking
+and Wi-Fi came up, dwindle 1.6 s into the new kernel.
 
 ## The trackpad's gadget
 

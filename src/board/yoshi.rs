@@ -14,9 +14,9 @@ pub static TEQUILA: Board = Board {
     amazons_kernel: "2.6.31-rt11-lab126",
     our_kernel_options: &[],
     disk: Disk { emmc: "/dev/mmcblk0", root: "/dev/mmcblk0p1", data: "/dev/mmcblk0p3", store: "/dev/mmcblk0p4" },
-    // Lab126's panel driver reads its own from the flash, as its `waveform_to_use=stored`
-    // says.
-    waveform: None,
+    // As on the Paperwhite 3: `waveform_to_use.gz` in a FAT32 filesystem with no partition, which
+    // Amazon's initramfs mounts. Our kernel's eink layer asks for the waveform as firmware.
+    waveform: Some(WaveformArea { device: "/dev/mmcblk0", start: 0x1c4_1000, end: 0x200_0000 }),
     panel: Panel {
         framebuffer: "/dev/fb0",
         amazons_driver: None,
@@ -30,7 +30,7 @@ pub static TEQUILA: Board = Board {
             (&modules::EINK_FB_WAVEFORM, ""),
             (&modules::EINK_FB_HAL, ""),
             (&modules::EPDC, "dont_register_fb=1"),
-            (&modules::EINK_FB_HAL_FSLEPDC, "bootstrap=0 waveform_to_use=stored"),
+            (&modules::EINK_FB_HAL_FSLEPDC, "bootstrap=0"),
             (&modules::EINK_FB_SHIM, ""),
             (&modules::TEQUILA_KEYPAD, ""),
             (&modules::MXC_KEYB, ""),

@@ -1,0 +1,6 @@
+# The patches to Amazon's 2.6.31, in the order they're applied.
+0000-boardid-header.patch
+0001-kindle-touch-headers.patch
+0002-kindle-version-header.patch
+0003-atag-cmdline.patch
+0004-waveform-as-firmware.patch

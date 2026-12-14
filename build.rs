@@ -4,7 +4,7 @@
 //! With the `apps` feature, THIRD-PARTY.md gzipped, as `$OUT_DIR/third-party.md.gz`.
 //!
 //! With the `kernel` feature, also our kernel and our modules for one platform,
-//! `DWINDLE_PLATFORM` (`wario`, the default, or `rex`), from the files `modules/build-kernel.sh`
+//! `DWINDLE_PLATFORM` (`wario`, the default, `rex` or `yoshi`), from the files `modules/build-kernel.sh`
 //! and `modules/build.sh` left in the platform's directory, `kernel/out/<platform>`, as
 //! `$OUT_DIR/kernel.rs`: the platform's name, the kernel, and every module by its path under
 //! `lib/modules/<release>`. A file that's missing, or a module built for another kernel, fails
@@ -18,7 +18,7 @@ use std::process::Command;
 
 /// Each platform a kernel can be built into dwindle for: its name, and our kernel's release
 /// and Amazon's, as their modules' vermagic starts. Its kernel is built to `kernel/out/<name>`.
-const PLATFORMS: &[(&str, &str, &str)] = &[("wario", "3.0.35-dwindle", "3.0.35-lab126"), ("rex", "4.1.15-dwindle", "4.1.15-lab126")];
+const PLATFORMS: &[(&str, &str, &str)] = &[("wario", "3.0.35-dwindle", "3.0.35-lab126"), ("rex", "4.1.15-dwindle", "4.1.15-lab126"), ("yoshi", "2.6.31-rt11-dwindle", "2.6.31-rt11-lab126")];
 
 fn git(args: &[&str]) -> Option<String> {
     let out = Command::new("git").args(args).output().ok()?;

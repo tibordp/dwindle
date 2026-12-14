@@ -1,0 +1,10 @@
+# The toolchain the Kindle 4's kernel is built with: stock's is from Linaro GCC 4.5-2011.04,
+# and 2.6.31 predates the GCC 4.9 the other platforms' kernels are built with. Ubuntu 12.04
+# has Linaro's 4.5; its archive is on old-releases.
+FROM --platform=linux/amd64 ubuntu:12.04
+RUN sed -i -e 's|archive.ubuntu.com|old-releases.ubuntu.com|; s|security.ubuntu.com|old-releases.ubuntu.com|' /etc/apt/sources.list \
+    && sed -i '/universe/!s|main restricted|main restricted universe|' /etc/apt/sources.list \
+    && apt-get update -qq \
+    && apt-get install -y -qq --no-install-recommends gcc-4.5-arm-linux-gnueabi binutils-arm-linux-gnueabi gcc make patch perl libc6-dev file bzip2 lzop bc \
+    && ln -s /usr/bin/arm-linux-gnueabi-gcc-4.5 /usr/local/bin/arm-linux-gnueabi-gcc
+ENV ARCH=arm CROSS_COMPILE=arm-linux-gnueabi-

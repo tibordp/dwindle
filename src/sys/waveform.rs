@@ -1,8 +1,10 @@
 //! The panel's waveform, from where Amazon keeps it ([`crate::board::WaveformArea`]): on the
-//! Paperwhite 3 a FAT32 filesystem with no partition of its own, in the raw area before p1, on
-//! the Kindle basic 10th generation a FAT12 partition. Amazon's initramfs mounts it at
-//! `/mnt/wfm` and feeds the waveform to the panel driver at every boot. Our kernel has no initramfs, so after a kexec the driver asks
-//! for the waveform as firmware, and this module answers.
+//! Paperwhite 3 and the Kindle 4 a FAT32 filesystem with no partition of its own, in the raw area
+//! before p1, on the Kindle basic 10th generation a FAT12 partition. Amazon's initramfs mounts it
+//! at `/mnt/wfm` and feeds the waveform to the panel driver at every boot. Our kernel has no
+//! initramfs, so after a kexec the driver asks for the waveform as firmware, and this module
+//! answers. The Kindle 4 keeps it as `waveform_to_use.gz`, the others as
+//! `waveform_to_use/<name>.wrf.gz`.
 //!
 //! Each panel has its own: two Paperwhites of the same model have had different ones. So the
 //! waveform is read from the device each time, never copied anywhere. The area is only ever
@@ -17,8 +19,10 @@ use std::os::unix::fs::FileExt;
 
 const FOLDER: &str = "waveform_to_use";
 const SUFFIX: &str = ".wrf.gz";
+/// The Kindle 4's, at the top of the filesystem.
+const KINDLE_4S: &str = "waveform_to_use.gz";
 
-/// The waveform's name in `waveform_to_use`, and its contents.
+/// The waveform's name, and its contents.
 pub fn read() -> io::Result<(String, Vec<u8>)> {
     let Some(crate::board::WaveformArea { device, start, end }) = crate::board::get().waveform else {
         return Err(io::Error::new(io::ErrorKind::NotFound, "this board's panel driver reads its waveform itself"));
@@ -28,11 +32,14 @@ pub fn read() -> io::Result<(String, Vec<u8>)> {
     find(&area).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{device} at {start:#x}: {e}")))
 }
 
-/// The first `waveform_to_use/*.wrf.gz` by name in `area`, a FAT32 filesystem. There's only
-/// ever been one.
+/// `waveform_to_use.gz` in `area`, a FAT filesystem, or else the first `waveform_to_use/*.wrf.gz`
+/// by name. There's only ever been one.
 fn find(area: &[u8]) -> Result<(String, Vec<u8>), String> {
     let fat = Fat::open(area)?;
     let root = fat.root_entries()?;
+    if let Some(file) = root.iter().find(|e| !e.folder && e.name.eq_ignore_ascii_case(KINDLE_4S)) {
+        return Ok((file.name.clone(), fat.file(file)?));
+    }
     let folder = root.iter().find(|e| e.folder && e.name.eq_ignore_ascii_case(FOLDER)).ok_or(format!("no {FOLDER} folder"))?;
     let mut files: Vec<Entry> =
         fat.entries(folder.cluster)?.into_iter().filter(|e| !e.folder && e.name.to_ascii_lowercase().ends_with(SUFFIX)).collect();
@@ -383,6 +390,17 @@ mod tests {
         let contents = pattern(3 * CLUSTER - 5);
         let image = Image::kindle(&[("a.wrf.gz", b"A       GZ ", &[9, 4, 20], &contents)]);
         assert!(find(&image.bytes).unwrap().1 == contents);
+    }
+
+    #[test]
+    fn the_kindle_4s_is_found_at_the_top() {
+        let contents = pattern(62_197);
+        let mut image = Image::new();
+        let slot = image.entry(2, 0, "images", b"IMAGES     ", true, 3, 0);
+        image.link(&[3]);
+        image.entry(2, slot, "waveform_to_use.gz", b"WAVEFO~1GZ ", false, 4, contents.len() as u32);
+        image.put(&[4, 5, 6, 7], &contents);
+        assert_eq!(find(&image.bytes).unwrap(), ("waveform_to_use.gz".to_owned(), contents));
     }
 
     #[test]
