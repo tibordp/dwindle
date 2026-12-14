@@ -1,0 +1,30 @@
+The AR6003 takes in all multicast whenever any group is joined.
+
+Ours. The firmware's per-group filters, which the driver sets for up to seven groups, didn't let
+through IPv6's all-nodes and solicited-node groups (33:33:00:00:00:01, 33:33:ff:xx:xx:xx):
+with them a Kindle 4 got no router advertisements, so no global address, and answered no
+neighbour solicitations, while mDNS came through. With IFF_ALLMULTI, the driver's other way,
+which asks the firmware for all multicast, both worked, so it's taken for any list that isn't
+empty. The driver is unloaded for each suspend, so this costs only while the Kindle 4 is
+awake.
+
+diff --git a/drivers/net/wireless/ar6003/os/linux/ar6000_drv.c b/drivers/net/wireless/ar6003/os/linux/ar6000_drv.c
+index da065c2..41690f2 100644
+--- a/drivers/net/wireless/ar6003/os/linux/ar6000_drv.c
++++ b/drivers/net/wireless/ar6003/os/linux/ar6000_drv.c
+@@ -5252,9 +5252,14 @@ ar6000_set_multicast_list(struct net_device *dev)
+       * 2. Allow all multicast
+       * 3. H/W supported filters is less than application requested filter
+       */ 
++    /*
++     * dwindle: and whenever the list isn't empty. The firmware's filters don't let through
++     * IPv6's all-nodes and solicited-node groups, so with them a Kindle 4 got no router
++     * advertisements and answered no neighbour solicitations.
++     */
+     if ((dev->flags & IFF_PROMISC) || 
+         (dev->flags & IFF_ALLMULTI) || 
+-        (mc_count > MAC_MAX_FILTERS_PER_LIST)) 
++        mc_count)
+     {
+         enableAll = TRUE;
+     } else {

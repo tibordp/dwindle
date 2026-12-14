@@ -501,6 +501,10 @@ the `noop_llseek` 2.6.37 added, in the module's source for older kernels. The pa
   dwindle times a hold itself, as on wario and rex. It's a module, loaded after the keypad and
   the arrows, so that they keep `event0` and `event1`, as on Amazon's kernel, where recovery
   still has the uevents.
+- `0010-ar6003-all-multicast`: the AR6003's firmware filters, set per multicast group, didn't
+  let through IPv6's all-nodes and solicited-node groups, so there were no router
+  advertisements and no answers to neighbour solicitations. The driver asks the firmware for
+  all multicast instead, as it did only for `IFF_ALLMULTI` or more than seven groups.
 
 Amazon's kernel for the Kindle 4 was built with kexec and `/proc/atags`, so it needs no
 `dwindle_kexec`: dwindle loads our kernel with `kexec_load`, with the ATAGs from `/proc/atags`
