@@ -143,9 +143,11 @@ if [ "$platform" = wario ]; then
     extra dwindle_buffer buffer
     extra dwindle_kexec kexec
 fi
-# Yoshi's Amazon kernel was built with kexec, so it needs no module of ours: an empty directory
-# for it, where dwindle's build looks.
+# Yoshi's: 2.6.31 has no memfd, so the buffer module, for our kernel. Amazon's was built with
+# kexec, and dwindle runs no apps on it, so it needs no module of ours: an empty directory for
+# it, where dwindle's build looks.
 if [ "$platform" = yoshi ]; then
+    extra dwindle_buffer buffer
     rm -rf "/out/lib/modules/2.6.31-rt11-lab126"
     mkdir -p "/out/lib/modules/2.6.31-rt11-lab126"
 fi
@@ -163,6 +165,9 @@ if [ "$platform" = wario ]; then
     for module in "/k/extra-$RELEASE/dwindle_buffer/dwindle_buffer.ko" "/k/extra-$RELEASE/dwindle_kexec/dwindle_kexec.ko"; do
         arm-linux-gnueabi-strip --strip-debug -o "$MODULES/extra/$(basename "$module")" "$module"
     done
+fi
+if [ "$platform" = yoshi ]; then
+    arm-linux-gnueabi-strip --strip-debug -o "$MODULES/extra/dwindle_buffer.ko" "/k/extra-$RELEASE/dwindle_buffer/dwindle_buffer.ko"
 fi
 find "$MODULES" -name '*.ko' | while read -r module; do
     arm-linux-gnueabi-readelf -p .modinfo "$module" | grep -q "vermagic=$VERMAGIC" || { echo "$module doesn't have this kernel's vermagic" >&2; exit 1; }

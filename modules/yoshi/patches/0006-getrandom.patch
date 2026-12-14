@@ -1,0 +1,158 @@
+The getrandom() syscall, as number 384.
+
+From 3.17's c6e9d6f38894, with 5.6's GRND_INSECURE, as wario's getrandom.patch has it. It
+waits only until the input pool has first been credited 128 bits, which dwindle's seed sees to
+early in a boot. Syscalls 365 to 383, which other kernels have in between, say ENOSYS; later
+patches fill in some of them.
+
+diff --git a/arch/arm/include/asm/unistd.h b/arch/arm/include/asm/unistd.h
+index f1f468e..b243ed1 100644
+--- a/arch/arm/include/asm/unistd.h
++++ b/arch/arm/include/asm/unistd.h
+@@ -391,6 +391,7 @@
+ #define __NR_pwritev			(__NR_SYSCALL_BASE+362)
+ #define __NR_rt_tgsigqueueinfo		(__NR_SYSCALL_BASE+363)
+ #define __NR_perf_counter_open		(__NR_SYSCALL_BASE+364)
++#define __NR_getrandom			(__NR_SYSCALL_BASE+384)
+ 
+ /*
+  * The following SWIs are ARM private.
+diff --git a/arch/arm/kernel/calls.S b/arch/arm/kernel/calls.S
+index f776e72..b70a06a 100644
+--- a/arch/arm/kernel/calls.S
++++ b/arch/arm/kernel/calls.S
+@@ -374,6 +374,27 @@
+ 		CALL(sys_pwritev)
+ 		CALL(sys_rt_tgsigqueueinfo)
+ 		CALL(sys_perf_counter_open)
++/* dwindle: not here yet, but getrandom is (getrandom.patch). */
++/* 365 */	CALL(sys_ni_syscall)		/* recvmmsg */
++		CALL(sys_ni_syscall)		/* accept4 */
++		CALL(sys_ni_syscall)		/* fanotify_init */
++		CALL(sys_ni_syscall)		/* fanotify_mark */
++		CALL(sys_ni_syscall)		/* prlimit64 */
++/* 370 */	CALL(sys_ni_syscall)		/* name_to_handle_at */
++		CALL(sys_ni_syscall)		/* open_by_handle_at */
++		CALL(sys_ni_syscall)		/* clock_adjtime */
++		CALL(sys_ni_syscall)		/* syncfs */
++		CALL(sys_ni_syscall)		/* sendmmsg */
++/* 375 */	CALL(sys_ni_syscall)		/* setns */
++		CALL(sys_ni_syscall)		/* process_vm_readv */
++		CALL(sys_ni_syscall)		/* process_vm_writev */
++		CALL(sys_ni_syscall)		/* kcmp */
++		CALL(sys_ni_syscall)		/* finit_module */
++/* 380 */	CALL(sys_ni_syscall)		/* sched_setattr */
++		CALL(sys_ni_syscall)		/* sched_getattr */
++		CALL(sys_ni_syscall)		/* renameat2 */
++		CALL(sys_ni_syscall)		/* seccomp */
++		CALL(sys_getrandom)
+ #ifndef syscalls_counted
+ .equ syscalls_padding, ((NR_syscalls + 3) & ~3) - NR_syscalls
+ #define syscalls_counted
+diff --git a/drivers/char/random.c b/drivers/char/random.c
+index 91cc9c6..e5c426a 100644
+--- a/drivers/char/random.c
++++ b/drivers/char/random.c
+@@ -246,6 +246,7 @@
+ #endif
+ 
+ #include <asm/processor.h>
++#include <linux/syscalls.h>
+ #include <asm/uaccess.h>
+ #include <asm/irq.h>
+ #include <asm/io.h>
+@@ -986,7 +987,7 @@ void rand_initialize_disk(struct gendisk *disk)
+ #endif
+ 
+ static ssize_t
+-random_read(struct file *file, char __user *buf, size_t nbytes, loff_t *ppos)
++_random_read(int nonblock, char __user *buf, size_t nbytes)
+ {
+ 	ssize_t n, retval = 0, count = 0;
+ 
+@@ -1006,7 +1007,7 @@ random_read(struct file *file, char __user *buf, size_t nbytes, loff_t *ppos)
+ 			  n*8, (nbytes-n)*8);
+ 
+ 		if (n == 0) {
+-			if (file->f_flags & O_NONBLOCK) {
++			if (nonblock) {
+ 				retval = -EAGAIN;
+ 				break;
+ 			}
+@@ -1038,13 +1039,21 @@ random_read(struct file *file, char __user *buf, size_t nbytes, loff_t *ppos)
+ 				/* like a named pipe */
+ 	}
+ 
++	return (count ? count : retval);
++}
++
++static ssize_t
++random_read(struct file *file, char __user *buf, size_t nbytes, loff_t *ppos)
++{
++	ssize_t count = _random_read(file->f_flags & O_NONBLOCK, buf, nbytes);
++
+ 	/*
+ 	 * If we gave the user some bytes, update the access time.
+ 	 */
+-	if (count)
++	if (count > 0)
+ 		file_accessed(file);
+ 
+-	return (count ? count : retval);
++	return count;
+ }
+ 
+ static ssize_t
+@@ -1053,6 +1062,41 @@ urandom_read(struct file *file, char __user *buf, size_t nbytes, loff_t *ppos)
+ 	return extract_entropy_user(&nonblocking_pool, buf, nbytes);
+ }
+ 
++/*
++ * dwindle: getrandom(2), as 3.17 added it (upstream's c6e9d6f38894), with 5.6's
++ * GRND_INSECURE, which never waits. 2.6.31's pools don't say when they've been seeded: here
++ * that's the input pool having been credited 128 bits, which with entropy-no-debit.patch
++ * it only ever is once.
++ */
++#define GRND_NONBLOCK	0x0001
++#define GRND_RANDOM	0x0002
++#define GRND_INSECURE	0x0004
++
++static int seeded(void)
++{
++	return input_pool.entropy_count >= 128;
++}
++
++SYSCALL_DEFINE3(getrandom, char __user *, buf, size_t, count,
++		unsigned int, flags)
++{
++	if (flags & ~(GRND_NONBLOCK | GRND_RANDOM | GRND_INSECURE))
++		return -EINVAL;
++	if ((flags & GRND_INSECURE) && (flags & GRND_RANDOM))
++		return -EINVAL;
++	if (count > INT_MAX)
++		count = INT_MAX;
++	if (!(flags & GRND_INSECURE) && !seeded()) {
++		if (flags & GRND_NONBLOCK)
++			return -EAGAIN;
++		if (wait_event_interruptible(random_read_wait, seeded()))
++			return -ERESTARTSYS;
++	}
++	if (flags & GRND_RANDOM)
++		return _random_read(flags & GRND_NONBLOCK, buf, count);
++	return urandom_read(NULL, buf, count, NULL);
++}
++
+ static unsigned int
+ random_poll(struct file *file, poll_table * wait)
+ {
+diff --git a/include/linux/syscalls.h b/include/linux/syscalls.h
+index a8e3782..5d7fe47 100644
+--- a/include/linux/syscalls.h
++++ b/include/linux/syscalls.h
+@@ -888,4 +888,6 @@ int kernel_execve(const char *filename, char *const argv[], char *const envp[]);
+ asmlinkage long sys_perf_counter_open(
+ 		struct perf_counter_attr __user *attr_uptr,
+ 		pid_t pid, int cpu, int group_fd, unsigned long flags);
++asmlinkage long sys_getrandom(char __user *buf, size_t count,
++			      unsigned int flags);
+ #endif

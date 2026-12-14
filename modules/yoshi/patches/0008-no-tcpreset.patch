@@ -1,0 +1,34 @@
+/proc/tcpreset isn't made.
+
+Ours, as wario's no-tcpreset.patch. Lab126's tcp_proc_register made it once per address
+family, so with IPv6 it was registered twice, with a warning and a backtrace at every boot.
+Writing to it resets every TCP connection, and it was writable by any user. Nothing of
+dwindle's uses it.
+
+diff --git a/net/ipv4/tcp_ipv4.c b/net/ipv4/tcp_ipv4.c
+index 9318bc1..7850487 100644
+--- a/net/ipv4/tcp_ipv4.c
++++ b/net/ipv4/tcp_ipv4.c
+@@ -2310,7 +2310,12 @@ int tcp_proc_register(struct net *net, struct tcp_seq_afinfo *afinfo)
+ 	if (!p)
+ 		rc = -ENOMEM;
+ 
+-#if defined(CONFIG_MACH_MX50_YOSHI) || defined(CONFIG_MACH_MX50_TEQUILA) || defined(CONFIG_MACH_MX50_YOSHIME)
++	/*
++	 * dwindle: /proc/tcpreset isn't made. Lab126 made it here, once per address
++	 * family, so with IPv6 it was registered twice, with a warning and a backtrace at
++	 * every boot. Writing to it resets every TCP connection, and any user could.
++	 */
++#if 0
+         proc_tcpreset = create_proc_entry(N_PROC_TCPRESET, S_IWUGO, NULL);
+         if (proc_tcpreset != NULL) {
+             proc_tcpreset->data = NULL;
+@@ -2325,7 +2330,7 @@ int tcp_proc_register(struct net *net, struct tcp_seq_afinfo *afinfo)
+ void tcp_proc_unregister(struct net *net, struct tcp_seq_afinfo *afinfo)
+ {
+ 	proc_net_remove(net, afinfo->name);
+-#if defined(CONFIG_MACH_MX50_YOSHI) || defined(CONFIG_MACH_MX50_TEQUILA) || defined(CONFIG_MACH_MX50_YOSHIME)
++#if 0	/* dwindle: nor taken away, see tcp_proc_register */
+              if (proc_tcpreset != NULL) {
+                  remove_proc_entry(N_PROC_TCPRESET, NULL);
+ 

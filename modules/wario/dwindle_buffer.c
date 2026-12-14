@@ -19,6 +19,15 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/slab.h>
+#include <linux/version.h>
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 37)
+/* As 2.6.37 added it, for the Kindle 4's 2.6.31: seeking changes nothing. */
+static loff_t noop_llseek(struct file *file, loff_t offset, int origin)
+{
+	return file->f_pos;
+}
+#endif
 
 #define SET_SIZE _IO('D', 0)
 #define MOST_PAGES ((32UL << 20) >> PAGE_SHIFT)

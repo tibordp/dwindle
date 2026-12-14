@@ -16,7 +16,7 @@ directory, and nowhere else:
 | `wario/config-3.0.35-lab126` | Amazon's config, from `/proc/config.gz` on their kernel |
 | `wario/kernel.config` | our changes to it, with the reasons |
 | `wario/patches/series` | the patches to Amazon's source, in order; each says what, why and from where |
-| `wario/dwindle_buffer.c` | a module of ours: memory for an app and PID 1 to share, which 3.0 has no memfd for |
+| `wario/dwindle_buffer.c` | a module of ours: memory for an app and PID 1 to share, which 3.0 and the Kindle 4's 2.6.31 have no memfd for |
 | `wario/firmware/` | the only firmware built into our kernel, with where it's from and its licence in `firmware/WHENCE` |
 | `rex/config-4.1.15-lab126`, `rex/kernel.config`, `rex/patches/` | the same three for rex |
 | `rex/mxc_epdc_v2_fb.*.imports`, `rex/mxc_epdc_v2_fb.networking`, `rex/amazons-symtypes/`, `check-panel-imports.sh` | how rex's build checks Amazon's panel module would see the same kernel it was built for |
@@ -472,7 +472,8 @@ their config, released as `2.6.31-rt11-dwindle`, with `Dockerfile.yoshi`'s compi
 leaves out Amazon's initramfs, whose files their source doesn't have, and adds what wario's
 config adds that 2.6.31 has: IPv6, TUN, FUSE built in, the cgroup freezer and CPU accounting,
 UTS namespaces, ext3's `security.*` attributes and `data=ordered` by default, and
-`DEBUG_USER`. The patches:
+`DEBUG_USER`. `dwindle_buffer` is built for it too, in `extra/`, as 2.6.31 has no memfd; with
+the `noop_llseek` 2.6.37 added, in the module's source for older kernels. The patches:
 
 - `0000-boardid-header`: Lab126's `boardid.h`, which the source includes and leaves out, from
   the U-Boot in the Kindle basic 10th generation's release.
@@ -489,6 +490,11 @@ UTS namespaces, ext3's `security.*` attributes and `data=ordered` by default, an
   `/mnt/wfm`, where Lab126's eink layer reads `waveform_to_use.gz`, so the layer asks for the
   waveform as firmware through the EPDC's device, as the Paperwhite 3's driver does, and dwindle
   answers from the same filesystem before p1 ([`sys/waveform.rs`](../src/sys/waveform.rs)).
+- `0005-meminfo`, `0006-getrandom`, `0007-entropy-no-debit`, `0008-no-tcpreset`: wario's
+  patches of the same names, for 2.6.31. Amazon's 2.6.31 adds nothing of its own to
+  `/proc/meminfo`, so only MemAvailable is added. getrandom is syscall 384, as on wario, with
+  365 to 383 saying ENOSYS. `/proc/tcpreset` was registered twice once IPv6 was on, with a
+  backtrace at every boot.
 
 Amazon's kernel for the Kindle 4 was built with kexec and `/proc/atags`, so it needs no
 `dwindle_kexec`: dwindle loads our kernel with `kexec_load`, with the ATAGs from `/proc/atags`

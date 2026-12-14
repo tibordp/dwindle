@@ -1,0 +1,58 @@
+/proc/meminfo with MemAvailable.
+
+As 3.14 added it (34e431b0ae39): free memory, and what of the page cache and reclaimable slab
+can be had back, short of the low watermarks. As wario's meminfo.patch, without its other half:
+Amazon's 2.6.31 doesn't add lines of its own here.
+
+diff --git a/fs/proc/meminfo.c b/fs/proc/meminfo.c
+index d5c410d..e10f7b7 100644
+--- a/fs/proc/meminfo.c
++++ b/fs/proc/meminfo.c
+@@ -28,6 +28,10 @@ static int meminfo_proc_show(struct seq_file *m, void *v)
+ 	long cached;
+ 	unsigned long pages[NR_LRU_LISTS];
+ 	int lru;
++	unsigned long pagecache;
++	long available;
++	unsigned long wmark_low = 0;
++	struct zone *zone;
+ 
+ /*
+  * display in kilobytes.
+@@ -49,12 +53,28 @@ static int meminfo_proc_show(struct seq_file *m, void *v)
+ 	for (lru = LRU_BASE; lru < NR_LRU_LISTS; lru++)
+ 		pages[lru] = global_page_state(NR_LRU_BASE + lru);
+ 
++	/*
++	 * dwindle: MemAvailable, as 3.14 has it: free memory and what of the page cache and
++	 * reclaimable slab can be had back without swapping, short of the low watermarks.
++	 */
++	for_each_zone(zone)
++		wmark_low += zone->watermark[WMARK_LOW];
++	available = i.freeram - wmark_low;
++	pagecache = pages[LRU_ACTIVE_FILE] + pages[LRU_INACTIVE_FILE];
++	pagecache -= min(pagecache / 2, wmark_low);
++	available += pagecache;
++	available += global_page_state(NR_SLAB_RECLAIMABLE) -
++		     min(global_page_state(NR_SLAB_RECLAIMABLE) / 2, wmark_low);
++	if (available < 0)
++		available = 0;
++
+ 	/*
+ 	 * Tagged format, for easy grepping and expansion.
+ 	 */
+ 	seq_printf(m,
+ 		"MemTotal:       %8lu kB\n"
+ 		"MemFree:        %8lu kB\n"
++		"MemAvailable:   %8lu kB\n"
+ 		"Buffers:        %8lu kB\n"
+ 		"Cached:         %8lu kB\n"
+ 		"SwapCached:     %8lu kB\n"
+@@ -98,6 +118,7 @@ static int meminfo_proc_show(struct seq_file *m, void *v)
+ 		"VmallocChunk:   %8lu kB\n",
+ 		K(i.totalram),
+ 		K(i.freeram),
++		K((unsigned long)available),
+ 		K(i.bufferram),
+ 		K(cached),
+ 		K(total_swapcache_pages),
