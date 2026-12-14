@@ -73,6 +73,8 @@ fn built_in() -> &'static [&'static str] {
             "/lib/modules/4.1.15-lab126/extra/dwindle_kexec.ko",
             "/lib/modules/4.1.15-lab126/extra/dwindle_kexec.ko.prev",
         ],
+        // Our kernel for the Kindle 4 has been in the binary from the start.
+        "yoshi" => &[],
         _ => &[
             "/boot/zImage",
             "/boot/zImage.prev",
@@ -224,12 +226,13 @@ fn unlock(path: &Path) -> io::Result<()> {
 }
 
 /// Whether the boot binaries are there and are ours, as stock would be gone with nothing
-/// to replace it.
+/// to replace it. Ours are programs with [`SLOTS`] in them: the shim makes the slots' paths
+/// from it, and recovery's Replace recovery writes to one. Being a program says nothing on
+/// the Kindle 4, where stock's init, sysvinit, is one too.
 fn can_boot_without_stock(base: &Path) -> io::Result<()> {
     for path in ["sbin/init", "sbin/dwindle.recovery"] {
-        let mut magic = [0; 4];
-        io::Read::read_exact(&mut fs::File::open(base.join(path))?, &mut magic)?;
-        if &magic != b"\x7fELF" {
+        let image = fs::read(base.join(path))?;
+        if !image.starts_with(b"\x7fELF") || !image.windows(SLOTS.len()).any(|w| w == SLOTS.as_bytes()) {
             return Err(io::Error::other(format!("/{path} isn't a dwindle binary, so the device still needs Amazon's system to boot")));
         }
     }
@@ -328,14 +331,16 @@ mod tests {
 
     #[test]
     fn whats_built_in_is_left_over_and_amazons_modules_stay() {
+        // Our kernel's module folder and Amazon's, and whether earlier builds of the platform
+        // put our kernel's files on the root.
         #[cfg(feature = "kernel")]
-        let (ours, amazons) = match crate::sys::modules::bundle::PLATFORM {
-            "rex" => ("4.1.15-dwindle", "4.1.15-lab126"),
-            _ => ("3.0.35-dwindle", "3.0.35-lab126"),
+        let (ours, amazons, built_in) = match crate::sys::modules::bundle::PLATFORM {
+            "rex" => ("4.1.15-dwindle", "4.1.15-lab126", true),
+            "yoshi" => ("2.6.31-rt11-dwindle", "2.6.31-rt11-lab126", false),
+            _ => ("3.0.35-dwindle", "3.0.35-lab126", true),
         };
         #[cfg(not(feature = "kernel"))]
-        let (ours, amazons) = ("3.0.35-dwindle", "3.0.35-lab126");
-        let built_in = cfg!(feature = "kernel");
+        let (ours, amazons, built_in) = ("3.0.35-dwindle", "3.0.35-lab126", false);
         assert_eq!(stays(&format!("/lib/modules/{ours}/kernel/drivers/usb/gadget/g_ether.ko")), !built_in);
         assert_eq!(stays(&format!("/lib/modules/{amazons}/extra/dwindle_kexec.ko")), !built_in);
         assert!(stays(&format!("/lib/modules/{amazons}/extra/mxc_epdc_eink.ko")));
@@ -394,11 +399,16 @@ mod tests {
     #[test]
     fn stock_is_only_removed_with_our_init_in_place() {
         let (base, _) = tree("boot", &["sbin/init", "sbin/dwindle.recovery"], &[]);
-        fs::write(base.join("sbin/init"), b"#!/bin/sh\n").unwrap();
-        fs::write(base.join("sbin/dwindle.recovery"), b"\x7fELF...").unwrap();
+        fs::write(base.join("sbin/init"), b"#!/bin/sh\n/sbin/dwindle.main\n").unwrap();
+        fs::write(base.join("sbin/dwindle.recovery"), b"\x7fELF.../sbin/dwindle....").unwrap();
         assert!(can_boot_without_stock(&base).is_err());
-        fs::write(base.join("sbin/init"), b"\x7fELF...").unwrap();
+        // The Kindle 4's stock init, sysvinit, is a program too.
+        fs::write(base.join("sbin/init"), b"\x7fELF.../sbin/init...").unwrap();
+        assert!(can_boot_without_stock(&base).is_err());
+        fs::write(base.join("sbin/init"), b"\x7fELF.../sbin/dwindle....").unwrap();
         assert!(can_boot_without_stock(&base).is_ok());
+        fs::write(base.join("sbin/dwindle.recovery"), b"\x7fELF.../sbin/init...").unwrap();
+        assert!(can_boot_without_stock(&base).is_err());
         fs::remove_file(base.join("sbin/dwindle.recovery")).unwrap();
         assert!(can_boot_without_stock(&base).is_err());
         remove(&base);

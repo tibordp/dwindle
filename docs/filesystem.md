@@ -278,6 +278,7 @@ mount on `/var/run/clean`, so that it sees the files under `/dev`, `/proc`, `/sy
 `/var/run` and `/var/local`: of that, only `/dev/console` and `/dev/null` stay, and the
 list shows the rest under those same names. It also makes `/var/local` root's,
 mode 0755. It leaves stock unable to boot, so it refuses unless `/sbin/init` and
-`/sbin/dwindle.recovery` are binaries. The list of paths it keeps is
+`/sbin/dwindle.recovery` are programs with `/sbin/dwindle.` in them, as the shim and
+recovery have: the Kindle 4's stock init is a program too. The list of paths it keeps is
 [`KEEP`](../src/admin/clean.rs), which has to follow this document. The main build has it;
 recovery doesn't.
