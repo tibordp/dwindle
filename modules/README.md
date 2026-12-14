@@ -469,8 +469,10 @@ it out again.
 `4fcfb28afd7279c85a907c125bd2eb79b5500af1f4645ba01d54bc4099c378d6`), whose
 `gplrelease/linux-2.6.31.tar.bz2` is the kernel: Amazon's 2.6.31 with `yoshi/kernel.config` over
 their config, released as `2.6.31-rt11-dwindle`, with `Dockerfile.yoshi`'s compiler. The config
-changes only the release and leaves out Amazon's initramfs, whose files their source doesn't
-have. The patches:
+leaves out Amazon's initramfs, whose files their source doesn't have, and adds what wario's
+config adds that 2.6.31 has: IPv6, TUN, FUSE built in, the cgroup freezer and CPU accounting,
+UTS namespaces, ext3's `security.*` attributes and `data=ordered` by default, and
+`DEBUG_USER`. The patches:
 
 - `0000-boardid-header`: Lab126's `boardid.h`, which the source includes and leaves out, from
   the U-Boot in the Kindle basic 10th generation's release.
