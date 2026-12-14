@@ -44,6 +44,7 @@ pub static JAEGER: Board = Board {
     // The PMIC's, which the button is wired to; the SoC's own, event0, never fires.
     buttons: &[],
     power_button: PowerButton::Input("/dev/input/event1"),
+    amazons_power_button: None,
     power: Power {
         battery: "/sys/class/power_supply/bd71827_bat",
         units: BatteryUnits::Bd71827,
@@ -144,6 +145,7 @@ pub static MOONSHINE: Board = Board {
     }),
     buttons: &[],
     power_button: PowerButton::Input("/dev/input/event1"),
+    amazons_power_button: None,
     power: Power {
         battery: "/sys/class/power_supply/bd71827_bat",
         units: BatteryUnits::Bd71827,

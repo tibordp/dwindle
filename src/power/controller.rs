@@ -514,7 +514,7 @@ impl Backend for System {
     }
 
     fn late_waking_press(&self) -> bool {
-        matches!(crate::board::get().power_button, crate::board::PowerButton::Uevent(_))
+        matches!(crate::board::get().power_button(), crate::board::PowerButton::Uevent(_))
     }
 
     fn usb_power(&self) -> bool {

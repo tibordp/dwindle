@@ -140,7 +140,7 @@ fn handle(msg: &[u8]) {
 
     // On a board whose power button is a device that says online for a press, and offline
     // for one held: the power menu, as a held button opens it on the other boards.
-    if let crate::board::PowerButton::Uevent(name) = crate::board::get().power_button
+    if let crate::board::PowerButton::Uevent(name) = crate::board::get().power_button()
         && devpath.rsplit('/').next() == Some(name)
     {
         match action {

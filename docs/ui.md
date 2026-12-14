@@ -244,9 +244,10 @@ their last picture to stay up, through suspend too.
   folder's tile is where the first of its apps would be. It opens as a tray along the bottom of the screen with the folder's name over
   its apps, and a tap anywhere else puts it away; opening an app from it does too.
 - The power button always suspends immediately, whatever is on screen;
-  holding it for a second offers the power menu, over whatever is on screen. On the Kindle 4,
-  whose button's driver tells dwindle only once the button has been held about 2.5 s, the menu
-  takes that long. Held for very long, the hardware resets the device, however stuck it is.
+  holding it for a second offers the power menu, over whatever is on screen. On the Kindle 4 in
+  recovery, on Amazon's kernel, whose button's driver tells dwindle only once the button has
+  been held about 2.5 s, the menu takes that long. Held for very long, the hardware resets the
+  device, however stuck it is.
 
 ### Kiosk mode
 

@@ -84,7 +84,10 @@ pub struct Board {
     pub touch: Option<Touch>,
     /// Buttons that drive the interface, on a board without a touchscreen.
     pub buttons: &'static [crate::ui::buttons::Buttons],
-    pub power_button: PowerButton,
+    /// How the power button's presses arrive: see [`Board::power_button`].
+    power_button: PowerButton,
+    /// How they arrive on Amazon's kernel, where that's otherwise than on ours.
+    amazons_power_button: Option<PowerButton>,
     pub power: Power,
     pub usb: Usb,
     /// Wi-Fi, on a board whose driver dwindle can use.
@@ -307,6 +310,15 @@ pub struct Bluetooth {
 
 /// The board this is running on.
 impl Board {
+    /// How the power button's presses arrive, on the kernel that's running.
+    pub fn power_button(&self) -> PowerButton {
+        static ON_AMAZONS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        match self.amazons_power_button {
+            Some(button) if *ON_AMAZONS.get_or_init(|| crate::sys::modules::Kernel::running() == crate::sys::modules::Kernel::Amazons) => button,
+            _ => self.power_button,
+        }
+    }
+
     /// Every module dwindle loads on this board, on either kernel.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn modules(&self) -> Vec<&'static Module> {

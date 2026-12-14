@@ -32,6 +32,7 @@ pub static MUSCAT: Board = Board {
     }),
     buttons: &[],
     power_button: PowerButton::Input("/dev/input/event0"),
+    amazons_power_button: None,
     power: Power {
         battery: "/sys/class/power_supply/max77696-battery",
         units: BatteryUnits::Max77696,

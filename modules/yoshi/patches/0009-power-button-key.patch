@@ -1,0 +1,119 @@
+The power button as KEY_POWER on an input device, "yoshibutton".
+
+The moral equivalent of wario's power button, which its PMIC's driver gives as a key. Lab126's
+yoshi_button says only online for a press let go within about 2.5 s, or offline once the button
+has been held that long, and only after waiting to see which; a press that woke the system is
+told 2.5 s late. Here the key goes down as the press comes and up as the button is let go, so
+dwindle times a hold itself, as on wario and rex. The uevents stay as they were.
+
+Built as a module (kernel.config), loaded by dwindle after the keypad and the arrows, so that
+their input devices keep the numbers they have on Amazon's kernel. As a module, it needs
+pmic_power_set_auto_reset_en exported.
+
+diff --git a/drivers/char/yoshi_button.c b/drivers/char/yoshi_button.c
+index 6417249..5badba3 100644
+--- a/drivers/char/yoshi_button.c
++++ b/drivers/char/yoshi_button.c
+@@ -17,6 +17,7 @@
+ #include <linux/errno.h>
+ #include <linux/init.h>
+ #include <linux/delay.h>
++#include <linux/input.h>
+ #include <linux/pmic_external.h>
+ #include <linux/pmic_adc.h>
+ #include <linux/pmic_light.h>
+@@ -37,6 +38,19 @@
+ 
+ static int mb_evt[2] = {KOBJ_OFFLINE, KOBJ_ONLINE};
+ 
++/*
++ * dwindle: the button as KEY_POWER on an input device too, down as the press comes and up as
++ * the button is let go, so that how long it's held is for whoever reads it to time. The
++ * uevents stay as they were.
++ */
++static struct input_dev *power_key;
++
++static void report_power_key(int down)
++{
++	input_report_key(power_key, KEY_POWER, down);
++	input_sync(power_key);
++}
++
+ static struct miscdevice button_misc_device = {
+ 	YOSHI_BUTTON_MINOR,
+ 	"yoshibutton",
+@@ -157,6 +171,8 @@ static void yoshi_button_handler(void *param)
+ 	int i;
+ 	int pb_counter = 120;	/* Monitor 15 second battery cut */
+ 
++	report_power_key(1);
++
+ 	if (!charger_connected()) {
+ 		/* Set the green LED only if charger not connected */
+ 		pmic_enable_green_led(1);	
+@@ -202,6 +218,8 @@ static void yoshi_button_handler(void *param)
+ 			pmic_read_reg(REG_INT_SENSE1, &sense, (1 << 3));
+ 		} while (!(sense & (1 << 3)));
+ 
++	report_power_key(0);
++
+ 	/* Atlas N1B interrupt line debouce is 30 ms */
+ 	msleep(40);
+ 
+@@ -217,9 +235,22 @@ static int __init yoshi_power_button_init(void)
+ {
+ 	printk (KERN_INFO "Amazon MX35 Yoshi Power Button Driver\n");
+ 
++	power_key = input_allocate_device();
++	if (!power_key)
++		return -ENOMEM;
++	power_key->name = "yoshibutton";
++	__set_bit(EV_KEY, power_key->evbit);
++	__set_bit(KEY_POWER, power_key->keybit);
++	if (input_register_device(power_key)) {
++		printk(KERN_WARNING "yoshibutton: can't register the input device\n");
++		input_free_device(power_key);
++		return -EBUSY;
++	}
++
+ 	if (misc_register (&button_misc_device)) {
+ 		printk (KERN_WARNING "yoshibutton: Couldn't register device 10, "
+ 				"%d.\n", YOSHI_BUTTON_MINOR);
++		input_unregister_device(power_key);
+ 		return -EBUSY;
+ 	}
+ 
+@@ -227,12 +258,14 @@ static int __init yoshi_power_button_init(void)
+ 		printk(KERN_WARNING "yoshibutton: can't configure debounce "
+ 		       "time\n");
+ 		misc_deregister(&button_misc_device);
++		input_unregister_device(power_key);
+ 		return -EIO;
+ 	}
+ 
+ 	if (pmic_power_event_sub(PWR_IT_ONOFD1I, yoshi_button_handler)) {
+ 		printk(KERN_WARNING "yoshibutton: can't subscribe to IRQ\n");
+ 		misc_deregister(&button_misc_device);
++		input_unregister_device(power_key);
+ 		return -EIO;
+ 	}
+ 
+@@ -244,6 +277,7 @@ static void __exit yoshi_power_button_exit(void)
+ {
+ 	pmic_power_event_unsub(PWR_IT_ONOFD1I, yoshi_button_handler);
+ 	misc_deregister (&button_misc_device);
++	input_unregister_device(power_key);
+ }
+ 
+ MODULE_AUTHOR("Manish Lachwani");
+diff --git a/drivers/mxc/pmic/mc13892/pmic_power.c b/drivers/mxc/pmic/mc13892/pmic_power.c
+index f5bd5d0..7c2700d 100644
+--- a/drivers/mxc/pmic/mc13892/pmic_power.c
++++ b/drivers/mxc/pmic/mc13892/pmic_power.c
+@@ -211,4 +211,6 @@ PMIC_STATUS pmic_power_event_unsub(t_pwr_int event, void *callback)
+ EXPORT_SYMBOL(pmic_power_set_conf_button);
+ EXPORT_SYMBOL(pmic_power_event_sub);
+ EXPORT_SYMBOL(pmic_power_event_unsub);
++/* dwindle: for yoshi_button as a module (power-button-key.patch). */
++EXPORT_SYMBOL(pmic_power_set_auto_reset_en);
+ 

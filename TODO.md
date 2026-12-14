@@ -295,5 +295,5 @@ dwindle boots on a Kindle 4 (non-touch, yoshi, firmware 4.1.4) since 2026-12-13,
   survives everything and copies it over at boot; whether `rtc0` survives a power-off or an
   empty battery is untested.
 - **Our kernel**, which main kexecs into at boot (`modules/README.md`). Still to do:
-  `CLOCK_BOOTTIME` with timerfd, `/sys/power/wakeup_count`, `recvmmsg` and `prlimit64`, and the
-  power button as a key; then dwindle's workarounds for 2.6.31 moved onto those.
+  `CLOCK_BOOTTIME` with timerfd, `/sys/power/wakeup_count`, `recvmmsg` and `prlimit64`; then
+  dwindle's workarounds for 2.6.31 moved onto those.

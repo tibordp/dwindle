@@ -122,7 +122,7 @@ fn services(runtime: tokio::runtime::Handle) -> Vec<Service> {
         // A short press sleeps (and wakes from a quiet wake), a long one offers
         // the power menu. Very long, the hardware resets the device, however
         // stuck it is.
-        Service::thread("powerbutton", || match board::get().power_button {
+        Service::thread("powerbutton", || match board::get().power_button() {
             board::PowerButton::Input(path) => control::watch_power_button(path, POWER_HOLD, power::button, ui::power_menu),
             // The button's presses and holds come with the kernel's events: see sys::uevent.
             board::PowerButton::Uevent(_) => Ok(()),

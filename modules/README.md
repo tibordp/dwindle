@@ -472,7 +472,7 @@ their config, released as `2.6.31-rt11-dwindle`, with `Dockerfile.yoshi`'s compi
 leaves out Amazon's initramfs, whose files their source doesn't have, and adds what wario's
 config adds that 2.6.31 has: IPv6, TUN, FUSE built in, the cgroup freezer and CPU accounting,
 UTS namespaces, ext3's `security.*` attributes and `data=ordered` by default, and
-`DEBUG_USER`. `dwindle_buffer` is built for it too, in `extra/`, as 2.6.31 has no memfd; with
+`DEBUG_USER`; and it builds Lab126's power button driver as a module (0009). `dwindle_buffer` is built for it too, in `extra/`, as 2.6.31 has no memfd; with
 the `noop_llseek` 2.6.37 added, in the module's source for older kernels. The patches:
 
 - `0000-boardid-header`: Lab126's `boardid.h`, which the source includes and leaves out, from
@@ -495,6 +495,12 @@ the `noop_llseek` 2.6.37 added, in the module's source for older kernels. The pa
   `/proc/meminfo`, so only MemAvailable is added. getrandom is syscall 384, as on wario, with
   365 to 383 saying ENOSYS. `/proc/tcpreset` was registered twice once IPv6 was on, with a
   backtrace at every boot.
+- `0009-power-button-key`: Lab126's power button driver says online for a press let go within
+  about 2.5 s, or offline once it's been held that long. It now also gives `KEY_POWER` on an
+  input device, `yoshibutton`, down as the press comes and up as the button is let go, so that
+  dwindle times a hold itself, as on wario and rex. It's a module, loaded after the keypad and
+  the arrows, so that they keep `event0` and `event1`, as on Amazon's kernel, where recovery
+  still has the uevents.
 
 Amazon's kernel for the Kindle 4 was built with kexec and `/proc/atags`, so it needs no
 `dwindle_kexec`: dwindle loads our kernel with `kexec_load`, with the ATAGs from `/proc/atags`

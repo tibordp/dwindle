@@ -105,6 +105,8 @@ enum Kind {
     AmazonsOnly,
     /// Ours, built for both kernels.
     Ours,
+    /// A module only on our kernel: Amazon's has it built in, so there it's loaded already.
+    OursOnly,
 }
 
 /// A module dwindle loads. With the `kernel` feature, a build of it for a kernel of ours, or of
@@ -127,6 +129,12 @@ macro_rules! stock {
 
 /// One that only Amazon's kernel has, on the root: our kernel has it built in, or has no use for
 /// it.
+macro_rules! ours_only {
+    ($name:literal, $path:literal) => {
+        Module { name: $name, path: $path, kind: Kind::OursOnly }
+    };
+}
+
 macro_rules! amazons_only {
     ($name:literal, $path:literal) => {
         Module { name: $name, path: $path, kind: Kind::AmazonsOnly }
@@ -193,6 +201,9 @@ pub const EINK_FB_SHIM: Module = stock!("eink_fb_shim", "kernel/drivers/video/ei
 pub const TEQUILA_KEYPAD: Module = stock!("tequila_keypad", "kernel/drivers/input/keyboard/tequila_keypad.ko");
 pub const MXC_KEYB: Module = stock!("mxc_keyb", "kernel/drivers/input/keyboard/mxc_keyb.ko");
 pub const FIVEWAY: Module = stock!("fiveway", "kernel/drivers/input/fiveway.ko");
+/// The Kindle 4's power button, which our kernel builds as a module, with its key on an input
+/// device of its own (`modules/yoshi/patches/0009`): Amazon's has it built in.
+pub const YOSHI_PBUTTON: Module = ours_only!("yoshi_button", "kernel/drivers/char/yoshi_button.ko");
 /// The Kindle 4's Wi-Fi: Atheros's own AR6003 driver, which speaks wireless extensions alone.
 pub const AR6003: Module = stock!("ar6003", "kernel/drivers/net/wireless/ar6003/ar6003.ko");
 
@@ -246,7 +257,11 @@ fn source(module: &Module, kernel: &Kernel) -> io::Result<Source> {
 /// Loads `module` with `params`, from wherever `module` comes from on this kernel. A module
 /// that's loaded already counts as loaded.
 pub fn load(module: &Module, params: &str) -> io::Result<()> {
-    let result = match source(module, &Kernel::running())? {
+    let kernel = Kernel::running();
+    if module.kind == Kind::OursOnly && kernel == Kernel::Amazons {
+        return Ok(());
+    }
+    let result = match source(module, &kernel)? {
         Source::Built(image) => sys::load_module_image(image, params),
         Source::Disk(path) => sys::load_module(&path, params).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
     };

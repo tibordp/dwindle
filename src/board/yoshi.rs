@@ -28,7 +28,8 @@ pub static TEQUILA: Board = Board {
         driver: crate::ui::display::Driver::Yoshi,
         // As stock loads them: the waveform's and the eink layer's modules, Freescale's driver
         // under them without a framebuffer of its own, the HAL that joins the two, and the shim
-        // that is `/dev/fb0`. Then the buttons.
+        // that is `/dev/fb0`. Then the buttons, the power button last, so that the keypad and the
+        // arrows keep the input devices they have on Amazon's kernel, where it's built in.
         modules: &[
             (&modules::EINK_FB_WAVEFORM, ""),
             (&modules::EINK_FB_HAL, ""),
@@ -38,6 +39,7 @@ pub static TEQUILA: Board = Board {
             (&modules::TEQUILA_KEYPAD, ""),
             (&modules::MXC_KEYB, ""),
             (&modules::FIVEWAY, ""),
+            (&modules::YOSHI_PBUTTON, ""),
         ],
     },
     touch: None,
@@ -61,8 +63,10 @@ pub static TEQUILA: Board = Board {
             keys: &[(103, Button::Up), (108, Button::Down), (105, Button::Left), (106, Button::Right), (194, Button::Select)],
         },
     ],
-    // A device that says online for each press, but no input device.
-    power_button: PowerButton::Uevent("yoshibutton"),
+    // On our kernel, a key (modules/yoshi/patches/0009). On Amazon's, a device that says online
+    // for each press, but no input device.
+    power_button: PowerButton::Input("/dev/input/event2"),
+    amazons_power_button: Some(PowerButton::Uevent("yoshibutton")),
     power: Power {
         // Lab126's own battery device rather than a power supply class, reading a TI gauge.
         battery: "/sys/devices/system/yoshi_battery/yoshi_battery0",
