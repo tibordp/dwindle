@@ -1269,10 +1269,18 @@ fn ps() -> String {
     pids.sort_unstable();
     let mut out = String::from("  PID  NAME\n");
     for pid in pids {
-        let comm = fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
-        let _ = writeln!(out, "{pid:>5}  {}", comm.trim());
+        let name = fs::read_to_string(format!("/proc/{pid}/stat")).ok().and_then(|stat| stat_name(&stat).map(str::to_owned)).unwrap_or_default();
+        // A kernel thread has no command line; in brackets, as procps shows one.
+        let kernel = fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| c.is_empty());
+        let _ = if kernel { writeln!(out, "{pid:>5}  [{name}]") } else { writeln!(out, "{pid:>5}  {name}") };
     }
     out
+}
+
+/// The name in a `/proc/PID/stat`, between the first `(` and the last `)`, as the name may
+/// have either in it. Every kernel has it there; `/proc/PID/comm` only came with 2.6.33.
+fn stat_name(stat: &str) -> Option<&str> {
+    Some(&stat[stat.find('(')? + 1..stat.rfind(')')?])
 }
 
 /// Whether `path` is the executable this process is running.
@@ -1450,6 +1458,14 @@ fn install(target: &str, image: &[u8]) -> Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_read_from_stat_whatever_it_has_in_it() {
+        assert_eq!(stat_name("1 (dwindle.trial) S 0 0 0"), Some("dwindle.trial"));
+        assert_eq!(stat_name("97 (AR6K Async) S 2 0 0"), Some("AR6K Async"));
+        assert_eq!(stat_name("5 (a) (b)) R 1"), Some("a) (b)"));
+        assert_eq!(stat_name("5 a"), None);
+    }
 
     #[test]
     fn only_a_dump_with_no_path_writes_an_image_to_stdout() {
